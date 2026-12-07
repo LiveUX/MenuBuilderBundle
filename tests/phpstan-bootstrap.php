@@ -119,6 +119,14 @@ namespace LiveUX\FileManagerBundle\Security {
                 ?string $volumeName = null,
                 ?string $targetPath = null,
             ): bool {
+                if (($profile->security['voter_enabled'] ?? true) === true) {
+                    return false;
+                }
+
+                if ($attribute === FileManagerPermissions::VIEW) {
+                    return ($profile->permissions['view'] ?? false) === true;
+                }
+
                 return false;
             }
         }
