@@ -8,6 +8,7 @@
 
 <p align="center">
   <a href="https://liveux.github.io/MenuBuilderBundle/"><img src="https://img.shields.io/badge/Live_Demo-Interactive_Playground-6366F1?style=for-the-badge&logo=googlechrome&logoColor=white" alt="Try Live Interactive Playground"></a>
+  <a href="https://youtu.be/X_r9l-xWM7k"><img src="https://img.shields.io/badge/YouTube-1080p_Showcase-FF0000?style=for-the-badge&logo=youtube&logoColor=white" alt="Watch 1080p Showcase on YouTube"></a>
   <a href="https://github.com/LiveUX/MenuBuilderBundle/blob/main/docs/README.md"><img src="https://img.shields.io/badge/Docs-Beginner_Guide-0EA5E9?style=for-the-badge&logo=readthedocs&logoColor=white" alt="Documentation"></a>
   <a href="https://symfony.com"><img src="https://img.shields.io/badge/Symfony-6.4%20|%207.x%20|%208.x-000000?style=for-the-badge&logo=symfony" alt="Symfony 6.4 | 7.x | 8.x"></a>
   <a href="https://www.php.net"><img src="https://img.shields.io/badge/PHP-8.3%2B-777BB4?style=for-the-badge&logo=php&logoColor=white" alt="PHP 8.3+"></a>
@@ -18,7 +19,13 @@
 
 A modern, zero-dependency **Visual Drag & Drop Menu Studio** for **Symfony 6.4 LTS, 7.x & 8.x** — built with Symfony UX Stimulus, TwigComponent, and AssetMapper.
 
-> **Try it in your browser (zero backend):** [Open the Interactive Playground](https://liveux.github.io/MenuBuilderBundle/)
+> **Try it in your browser (zero backend):** [Open the Interactive Playground](https://liveux.github.io/MenuBuilderBundle/) · **Watch in Full HD:** [YouTube 1080p Walkthrough](https://youtu.be/X_r9l-xWM7k)
+
+<p align="center">
+  <a href="https://youtu.be/X_r9l-xWM7k" target="_blank">
+    <img src="https://img.youtube.com/vi/X_r9l-xWM7k/maxresdefault.jpg" alt="LiveUX MenuBuilderBundle — Full 1080p YouTube Walkthrough" width="100%">
+  </a>
+</p>
 
 ---
 
