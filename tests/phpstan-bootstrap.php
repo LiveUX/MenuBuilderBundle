@@ -162,3 +162,15 @@ namespace LiveUX\FileManagerBundle\Usage {
         }
     }
 }
+
+namespace Symfony\UX\Icons {
+    if (!interface_exists(IconFinderInterface::class)) {
+        interface IconFinderInterface
+        {
+            /**
+             * @return iterable<string>
+             */
+            public function icons(): iterable;
+        }
+    }
+}
