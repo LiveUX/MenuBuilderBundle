@@ -1,0 +1,1995 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="light" data-skin="modern">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>LiveUX MenuBuilderBundle — Interactive Playground (Zero Backend)</title>
+  <meta name="description" content="Try LiveUX MenuBuilderBundle live in your browser: 105 searchable menus, nested pointer drag-and-drop, 2,700+ simulated records, FileManager image picker, 12 skins, and dark mode." />
+  <link rel="icon" type="image/jpeg" href="./liveux-logo.jpg" />
+  <style>
+    /* ==========================================================================
+       LiveUX MenuBuilderBundle — Design Tokens (--lmb-*)
+       Zero-dependency CSS custom property architecture for multi-theme support
+       ========================================================================== */
+    :root {
+      --lmb-font: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+      --lmb-bg: #f6f7f9;
+      --lmb-surface: #ffffff;
+      --lmb-surface-subtle: #f9fafb;
+      --lmb-surface-hover: #f3f4f6;
+      --lmb-border: #e5e7eb;
+      --lmb-border-strong: #d1d5db;
+      --lmb-text: #111827;
+      --lmb-text-muted: #6b7280;
+      --lmb-text-faint: #9ca3af;
+      --lmb-primary: #4f46e5;
+      --lmb-primary-hover: #4338ca;
+      --lmb-primary-soft: rgba(79, 70, 229, 0.09);
+      --lmb-primary-ring: rgba(79, 70, 229, 0.25);
+      --lmb-danger: #ef4444;
+      --lmb-danger-soft: rgba(239, 68, 68, 0.1);
+      --lmb-success: #10b981;
+      --lmb-success-soft: rgba(16, 185, 129, 0.12);
+      --lmb-warning: #f59e0b;
+      --lmb-warning-soft: rgba(245, 158, 11, 0.12);
+      --lmb-radius-sm: 6px;
+      --lmb-radius: 10px;
+      --lmb-radius-lg: 14px;
+      --lmb-shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.05);
+      --lmb-shadow: 0 4px 16px -2px rgba(15, 23, 42, 0.07), 0 1px 3px rgba(15, 23, 42, 0.04);
+      --lmb-shadow-drag: 0 16px 36px -6px rgba(15, 23, 42, 0.22), 0 4px 12px rgba(15, 23, 42, 0.1);
+      --lmb-tree-line: #e2e8f0;
+      --lmb-indent: 28px;
+    }
+
+    [data-theme="dark"] {
+      --lmb-bg: #0b0f17;
+      --lmb-surface: #111827;
+      --lmb-surface-subtle: #161f30;
+      --lmb-surface-hover: #1e293b;
+      --lmb-border: #1f2937;
+      --lmb-border-strong: #374151;
+      --lmb-text: #f3f4f6;
+      --lmb-text-muted: #9ca3af;
+      --lmb-text-faint: #6b7280;
+      --lmb-primary: #6366f1;
+      --lmb-primary-hover: #818cf8;
+      --lmb-primary-soft: rgba(99, 102, 241, 0.16);
+      --lmb-primary-ring: rgba(99, 102, 241, 0.35);
+      --lmb-tree-line: #283548;
+      --lmb-shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.3);
+      --lmb-shadow: 0 6px 20px rgba(0, 0, 0, 0.35);
+      --lmb-shadow-drag: 0 20px 44px rgba(0, 0, 0, 0.55);
+    }
+
+    [data-skin="bootstrap"] {
+      --lmb-primary: #0d6efd;
+      --lmb-primary-hover: #0b5ed7;
+      --lmb-primary-soft: rgba(13, 110, 253, 0.1);
+      --lmb-primary-ring: rgba(13, 110, 253, 0.25);
+      --lmb-radius-sm: 4px;
+      --lmb-radius: 6px;
+      --lmb-radius-lg: 8px;
+    }
+
+    [data-skin="minimal"] {
+      --lmb-primary: #18181b;
+      --lmb-primary-hover: #27272a;
+      --lmb-primary-soft: rgba(24, 24, 27, 0.08);
+      --lmb-primary-ring: rgba(24, 24, 27, 0.2);
+    }
+    :root:not([data-theme="dark"])[data-skin="linear"] {
+      --lmb-surface: #ffffff; --lmb-surface-subtle: #fafafa; --lmb-surface-hover: #f4f4f5;
+      --lmb-border: #e4e4e7; --lmb-border-strong: #d4d4d8; --lmb-primary: #18181b; --lmb-primary-hover: #27272a;
+      --lmb-primary-soft: rgba(24, 24, 27, 0.06); --lmb-shadow-sm: none; --lmb-radius: 7px; --lmb-radius-lg: 10px;
+    }
+    [data-theme="dark"][data-skin="linear"] {
+      --lmb-primary: #e4e4e7; --lmb-primary-hover: #ffffff; --lmb-primary-soft: rgba(228, 228, 231, 0.14);
+      --lmb-radius: 7px; --lmb-radius-lg: 10px;
+    }
+    :root:not([data-theme="dark"])[data-skin="notion"] {
+      --lmb-bg: #f7f6f3; --lmb-surface: #ffffff; --lmb-surface-subtle: #f7f6f3; --lmb-surface-hover: #efefec;
+      --lmb-border: #eae8e3; --lmb-primary: #57534e; --lmb-primary-hover: #44403c; --lmb-primary-soft: rgba(87, 83, 78, 0.1);
+      --lmb-shadow-sm: none;
+    }
+    [data-theme="dark"][data-skin="notion"] {
+      --lmb-primary: #d6d3d1; --lmb-primary-hover: #f5f5f4; --lmb-primary-soft: rgba(214, 211, 209, 0.14);
+    }
+    [data-skin="notion"] .lmb-node-card { background: transparent; border-color: transparent; border-bottom-color: var(--lmb-border); }
+    [data-skin="notion"] .lmb-node-card:hover { background: var(--lmb-surface); border-color: var(--lmb-border); }
+    :root:not([data-theme="dark"])[data-skin="glass"] {
+      --lmb-bg: linear-gradient(135deg, #eef2ff 0%, #f0f9ff 50%, #fdf2f8 100%);
+      --lmb-surface: rgba(255, 255, 255, 0.78); --lmb-surface-subtle: rgba(255, 255, 255, 0.56);
+      --lmb-border: rgba(148, 163, 184, 0.28); --lmb-primary: #6366f1; --lmb-radius: 13px; --lmb-radius-lg: 18px;
+    }
+    [data-theme="dark"][data-skin="glass"] {
+      --lmb-bg: linear-gradient(135deg, #0b1120 0%, #111827 50%, #1e1b4b 100%);
+      --lmb-surface: rgba(17, 24, 39, 0.78); --lmb-surface-subtle: rgba(22, 31, 48, 0.62);
+      --lmb-border: rgba(148, 163, 184, 0.22); --lmb-primary: #818cf8; --lmb-radius: 13px; --lmb-radius-lg: 18px;
+    }
+    :root:not([data-theme="dark"])[data-skin="emerald"] {
+      --lmb-surface-subtle: #f4f8f6; --lmb-surface-hover: #ebf3ee; --lmb-border: #dce7e1;
+      --lmb-primary: #059669; --lmb-primary-hover: #047857; --lmb-primary-soft: rgba(5, 150, 105, 0.1); --lmb-tree-line: #c7dcd1;
+    }
+    [data-theme="dark"][data-skin="emerald"] {
+      --lmb-primary: #10b981; --lmb-primary-hover: #34d399; --lmb-primary-soft: rgba(16, 185, 129, 0.16);
+    }
+    :root:not([data-theme="dark"])[data-skin="warm-sand"] {
+      --lmb-bg: #faf6f0; --lmb-surface: #fffefb; --lmb-surface-subtle: #faf6f0; --lmb-surface-hover: #f3ece1;
+      --lmb-border: #e8dfd2; --lmb-primary: #c2410c; --lmb-primary-hover: #9a3412; --lmb-primary-soft: rgba(194, 65, 12, 0.09); --lmb-tree-line: #e4d7c5;
+    }
+    [data-theme="dark"][data-skin="warm-sand"] {
+      --lmb-primary: #fb923c; --lmb-primary-hover: #fdba74; --lmb-primary-soft: rgba(251, 146, 60, 0.16);
+    }
+    :root:not([data-theme="dark"])[data-skin="ocean"] {
+      --lmb-surface-subtle: #f3f9fd; --lmb-surface-hover: #e7f3fb; --lmb-border: #dceaf5;
+      --lmb-primary: #0284c7; --lmb-primary-hover: #0369a1; --lmb-primary-soft: rgba(2, 132, 199, 0.1); --lmb-tree-line: #c2dff2;
+    }
+    [data-theme="dark"][data-skin="ocean"] {
+      --lmb-primary: #38bdf8; --lmb-primary-hover: #7dd3fc; --lmb-primary-soft: rgba(56, 189, 248, 0.16);
+    }
+    [data-skin="midnight"] {
+      --lmb-bg: #0d1117; --lmb-surface: #161b22; --lmb-surface-subtle: #1c222b; --lmb-surface-hover: #242c37;
+      --lmb-border: #2b323d; --lmb-border-strong: #3d4655; --lmb-text: #e6edf3; --lmb-text-muted: #9da7b3; --lmb-text-faint: #6e7781;
+      --lmb-primary: #818cf8; --lmb-primary-hover: #a5b4fc; --lmb-primary-soft: rgba(129, 140, 248, 0.16); --lmb-tree-line: #303949;
+    }
+    [data-skin="depth-color"] {
+      --lmb-primary: #0ea5e9; --lmb-primary-hover: #0284c7; --lmb-primary-soft: rgba(14, 165, 233, 0.1);
+    }
+    [data-skin="depth-color"] .lmb-tree-node[data-depth="1"] > .lmb-node-card { border-inline-start: 3.5px solid #4f46e5; }
+    [data-skin="depth-color"] .lmb-tree-node[data-depth="2"] > .lmb-node-card { border-inline-start: 3.5px solid #10b981; }
+    [data-skin="depth-color"] .lmb-tree-node[data-depth="3"] > .lmb-node-card { border-inline-start: 3.5px solid #f59e0b; }
+    [data-skin="depth-color"] .lmb-tree-node[data-depth="4"] > .lmb-node-card { border-inline-start: 3.5px solid #ec4899; }
+    [data-skin="compact-pro"] {
+      --lmb-primary: #334155; --lmb-primary-hover: #1e293b; --lmb-primary-soft: rgba(51, 65, 85, 0.1); --lmb-indent: 22px; --lmb-radius: 7px;
+    }
+    [data-skin="compact-pro"] .lmb-node-row { padding: 4px 9px; min-height: 32px; }
+    [data-skin="compact-pro"] .lmb-tree-node { margin-bottom: 3px; }
+    [data-theme="dark"][data-skin="minimal"],
+    [data-theme="dark"][data-skin="linear"],
+    [data-theme="dark"][data-skin="notion"] {
+      --lmb-primary: #e4e4e7;
+      --lmb-primary-hover: #ffffff;
+      --lmb-primary-soft: rgba(228, 228, 231, 0.12);
+    }
+    [data-theme="dark"][data-skin="minimal"] .lmb-btn-primary,
+    [data-theme="dark"][data-skin="linear"] .lmb-btn-primary,
+    [data-theme="dark"][data-skin="notion"] .lmb-btn-primary { color: #09090b; }
+
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: var(--lmb-font);
+      background: var(--lmb-bg);
+      color: var(--lmb-text);
+      font-size: 14px;
+      line-height: 1.5;
+      -webkit-font-smoothing: antialiased;
+      transition: background 0.2s ease, color 0.2s ease;
+    }
+
+    /* Top Demo Shell Header */
+    .demo-header {
+      position: sticky;
+      top: 0;
+      z-index: 40;
+      background: color-mix(in srgb, var(--lmb-surface) 88%, transparent);
+      backdrop-filter: blur(12px);
+      border-bottom: 1px solid var(--lmb-border);
+      padding: 12px 24px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      flex-wrap: wrap;
+    }
+    .demo-brand { display: flex; align-items: center; gap: 12px; }
+    .demo-logo {
+      width: 40px; height: 40px; border-radius: 10px;
+      object-fit: cover;
+      border: 1px solid var(--lmb-border);
+      box-shadow: var(--lmb-shadow-sm);
+      background: #fff;
+    }
+    .demo-title {
+      font-weight: 700; font-size: 15px; letter-spacing: -0.02em;
+      display: flex; align-items: center; gap: 8px;
+    }
+    .demo-pill {
+      font-size: 11px; font-weight: 600; padding: 2px 8px; border-radius: 999px;
+      background: var(--lmb-primary-soft); color: var(--lmb-primary);
+    }
+    .demo-subtitle { font-size: 12px; color: var(--lmb-text-muted); }
+    .demo-controls { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+
+    /* Buttons & Inputs */
+    .lmb-btn {
+      display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+      height: 34px; padding: 0 12px; border-radius: var(--lmb-radius-sm);
+      border: 1px solid var(--lmb-border); background: var(--lmb-surface); color: var(--lmb-text);
+      font-family: inherit; font-size: 13px; font-weight: 500; cursor: pointer;
+      transition: all 0.15s ease; white-space: nowrap;
+    }
+    .lmb-btn:hover:not(:disabled) { background: var(--lmb-surface-hover); border-color: var(--lmb-border-strong); }
+    .lmb-btn:disabled { opacity: 0.45; cursor: not-allowed; }
+    .lmb-btn-sm { height: 28px; padding: 0 9px; font-size: 12px; }
+    .lmb-btn-icon { width: 30px; height: 30px; padding: 0; }
+    .lmb-btn-primary { background: var(--lmb-primary); border-color: var(--lmb-primary); color: #fff; }
+    [data-theme="dark"][data-skin="minimal"] .lmb-btn-primary { color: #09090b; }
+    .lmb-btn-primary:hover:not(:disabled) { background: var(--lmb-primary-hover); border-color: var(--lmb-primary-hover); }
+    .lmb-btn-danger-ghost { border-color: transparent; background: transparent; color: var(--lmb-text-muted); }
+    .lmb-btn-danger-ghost:hover { background: var(--lmb-danger-soft); color: var(--lmb-danger); }
+    .lmb-btn-ghost { border-color: transparent; background: transparent; color: var(--lmb-text-muted); }
+    .lmb-btn-ghost:hover:not(:disabled) { background: var(--lmb-surface-hover); color: var(--lmb-text); }
+
+    .lmb-input, .lmb-select {
+      width: 100%; height: 34px; padding: 0 10px;
+      border-radius: var(--lmb-radius-sm); border: 1px solid var(--lmb-border);
+      background: var(--lmb-surface); color: var(--lmb-text);
+      font-family: inherit; font-size: 13px;
+      transition: border-color 0.15s ease, box-shadow 0.15s ease;
+    }
+    .lmb-input:focus, .lmb-select:focus {
+      outline: none; border-color: var(--lmb-primary); box-shadow: 0 0 0 3px var(--lmb-primary-ring);
+    }
+    .lmb-select-inline { width: auto; height: 32px; font-size: 12px; }
+    .lmb-label { display: block; font-size: 12px; font-weight: 500; color: var(--lmb-text-muted); margin-bottom: 4px; }
+
+    /* Main Workspace Grid */
+    .lmb-workspace {
+      max-width: 1400px; margin: 24px auto; padding: 0 24px 48px;
+      display: grid; grid-template-columns: 365px minmax(0, 1fr); gap: 20px; align-items: start;
+    }
+    @media (max-width: 980px) { .lmb-workspace { grid-template-columns: minmax(0, 1fr); padding: 0 12px 32px; } }
+    @media (max-width: 640px) {
+      .lmb-node-row { flex-wrap: wrap; row-gap: 6px; }
+      .lmb-node-main { flex: 1 1 calc(100% - 76px); }
+      .lmb-node-actions { width: 100%; justify-content: flex-end; border-top: 1px dashed var(--lmb-border); padding-top: 6px; }
+      .lmb-quick-indent { opacity: 1 !important; }
+    }
+
+    /* Cards */
+    .lmb-card {
+      background: var(--lmb-surface); border: 1px solid var(--lmb-border);
+      border-radius: var(--lmb-radius-lg); box-shadow: var(--lmb-shadow); overflow: clip; min-width: 0;
+    }
+    .lmb-card-header {
+      padding: 14px 18px; border-bottom: 1px solid var(--lmb-border);
+      display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
+    }
+    .lmb-card-title { font-size: 14px; font-weight: 600; display: flex; align-items: center; gap: 8px; }
+
+    /* Left Panel: Pluggable Sources Accordion */
+    .lmb-source-item { border-bottom: 1px solid var(--lmb-border); }
+    .lmb-source-item:last-child { border-bottom: none; }
+    .lmb-source-trigger {
+      width: 100%; padding: 12px 16px; background: transparent; border: none; color: var(--lmb-text);
+      font-family: inherit; font-size: 13px; font-weight: 600;
+      display: flex; align-items: center; justify-content: space-between; cursor: pointer;
+      transition: background 0.15s ease;
+    }
+    .lmb-source-trigger:hover { background: var(--lmb-surface-subtle); }
+    .lmb-source-trigger-left { display: flex; align-items: center; gap: 9px; }
+    .lmb-source-dot { width: 8px; height: 8px; border-radius: 50%; }
+    .lmb-source-total {
+      font-size: 11px; font-weight: 500; color: var(--lmb-text-faint);
+      background: var(--lmb-surface-hover); padding: 1px 7px; border-radius: 999px;
+    }
+    .lmb-source-chevron { color: var(--lmb-text-faint); transition: transform 0.2s ease; }
+    .lmb-source-item.is-open .lmb-source-chevron { transform: rotate(180deg); }
+    .lmb-source-body {
+      display: none; padding: 10px 16px 16px;
+      background: var(--lmb-surface-subtle); border-top: 1px solid var(--lmb-border);
+    }
+    .lmb-source-item.is-open .lmb-source-body { display: block; }
+
+    .lmb-source-meta {
+      display: flex; align-items: center; justify-content: space-between;
+      font-size: 11.5px; color: var(--lmb-text-muted); margin-top: 6px;
+    }
+    .lmb-entity-list {
+      max-height: 235px; overflow-y: auto; margin: 8px 0 10px;
+      border: 1px solid var(--lmb-border); border-radius: var(--lmb-radius-sm);
+      background: var(--lmb-surface);
+    }
+    .lmb-entity-row {
+      display: flex; align-items: center; justify-content: space-between; gap: 8px;
+      padding: 7px 10px; border-bottom: 1px solid var(--lmb-border);
+      font-size: 12.5px; cursor: pointer; transition: background 0.12s;
+    }
+    .lmb-entity-row:last-child { border-bottom: none; }
+    .lmb-entity-row:hover { background: var(--lmb-surface-hover); }
+    .lmb-entity-row.is-selected { background: var(--lmb-primary-soft); }
+    .lmb-entity-row label {
+      display: flex; align-items: center; gap: 8px; cursor: pointer; flex: 1; min-width: 0;
+    }
+    .lmb-entity-row input[type="checkbox"] { accent-color: var(--lmb-primary); flex-shrink: 0; }
+    .lmb-entity-text { display: flex; flex-direction: column; min-width: 0; }
+    .lmb-entity-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; }
+    .lmb-entity-sub { font-size: 11px; color: var(--lmb-text-faint); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .lmb-load-more {
+      width: 100%; border: none; border-top: 1px solid var(--lmb-border);
+      background: var(--lmb-surface-subtle); color: var(--lmb-primary);
+      padding: 8px; font-size: 12px; font-weight: 600; cursor: pointer;
+    }
+    .lmb-load-more:hover { background: var(--lmb-primary-soft); }
+    .lmb-loading-box {
+      padding: 20px; text-align: center; font-size: 12px; color: var(--lmb-text-muted);
+    }
+    .lmb-source-actions { display: flex; gap: 6px; align-items: center; }
+
+    /* Right Panel: Tree Canvas Toolbar */
+    .lmb-toolbar {
+      padding: 10px 18px; background: var(--lmb-surface-subtle);
+      border-bottom: 1px solid var(--lmb-border);
+      display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+    }
+    .lmb-toolbar-group { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+    .lmb-search-wrap { position: relative; width: 210px; }
+    .lmb-search-wrap svg {
+      position: absolute; left: 9px; top: 50%; transform: translateY(-50%);
+      color: var(--lmb-text-faint); pointer-events: none;
+    }
+    .lmb-search-wrap .lmb-input { padding-left: 30px; height: 30px; font-size: 12px; }
+    .lmb-dirty-badge {
+      display: inline-flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 500;
+      color: var(--lmb-warning); background: var(--lmb-warning-soft);
+      padding: 3px 10px; border-radius: 999px; opacity: 0; transform: scale(0.95);
+      transition: all 0.2s ease; pointer-events: none;
+    }
+    .lmb-dirty-badge.is-visible { opacity: 1; transform: scale(1); }
+    .lmb-dirty-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--lmb-warning); }
+
+    /* Tree Container & Hierarchy Lines */
+    .lmb-tree-canvas { padding: 18px; min-height: 480px; }
+    .lmb-hint-bar {
+      display: flex; align-items: center; justify-content: space-between; gap: 12px;
+      padding: 8px 12px; margin-bottom: 14px; border-radius: var(--lmb-radius-sm);
+      background: var(--lmb-primary-soft); color: var(--lmb-primary); font-size: 12px; flex-wrap: wrap;
+    }
+    .lmb-tree-list { list-style: none; margin: 0; padding: 0; }
+    .lmb-tree-children {
+      list-style: none; margin: 6px 0 0 0; padding: 0 0 0 var(--lmb-indent); position: relative;
+    }
+    .lmb-tree-children::before {
+      content: ''; position: absolute; left: 12px; top: 0; bottom: 14px;
+      width: 1.5px; background: var(--lmb-tree-line); border-radius: 2px;
+    }
+    .lmb-tree-node { position: relative; margin-bottom: 6px; }
+    .lmb-tree-children > .lmb-tree-node::before {
+      content: ''; position: absolute; left: -16px; top: 22px;
+      width: 14px; height: 1.5px; background: var(--lmb-tree-line);
+    }
+
+    /* Node Card */
+    .lmb-node-card {
+      position: relative; background: var(--lmb-surface); border: 1px solid var(--lmb-border);
+      border-radius: var(--lmb-radius); box-shadow: var(--lmb-shadow-sm);
+      transition: border-color 0.15s ease, box-shadow 0.15s ease, background 0.15s ease, opacity 0.15s ease;
+    }
+    .lmb-node-card:hover { border-color: var(--lmb-border-strong); }
+    .lmb-node-card.is-hidden-item { border-style: dashed; }
+    .lmb-node-card.is-hidden-item > .lmb-node-row { opacity: 0.56; }
+    .lmb-node-card.is-dragging-source { opacity: 0.32; border-style: dashed; border-color: var(--lmb-primary); }
+    .lmb-node-card.is-match-highlight { border-color: var(--lmb-primary); box-shadow: 0 0 0 2px var(--lmb-primary-ring); }
+
+    /* Drop Indicators */
+    .lmb-node-card.drop-before::before,
+    .lmb-node-card.drop-after::after {
+      content: ''; position: absolute; left: 0; right: 0; height: 2.5px;
+      background: var(--lmb-primary); border-radius: 2px; z-index: 15; pointer-events: none;
+      box-shadow: 0 0 8px var(--lmb-primary-ring);
+    }
+    .lmb-node-card.drop-before::before { top: -5px; }
+    .lmb-node-card.drop-after::after { bottom: -5px; }
+    .lmb-node-card.drop-inside {
+      border-color: var(--lmb-primary); background: var(--lmb-primary-soft);
+      box-shadow: 0 0 0 2px var(--lmb-primary-ring);
+    }
+    .lmb-node-card.drop-inside::after {
+      content: '↳ Alt menü olarak bırak'; position: absolute; right: 12px; bottom: -10px;
+      font-size: 10px; font-weight: 600; padding: 1px 7px; border-radius: 999px;
+      background: var(--lmb-primary); color: #fff; z-index: 16; pointer-events: none;
+    }
+    .lmb-node-card.drop-forbidden { border-color: var(--lmb-danger); background: var(--lmb-danger-soft); }
+    .lmb-node-card.drop-forbidden::after {
+      content: 'Maksimum derinlik sınırı'; position: absolute; right: 12px; bottom: -10px;
+      font-size: 10px; font-weight: 600; padding: 1px 7px; border-radius: 999px;
+      background: var(--lmb-danger); color: #fff; z-index: 16; pointer-events: none;
+    }
+
+    /* Node Header Row */
+    .lmb-node-row { display: flex; align-items: center; gap: 8px; padding: 8px 10px; min-height: 44px; }
+    .lmb-drag-handle {
+      width: 24px; height: 28px; display: grid; place-items: center;
+      color: var(--lmb-text-faint); cursor: grab; border-radius: 5px;
+      flex-shrink: 0; touch-action: none; user-select: none;
+    }
+    .lmb-drag-handle:hover { background: var(--lmb-surface-hover); color: var(--lmb-text); }
+    .lmb-drag-handle:active { cursor: grabbing; }
+
+    .lmb-collapse-btn {
+      width: 22px; height: 22px; border: none; background: transparent; color: var(--lmb-text-muted);
+      border-radius: 5px; display: grid; place-items: center; cursor: pointer; flex-shrink: 0;
+      transition: transform 0.15s ease, background 0.15s ease;
+    }
+    .lmb-collapse-btn:hover { background: var(--lmb-surface-hover); }
+    .lmb-collapse-btn.is-collapsed svg { transform: rotate(-90deg); }
+    .lmb-collapse-placeholder { width: 22px; flex-shrink: 0; }
+
+    .lmb-node-icon {
+      width: 26px; height: 26px; border-radius: 6px;
+      background: var(--lmb-surface-subtle); border: 1px solid var(--lmb-border);
+      display: grid; place-items: center; color: var(--lmb-text-muted); flex-shrink: 0;
+    }
+    .lmb-node-main { flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px; cursor: pointer; }
+    .lmb-node-title { font-weight: 600; font-size: 13.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .lmb-node-url {
+      font-size: 11.5px; color: var(--lmb-text-faint);
+      font-family: ui-monospace, SFMono-Regular, monospace;
+      overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 200px;
+    }
+    @media (max-width: 640px) { .lmb-node-url { display: none; } }
+
+    .lmb-badge { font-size: 11px; font-weight: 600; padding: 2px 8px; border-radius: 999px; white-space: nowrap; flex-shrink: 0; }
+    .lmb-badge-custom { background: rgba(79, 70, 229, 0.12); color: #4f46e5; }
+    .lmb-badge-page { background: rgba(14, 165, 233, 0.12); color: #0284c7; }
+    .lmb-badge-category { background: rgba(236, 72, 153, 0.12); color: #db2777; }
+    .lmb-badge-product { background: rgba(16, 185, 129, 0.12); color: #059669; }
+    .lmb-badge-post { background: rgba(245, 158, 11, 0.14); color: #d97706; }
+    .lmb-badge-promo { background: #ef4444; color: #fff; font-size: 10px; padding: 1px 6px; }
+    .lmb-badge-new { background: #10b981; color: #fff; font-size: 10px; padding: 1px 6px; }
+    .lmb-badge-count { background: var(--lmb-surface-hover); color: var(--lmb-text-muted); font-size: 11px; padding: 1px 7px; border-radius: 999px; }
+    [data-theme="dark"] .lmb-badge-custom { color: #a5b4fc; }
+    [data-theme="dark"] .lmb-badge-page { color: #7dd3fc; }
+    [data-theme="dark"] .lmb-badge-category { color: #f9a8d4; }
+    [data-theme="dark"] .lmb-badge-product { color: #6ee7b7; }
+    [data-theme="dark"] .lmb-badge-post { color: #fcd34d; }
+
+    .lmb-node-actions { display: flex; align-items: center; gap: 2px; flex-shrink: 0; }
+    .lmb-node-actions .lmb-quick-indent { opacity: 0; transition: opacity 0.15s ease; }
+    .lmb-node-card:hover .lmb-quick-indent,
+    .lmb-node-card:focus-within .lmb-quick-indent { opacity: 1; }
+
+    /* Inline Edit Drawer */
+    .lmb-node-editor {
+      border-top: 1px solid var(--lmb-border); background: var(--lmb-surface-subtle);
+      padding: 14px 16px; border-radius: 0 0 var(--lmb-radius) var(--lmb-radius);
+    }
+    .lmb-editor-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 12px; }
+    @media (max-width: 640px) { .lmb-editor-grid { grid-template-columns: 1fr; } }
+    .lmb-editor-footer {
+      margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--lmb-border);
+      display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+    }
+    .lmb-toggle { display: inline-flex; align-items: center; gap: 8px; cursor: pointer; font-size: 12.5px; font-weight: 500; user-select: none; }
+    .lmb-toggle input { accent-color: var(--lmb-primary); width: 15px; height: 15px; }
+
+    .lmb-icon-picker { display: flex; gap: 4px; flex-wrap: wrap; }
+    .lmb-icon-choice {
+      width: 30px; height: 30px; border-radius: 6px; border: 1px solid var(--lmb-border);
+      background: var(--lmb-surface); color: var(--lmb-text-muted);
+      display: grid; place-items: center; cursor: pointer; transition: all 0.12s;
+    }
+    .lmb-icon-choice:hover { border-color: var(--lmb-primary); color: var(--lmb-primary); }
+    .lmb-icon-choice.is-selected { background: var(--lmb-primary); border-color: var(--lmb-primary); color: #fff; }
+
+    .lmb-drag-ghost {
+      position: fixed; z-index: 9999; pointer-events: none;
+      background: var(--lmb-surface); border: 1.5px solid var(--lmb-primary);
+      border-radius: var(--lmb-radius); padding: 8px 14px; box-shadow: var(--lmb-shadow-drag);
+      display: flex; align-items: center; gap: 8px; font-size: 13px; font-weight: 600;
+      color: var(--lmb-text); transform: rotate(1deg); max-width: 320px;
+    }
+    .lmb-empty {
+      text-align: center; padding: 56px 24px; color: var(--lmb-text-muted);
+      border: 1.5px dashed var(--lmb-border-strong); border-radius: var(--lmb-radius);
+    }
+
+    /* Modals */
+    .lmb-modal-backdrop {
+      position: fixed; inset: 0; z-index: 100; background: rgba(15, 23, 42, 0.55);
+      backdrop-filter: blur(4px); display: none; align-items: center; justify-content: center; padding: 20px;
+    }
+    .lmb-modal-backdrop.is-open { display: flex; }
+    .lmb-modal {
+      width: 100%; max-width: 860px; max-height: 86vh; background: var(--lmb-surface);
+      border: 1px solid var(--lmb-border); border-radius: var(--lmb-radius-lg);
+      box-shadow: var(--lmb-shadow-drag); display: flex; flex-direction: column; overflow: hidden;
+    }
+    .lmb-modal-header {
+      padding: 14px 20px; border-bottom: 1px solid var(--lmb-border);
+      display: flex; align-items: center; justify-content: space-between;
+    }
+    .lmb-modal-body { padding: 20px; overflow-y: auto; }
+
+    .preview-browser { border: 1px solid var(--lmb-border); border-radius: var(--lmb-radius); background: var(--lmb-bg); }
+    .preview-navbar {
+      background: var(--lmb-surface); border-bottom: 1px solid var(--lmb-border);
+      padding: 0 20px; height: 58px; display: flex; align-items: center; justify-content: space-between;
+      border-radius: var(--lmb-radius) var(--lmb-radius) 0 0;
+    }
+    .preview-nav-list { list-style: none; margin: 0; padding: 0; display: flex; align-items: center; gap: 4px; }
+    .preview-nav-item { position: relative; }
+    .preview-nav-link {
+      display: inline-flex; align-items: center; gap: 6px; padding: 8px 12px; border-radius: 7px;
+      color: var(--lmb-text); text-decoration: none; font-size: 13.5px; font-weight: 500; transition: background 0.15s;
+    }
+    .preview-nav-link:hover { background: var(--lmb-surface-hover); color: var(--lmb-primary); }
+    .preview-dropdown {
+      position: absolute; top: 100%; left: 0; min-width: 210px;
+      background: var(--lmb-surface); border: 1px solid var(--lmb-border);
+      border-radius: var(--lmb-radius); box-shadow: var(--lmb-shadow-drag);
+      padding: 6px; list-style: none; display: none; z-index: 30;
+    }
+    .preview-nav-item:hover > .preview-dropdown { display: block; }
+    .preview-dropdown .preview-nav-link { width: 100%; justify-content: space-between; }
+    .preview-dropdown .preview-dropdown { top: 0; left: 100%; margin-left: 4px; }
+    .preview-hero { padding: 44px 24px; text-align: center; color: var(--lmb-text-muted); font-size: 13px; }
+
+    pre.lmb-code {
+      margin: 0; padding: 16px; border-radius: var(--lmb-radius);
+      background: #0f172a; color: #e2e8f0; font-size: 12.5px; overflow-x: auto; line-height: 1.55;
+    }
+    .lmb-toast {
+      position: fixed; right: 24px; bottom: 24px; z-index: 200;
+      background: #111827; color: #fff; padding: 10px 16px; border-radius: var(--lmb-radius);
+      box-shadow: var(--lmb-shadow-drag); font-size: 13px; font-weight: 500;
+      opacity: 0; transform: translateY(12px); transition: all 0.2s ease; pointer-events: none;
+    }
+    .lmb-toast.is-open { opacity: 1; transform: translateY(0); }
+    [data-theme="dark"] .lmb-toast { background: #f8fafc; color: #0f172a; }
+
+    /* Multi-Menu 100+ Searchable Switcher Bar */
+    .lmb-menu-bar {
+      max-width: 1360px; margin: 16px auto 0; padding: 10px 14px;
+      background: var(--lmb-surface); border: 1px solid var(--lmb-border);
+      border-radius: var(--lmb-radius-lg); box-shadow: var(--lmb-shadow-sm);
+      display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+      position: relative;
+    }
+    .lmb-menu-bar-left { display: flex; align-items: center; gap: 10px; flex: 1 1 280px; min-width: 0; }
+    .lmb-menu-bar-label { font-size: 11.5px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.04em; color: var(--lmb-text-muted); display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
+    .lmb-menu-switcher { position: relative; flex: 1 1 240px; max-width: 420px; min-width: 0; }
+    .lmb-menu-switcher-btn {
+      display: flex; align-items: center; gap: 8px; width: 100%; height: 34px; padding: 0 11px;
+      border-radius: var(--lmb-radius); border: 1px solid var(--lmb-border-strong);
+      background: var(--lmb-surface-subtle); color: var(--lmb-text); font-family: inherit;
+      font-size: 13px; font-weight: 600; cursor: pointer; text-align: left;
+    }
+    .lmb-menu-switcher-btn:hover, .lmb-menu-switcher-btn.is-open { border-color: var(--lmb-primary); background: var(--lmb-surface); }
+    .lmb-menu-switcher-name { flex: 1 1 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .lmb-menu-code-pill {
+      font-family: ui-monospace, SFMono-Regular, monospace; font-size: 11px; color: var(--lmb-text-muted);
+      background: var(--lmb-surface-hover); border: 1px solid var(--lmb-border); padding: 1px 7px; border-radius: 6px;
+    }
+    .lmb-menu-popover {
+      position: absolute; top: calc(100% + 6px); left: 0; z-index: 60; width: min(440px, calc(100vw - 32px));
+      background: var(--lmb-surface); border: 1px solid var(--lmb-border-strong);
+      border-radius: var(--lmb-radius-lg); box-shadow: var(--lmb-shadow-drag); overflow: hidden;
+    }
+    .lmb-menu-popover[hidden] { display: none; }
+    .lmb-menu-popover-search { padding: 8px 10px; border-bottom: 1px solid var(--lmb-border); background: var(--lmb-surface-subtle); }
+    .lmb-menu-popover-list { max-height: 280px; overflow-y: auto; padding: 6px; display: flex; flex-direction: column; gap: 3px; }
+    .lmb-menu-option {
+      display: flex; align-items: center; gap: 8px; width: 100%; padding: 7px 9px;
+      border: 1px solid transparent; border-radius: var(--lmb-radius-sm); background: transparent;
+      color: var(--lmb-text); font-family: inherit; font-size: 12.5px; cursor: pointer; text-align: left;
+    }
+    .lmb-menu-option:hover { background: var(--lmb-surface-hover); border-color: var(--lmb-border); }
+    .lmb-menu-option.is-active { background: var(--lmb-primary-soft); color: var(--lmb-primary); font-weight: 600; }
+    .lmb-menu-option-name { flex: 1 1 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .lmb-media-field { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+    .lmb-media-field > .lmb-input { flex: 1 1 140px; min-width: 0; }
+    .lmb-media-thumb {
+      width: 34px; height: 34px; border-radius: var(--lmb-radius-sm); border: 1px solid var(--lmb-border);
+      background: var(--lmb-surface-subtle); display: inline-flex; align-items: center; justify-content: center;
+      overflow: hidden; flex-shrink: 0; color: var(--lmb-text-muted);
+    }
+    .lmb-media-thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
+    .fm-gallery-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; }
+    .fm-gallery-card {
+      border: 1px solid var(--lmb-border); border-radius: var(--lmb-radius); overflow: hidden;
+      background: var(--lmb-surface-subtle); cursor: pointer; text-align: left; padding: 0;
+      font-family: inherit; color: var(--lmb-text); transition: border-color 0.15s, transform 0.15s;
+    }
+    .fm-gallery-card:hover { border-color: var(--lmb-primary); transform: translateY(-2px); }
+    .fm-gallery-card img { width: 100%; height: 88px; object-fit: cover; display: block; }
+    .fm-gallery-card span { display: block; padding: 8px 10px; font-size: 12px; font-weight: 600; }
+    @media (max-width: 640px) {
+      .lmb-menu-bar { margin: 12px 12px 0; }
+      .lmb-menu-switcher { position: static; flex: 1 1 100%; max-width: 100%; }
+      .lmb-menu-popover { left: 0; right: 0; width: 100%; }
+    }
+  </style>
+</head>
+<body>
+
+  <!-- Top Demo Bar -->
+  <header class="demo-header">
+    <div class="demo-brand">
+      <img class="demo-logo" src="./liveux-logo.jpg" alt="LiveUX Logo" />
+      <div>
+        <div class="demo-title">
+          LiveUX / MenuBuilderBundle
+          <span class="demo-pill">Zero-Backend Playground</span>
+        </div>
+        <div class="demo-subtitle">105 Searchable Menus • Pointer Drag &amp; Drop • 2,700+ Paginated Records • FileManager Picker • 12 Skins</div>
+      </div>
+    </div>
+
+    <div class="demo-controls">
+      <a class="lmb-btn lmb-btn-sm" href="https://github.com/LiveUX/MenuBuilderBundle" target="_blank" rel="noopener">GitHub</a>
+      <a class="lmb-btn lmb-btn-sm" href="https://github.com/LiveUX/MenuBuilderBundle/blob/main/docs/README.md" target="_blank" rel="noopener">Docs</a>
+      <select id="skinSelect" class="lmb-select lmb-select-inline" title="Preview Skin">
+        <option value="modern">1. Modern Indigo</option>
+        <option value="linear">2. Linear Minimalist</option>
+        <option value="notion">3. Notion Outline</option>
+        <option value="glass">4. Apple Frosted Glass</option>
+        <option value="emerald">5. Nordic Emerald</option>
+        <option value="warm-sand">6. Warm Editorial</option>
+        <option value="ocean">7. Ocean SaaS Pro</option>
+        <option value="midnight">8. Midnight Slate</option>
+        <option value="depth-color">9. Hierarchy Ribbon</option>
+        <option value="compact-pro">10. Studio Dense Pro</option>
+        <option value="bootstrap">Bootstrap 5</option>
+        <option value="minimal">Minimal Monochrome</option>
+      </select>
+      <select id="maxDepthSelect" class="lmb-select lmb-select-inline" title="Max Depth">
+        <option value="2">Max Depth: 2</option>
+        <option value="3">Max Depth: 3</option>
+        <option value="4" selected>Max Depth: 4</option>
+        <option value="5">Max Depth: 5</option>
+      </select>
+      <button id="themeToggle" class="lmb-btn lmb-btn-sm" type="button">🌙 Dark Mode</button>
+    </div>
+  </header>
+
+  <!-- 105-Menu Searchable Switcher Bar -->
+  <div class="lmb-menu-bar" id="menuBar">
+    <div class="lmb-menu-bar-left">
+      <span class="lmb-menu-bar-label">
+        Menus
+        <span id="totalMenusBadge" class="lmb-badge-count">105</span>
+      </span>
+      <div class="lmb-menu-switcher" id="menuSwitcher">
+        <button id="menuSwitcherBtn" class="lmb-menu-switcher-btn" type="button" aria-haspopup="listbox" aria-expanded="false">
+          <span id="activeMenuName" class="lmb-menu-switcher-name">Main Navigation</span>
+          <code id="activeMenuCode" class="lmb-menu-code-pill">main</code>
+          <span style="font-size:11px;color:var(--lmb-text-muted);">▾</span>
+        </button>
+        <div id="menuPopover" class="lmb-menu-popover" hidden>
+          <div class="lmb-menu-popover-search">
+            <input id="menuSwitcherSearch" class="lmb-input" type="search" placeholder="Search 105 menus by name or code..." />
+          </div>
+          <div id="menuPopoverList" class="lmb-menu-popover-list" role="listbox"></div>
+        </div>
+      </div>
+    </div>
+    <div style="display:flex;gap:6px;flex-wrap:wrap;">
+      <button id="newMenuBtn" class="lmb-btn lmb-btn-sm lmb-btn-primary" type="button">+ New Menu</button>
+    </div>
+  </div>
+
+  <!-- Main 2-Column Builder -->
+  <main class="lmb-workspace" style="margin-top:14px;">
+
+    <!-- LEFT: Pluggable Menu Sources -->
+    <aside class="lmb-card" aria-label="Menu Sources">
+      <div class="lmb-card-header">
+        <div class="lmb-card-title">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/></svg>
+          Menu Sources
+        </div>
+        <span style="font-size:11px; color:var(--lmb-text-faint);">#[AsMenuSource]</span>
+      </div>
+
+      <div id="sourcesAccordion">
+        <!-- Custom Link Source -->
+        <div class="lmb-source-item is-open" data-source="custom">
+          <button class="lmb-source-trigger" type="button">
+            <span class="lmb-source-trigger-left">
+              <span class="lmb-source-dot" style="background:#4f46e5"></span>
+              Custom Link
+            </span>
+            <svg class="lmb-source-chevron" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m6 9 6 6 6-6"/></svg>
+          </button>
+          <div class="lmb-source-body">
+            <form id="customLinkForm">
+              <div style="margin-bottom:10px;">
+                <label class="lmb-label">Label</label>
+                <input id="customLabel" class="lmb-input" type="text" placeholder="e.g. Summer Deals" required />
+              </div>
+              <div style="margin-bottom:10px;">
+                <label class="lmb-label">URL or Symfony Route</label>
+                <input id="customUrl" class="lmb-input" type="text" placeholder="/deals or https://..." value="/" required />
+              </div>
+              <div style="margin-bottom:12px;">
+                <label class="lmb-label">Target</label>
+                <select id="customTarget" class="lmb-select">
+                  <option value="_self">Same Window (_self)</option>
+                  <option value="_blank">New Tab (_blank)</option>
+                </select>
+              </div>
+              <button class="lmb-btn lmb-btn-primary" style="width:100%;" type="submit">+ Add to Menu</button>
+            </form>
+          </div>
+        </div>
+
+        <!-- Lazy-Loaded Paginated Entity Sources -->
+        <div id="dynamicSourcesMount"></div>
+      </div>
+    </aside>
+
+    <!-- RIGHT: Tree Builder -->
+    <section class="lmb-card" aria-label="Menu Structure">
+      <div class="lmb-card-header">
+        <div class="lmb-card-title">
+          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="8" y1="6" x2="21" y2="6"/><line x1="8" y1="12" x2="21" y2="12"/><line x1="8" y1="18" x2="21" y2="18"/><line x1="3" y1="6" x2="3.01" y2="6"/><line x1="3" y1="12" x2="3.01" y2="12"/><line x1="3" y1="18" x2="3.01" y2="18"/></svg>
+          <span id="treeHeaderTitle">Main Navigation</span>
+          <span id="itemCountBadge" class="lmb-badge-count">0 items</span>
+          <span id="dirtyBadge" class="lmb-dirty-badge"><span class="lmb-dirty-dot"></span>Unsaved</span>
+        </div>
+
+        <div class="lmb-toolbar-group">
+          <button id="previewBtn" class="lmb-btn lmb-btn-sm" type="button">👁 Live Preview</button>
+          <button id="jsonBtn" class="lmb-btn lmb-btn-sm" type="button">{ } JSON</button>
+          <button id="saveBtn" class="lmb-btn lmb-btn-sm lmb-btn-primary" type="button">✓ Save</button>
+        </div>
+      </div>
+
+      <div class="lmb-toolbar">
+        <div class="lmb-toolbar-group">
+          <div class="lmb-search-wrap">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
+            <input id="treeSearch" class="lmb-input" type="search" placeholder="Search tree..." />
+          </div>
+          <button id="undoBtn" class="lmb-btn lmb-btn-sm lmb-btn-ghost" type="button" title="Undo (Ctrl+Z)" disabled>↶ Undo</button>
+          <button id="redoBtn" class="lmb-btn lmb-btn-sm lmb-btn-ghost" type="button" title="Redo (Ctrl+Y)" disabled>↷ Redo</button>
+        </div>
+
+        <div class="lmb-toolbar-group">
+          <button id="expandAllBtn" class="lmb-btn lmb-btn-sm lmb-btn-ghost" type="button">Expand All</button>
+          <button id="collapseAllBtn" class="lmb-btn lmb-btn-sm lmb-btn-ghost" type="button">Collapse All</button>
+          <button id="clearAllBtn" class="lmb-btn lmb-btn-sm lmb-btn-danger-ghost" type="button">Clear</button>
+        </div>
+      </div>
+
+      <div class="lmb-tree-canvas">
+        <div class="lmb-hint-bar">
+          <span><strong>Tip:</strong> Open <strong>Products (1,500)</strong> or <strong>Blog Posts (1,200)</strong> on the left to test debounced search + pagination, or drag items right to nest.</span>
+          <span>Click any item to edit inline</span>
+        </div>
+
+        <ul id="treeRoot" class="lmb-tree-list"></ul>
+      </div>
+    </section>
+  </main>
+
+  <!-- Live Preview Modal -->
+  <div id="previewModal" class="lmb-modal-backdrop" role="dialog" aria-modal="true">
+    <div class="lmb-modal">
+      <div class="lmb-modal-header">
+        <strong>Live Frontend Preview (Navbar)</strong>
+        <button class="lmb-btn lmb-btn-sm lmb-btn-ghost" data-close-modal="previewModal" type="button">✕ Close</button>
+      </div>
+      <div class="lmb-modal-body">
+        <div class="preview-browser">
+          <nav class="preview-navbar">
+            <strong style="letter-spacing:-0.02em;">LiveUX Store</strong>
+            <ul id="livePreviewNav" class="preview-nav-list"></ul>
+          </nav>
+          <div class="preview-hero">
+            Hover over top-level items to preview multi-level dropdown menus.<br />
+            <small>Hidden items are automatically filtered out of the live storefront menu.</small>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- JSON Modal -->
+  <div id="jsonModal" class="lmb-modal-backdrop" role="dialog" aria-modal="true">
+    <div class="lmb-modal">
+      <div class="lmb-modal-header">
+        <strong>Normalized Menu Tree (JSON Payload)</strong>
+        <div style="display:flex; gap:6px;">
+          <button id="copyJsonBtn" class="lmb-btn lmb-btn-sm" type="button">Copy</button>
+          <button class="lmb-btn lmb-btn-sm lmb-btn-ghost" data-close-modal="jsonModal" type="button">✕ Close</button>
+        </div>
+      </div>
+      <div class="lmb-modal-body">
+        <pre id="jsonOutput" class="lmb-code"></pre>
+      </div>
+    </div>
+  </div>
+
+  <!-- Mock LiveUX FileManager Picker Modal -->
+  <div id="fileManagerModal" class="lmb-modal-backdrop" role="dialog" aria-modal="true">
+    <div class="lmb-modal">
+      <div class="lmb-modal-header">
+        <strong>LiveUX FileManager Bridge (Mock Picker)</strong>
+        <button class="lmb-btn lmb-btn-sm lmb-btn-ghost" data-close-modal="fileManagerModal" type="button">✕ Close</button>
+      </div>
+      <div class="lmb-modal-body">
+        <p style="margin:0 0 12px;font-size:13px;color:var(--lmb-text-muted);">
+          When <code>liveux/file-manager-bundle</code> is installed, clicking <strong>Pick Image</strong> opens your FileManager library automatically. Select an asset below:
+        </p>
+        <div id="fmGalleryGrid" class="fm-gallery-grid"></div>
+      </div>
+    </div>
+  </div>
+
+  <div id="toast" class="lmb-toast"></div>
+
+  <script>
+    /* ==========================================================================
+       LiveUX MenuBuilderBundle — Zero-Dependency Interactive Showcase
+       Includes simulated 1,500+ Product & 1,200+ Blog Server-Side Search/Paging
+       ========================================================================== */
+    const ICONS = {
+      none: '',
+      home: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m3 9 9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><polyline points="9 22 9 12 15 12 15 22"/></svg>',
+      grid: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="14" y="14" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/></svg>',
+      tag: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 2H2v10l9.29 9.29c.94.94 2.48.94 3.42 0l6.58-6.58c.94-.94.94-2.48 0-3.42L12 2Z"/><path d="M7 7h.01"/></svg>',
+      box: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16Z"/><path d="m3.3 7 8.7 5 8.7-5"/><path d="M12 22V12"/></svg>',
+      file: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14.5 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7.5L14.5 2z"/><polyline points="14 2 14 8 20 8"/></svg>',
+      spark: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m12 3-1.9 5.8a2 2 0 0 1-1.3 1.3L3 12l5.8 1.9a2 2 0 0 1 1.3 1.3L12 21l1.9-5.8a2 2 0 0 1 1.3-1.3L21 12l-5.8-1.9a2 2 0 0 1-1.3-1.3Z"/></svg>',
+      phone: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72c.12.96.36 1.9.7 2.81a2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45c.91.34 1.85.58 2.81.7A2 2 0 0 1 22 16.92z"/></svg>'
+    };
+
+    const TYPE_META = {
+      custom:   { label: 'Custom Link', badge: 'lmb-badge-custom',   dot: '#4f46e5' },
+      category: { label: 'Category',    badge: 'lmb-badge-category', dot: '#ec4899' },
+      product:  { label: 'Product',     badge: 'lmb-badge-product',  dot: '#10b981' },
+      page:     { label: 'Page',        badge: 'lmb-badge-page',     dot: '#0ea5e9' },
+      post:     { label: 'Blog Post',   badge: 'lmb-badge-post',     dot: '#f59e0b' }
+    };
+
+    const MOCK_MEDIA_ASSETS = [
+      {
+        name: 'Summer Promo Banner',
+        url: 'data:image/svg+xml;utf8,' + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 240 140"><defs><linearGradient id="g1" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="#4f46e5"/><stop offset="100%" stop-color="#0ea5e9"/></linearGradient></defs><rect width="240" height="140" fill="url(#g1)"/><circle cx="56" cy="48" r="18" fill="#fde047"/><path d="M16 122 L92 64 L142 102 L182 74 L224 122 Z" fill="#fff" fill-opacity="0.88"/></svg>')
+      },
+      {
+        name: 'Nordic Workspace Hero',
+        url: 'data:image/svg+xml;utf8,' + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 240 140"><defs><linearGradient id="g2" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="#10b981"/><stop offset="100%" stop-color="#0f766e"/></linearGradient></defs><rect width="240" height="140" fill="url(#g2)"/><rect x="34" y="28" width="172" height="84" rx="12" fill="#fff" fill-opacity="0.2"/><circle cx="120" cy="70" r="24" fill="#fff" fill-opacity="0.85"/></svg>')
+      },
+      {
+        name: 'Enterprise Mega Card',
+        url: 'data:image/svg+xml;utf8,' + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 240 140"><defs><linearGradient id="g3" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="#ec4899"/><stop offset="100%" stop-color="#6366f1"/></linearGradient></defs><rect width="240" height="140" fill="url(#g3)"/><rect x="24" y="34" width="84" height="72" rx="10" fill="#fff" fill-opacity="0.85"/><rect x="122" y="34" width="94" height="30" rx="8" fill="#fff" fill-opacity="0.45"/><rect x="122" y="76" width="68" height="30" rx="8" fill="#fff" fill-opacity="0.3"/></svg>')
+      },
+      {
+        name: 'Dark Studio Feature',
+        url: 'data:image/svg+xml;utf8,' + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 240 140"><defs><linearGradient id="g4" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="#0f172a"/><stop offset="100%" stop-color="#312e81"/></linearGradient></defs><rect width="240" height="140" fill="url(#g4)"/><circle cx="176" cy="48" r="28" fill="#38bdf8" fill-opacity="0.35"/><rect x="28" y="42" width="110" height="14" rx="7" fill="#e2e8f0"/><rect x="28" y="68" width="82" height="10" rx="5" fill="#94a3b8"/></svg>')
+      }
+    ];
+
+    /* -------------------- Simulated Large Database (2,700+ Records) -------------------- */
+    function generateLargeDataset() {
+      const productTypes = ['Metal Pen', 'Vacuum Flask', 'Laser Keychain', 'Powerbank 10000mAh', 'Leather Notebook', 'USB Drive 64GB', 'Ceramic Mug', 'Canvas Tote', 'Desk Organizer', 'Wireless Charger'];
+      const materials = ['Matte Black', 'Silver', 'Bamboo', 'Recycled', 'Titanium', 'Navy', 'Premium', 'Eco', 'Soft Touch', 'Steel'];
+      const products = [];
+      for (let i = 1; i <= 1500; i++) {
+        const name = `${materials[i % materials.length]} ${productTypes[i % productTypes.length]} #PR-${1000 + i}`;
+        products.push({ entityId: 'p_' + i, label: name, subtitle: `/products/pr-${1000 + i}`, url: `/products/pr-${1000 + i}` });
+      }
+
+      const blogTopics = ['Corporate Gifting Guide', 'UV Printing Tips', 'Trade Show Strategy', 'Sustainable Swag', 'Laser Engraving Tech', 'Brand Identity'];
+      const posts = [];
+      for (let i = 1; i <= 1200; i++) {
+        const title = `${blogTopics[i % blogTopics.length]} — Part ${i}`;
+        posts.push({ entityId: 'b_' + i, label: title, subtitle: `/blog/post-${i}`, url: `/blog/post-${i}` });
+      }
+
+      const categories = [
+        { entityId: 'c_1', label: 'Promotional Products', subtitle: 'Top Category', url: '/category/promotional' },
+        { entityId: 'c_2', label: 'Promotional Products › Keychains', subtitle: 'Subcategory', url: '/category/keychains' },
+        { entityId: 'c_3', label: 'Promotional Products › Writing Instruments', subtitle: 'Subcategory', url: '/category/pens' },
+        { entityId: 'c_4', label: 'Promotional Products › Drinkware', subtitle: 'Subcategory', url: '/category/drinkware' },
+        { entityId: 'c_5', label: 'Tech › Powerbanks', subtitle: 'Subcategory', url: '/category/powerbanks' },
+        { entityId: 'c_6', label: 'Tech › USB Flash Drives', subtitle: 'Subcategory', url: '/category/usb-drives' },
+        { entityId: 'c_7', label: 'Office › Notebooks', subtitle: 'Subcategory', url: '/category/notebooks' },
+        { entityId: 'c_8', label: 'Apparel › Canvas Bags', subtitle: 'Subcategory', url: '/category/canvas-bags' }
+      ];
+
+      const pages = [
+        { entityId: 'pg_1', label: 'About Us', subtitle: '/about', url: '/about' },
+        { entityId: 'pg_2', label: 'Printing Techniques', subtitle: '/printing-techniques', url: '/printing-techniques' },
+        { entityId: 'pg_3', label: 'Case Studies', subtitle: '/case-studies', url: '/case-studies' },
+        { entityId: 'pg_4', label: 'FAQ & Support', subtitle: '/faq', url: '/faq' },
+        { entityId: 'pg_5', label: 'Contact', subtitle: '/contact', url: '/contact' }
+      ];
+
+      return {
+        category: { title: 'Categories', dot: '#ec4899', dataset: categories },
+        product:  { title: 'Products',   dot: '#10b981', dataset: products },
+        page:     { title: 'Pages',      dot: '#0ea5e9', dataset: pages },
+        post:     { title: 'Blog Posts', dot: '#f59e0b', dataset: posts }
+      };
+    }
+
+    const SERVER_DB = generateLargeDataset();
+    const PAGE_SIZE = 15;
+
+    // Simulates: GET /_liveux/menu-builder/sources/{key}?q=...&page=1&limit=15
+    function mockServerSearch(sourceKey, query, page, limit = PAGE_SIZE) {
+      return new Promise((resolve) => {
+        setTimeout(() => {
+          const db = SERVER_DB[sourceKey].dataset;
+          const q = query.trim().toLowerCase();
+          const filtered = q ? db.filter(it => it.label.toLowerCase().includes(q) || it.url.toLowerCase().includes(q)) : db;
+          const start = (page - 1) * limit;
+          const slice = filtered.slice(start, start + limit);
+          resolve({
+            items: slice,
+            total: filtered.length,
+            page,
+            hasMore: start + limit < filtered.length
+          });
+        }, 120);
+      });
+    }
+
+    const sourceState = {};
+    Object.keys(SERVER_DB).forEach(key => {
+      sourceState[key] = {
+        loaded: false,
+        loading: false,
+        query: '',
+        page: 1,
+        total: SERVER_DB[key].dataset.length,
+        hasMore: false,
+        items: [],
+        selected: new Map(),
+        requestSeq: 0
+      };
+    });
+
+    let idSeq = 100;
+    const uid = () => 'item_' + (++idSeq);
+
+    const INITIAL_MAIN_ITEMS = [
+      {
+        id: uid(), type: 'custom', label: 'Home', url: '/', target: '_self',
+        icon: 'home', badge: '', badgeVariant: 'new', cssClass: '', bannerImage: '', visible: true, children: []
+      },
+      {
+        id: uid(), type: 'category', label: 'Promotional Products', url: '/category/promotional', target: '_self',
+        icon: 'grid', badge: 'New', badgeVariant: 'new', cssClass: '', bannerImage: MOCK_MEDIA_ASSETS[0].url, visible: true,
+        children: [
+          {
+            id: uid(), type: 'category', label: 'Keychains', url: '/category/keychains', target: '_self',
+            icon: 'tag', badge: '', badgeVariant: 'new', cssClass: '', bannerImage: '', visible: true,
+            children: [
+              {
+                id: uid(), type: 'product', label: 'Matte Black Laser Keychain #PR-1002', url: '/products/pr-1002', target: '_self',
+                icon: 'box', badge: '20% Off', badgeVariant: 'promo', cssClass: '', bannerImage: '', visible: true, children: []
+              }
+            ]
+          },
+          {
+            id: uid(), type: 'category', label: 'Drinkware & Flasks', url: '/category/drinkware', target: '_self',
+            icon: 'spark', badge: '', badgeVariant: 'new', cssClass: '', bannerImage: '', visible: true, children: []
+          }
+        ]
+      },
+      {
+        id: uid(), type: 'page', label: 'Company', url: '/about', target: '_self',
+        icon: 'file', badge: '', badgeVariant: 'new', cssClass: '', bannerImage: '', visible: true,
+        children: [
+          {
+            id: uid(), type: 'page', label: 'Printing Techniques', url: '/printing-techniques', target: '_self',
+            icon: 'none', badge: '', badgeVariant: 'new', cssClass: '', bannerImage: '', visible: true, children: []
+          },
+          {
+            id: uid(), type: 'post', label: 'Corporate Gifting Guide — Part 1', url: '/blog/post-1', target: '_self',
+            icon: 'none', badge: '', badgeVariant: 'new', cssClass: '', bannerImage: '', visible: false, children: []
+          }
+        ]
+      },
+      {
+        id: uid(), type: 'page', label: 'Contact', url: '/contact', target: '_self',
+        icon: 'phone', badge: '', badgeVariant: 'new', cssClass: '', bannerImage: '', visible: true, children: []
+      }
+    ];
+
+    /* -------------------- 105-Menu Store -------------------- */
+    const MENUS_STORE = new Map();
+    MENUS_STORE.set('main', { code: 'main', name: 'Main Navigation', items: INITIAL_MAIN_ITEMS });
+    MENUS_STORE.set('footer', {
+      code: 'footer',
+      name: 'Footer Links',
+      items: [
+        { id: uid(), type: 'page', label: 'About Us', url: '/about', target: '_self', icon: 'file', badge: '', badgeVariant: 'new', cssClass: '', bannerImage: '', visible: true, children: [] },
+        { id: uid(), type: 'page', label: 'FAQ & Support', url: '/faq', target: '_self', icon: 'spark', badge: '', badgeVariant: 'new', cssClass: '', bannerImage: '', visible: true, children: [] },
+        { id: uid(), type: 'page', label: 'Contact', url: '/contact', target: '_self', icon: 'phone', badge: '', badgeVariant: 'new', cssClass: '', bannerImage: '', visible: true, children: [] }
+      ]
+    });
+    for (let i = 3; i <= 105; i++) {
+      const code = `menu_${String(i).padStart(3, '0')}`;
+      const name = i === 105 ? 'Campaign 105 Mega Footer' : `Regional Storefront Menu #${i}`;
+      MENUS_STORE.set(code, {
+        code,
+        name,
+        items: [
+          { id: uid(), type: 'custom', label: `${name} Overview`, url: `/menus/${code}`, target: '_self', icon: 'grid', badge: '', badgeVariant: 'new', cssClass: '', bannerImage: '', visible: true, children: [] }
+        ]
+      });
+    }
+
+    let pendingMediaNodeId = null;
+
+    const state = {
+      activeMenuCode: 'main',
+      menuSwitcherOpen: false,
+      menuSwitcherQuery: '',
+      maxDepth: 4,
+      dirty: false,
+      searchQuery: '',
+      openEditorId: null,
+      collapsedIds: new Set(),
+      history: [],
+      future: [],
+      items: INITIAL_MAIN_ITEMS
+    };
+
+    /* -------------------- Tree Helpers -------------------- */
+    const cloneTree = (t) => JSON.parse(JSON.stringify(t));
+
+    function pushHistory() {
+      state.history.push(cloneTree(state.items));
+      if (state.history.length > 40) state.history.shift();
+      state.future = [];
+      state.dirty = true;
+      updateMetaUI();
+    }
+
+    function countNodes(list) {
+      return list.reduce((acc, item) => acc + 1 + countNodes(item.children || []), 0);
+    }
+
+    function getSubtreeDepth(node) {
+      if (!node.children || node.children.length === 0) return 1;
+      return 1 + Math.max(...node.children.map(getSubtreeDepth));
+    }
+
+    function findNodeContext(id, list = state.items, parent = null, depth = 1) {
+      for (let i = 0; i < list.length; i++) {
+        if (list[i].id === id) return { node: list[i], list, index: i, parent, depth };
+        const found = findNodeContext(id, list[i].children || [], list[i], depth + 1);
+        if (found) return found;
+      }
+      return null;
+    }
+
+    function isDescendant(potentialParentId, draggedNode) {
+      if (draggedNode.id === potentialParentId) return true;
+      return (draggedNode.children || []).some(c => isDescendant(potentialParentId, c));
+    }
+
+    function collectParentIds(list, set = new Set()) {
+      list.forEach(item => {
+        if (item.children && item.children.length) {
+          set.add(item.id);
+          collectParentIds(item.children, set);
+        }
+      });
+      return set;
+    }
+
+    /* -------------------- Render Pluggable Lazy-Loaded Sources -------------------- */
+    function initSourcesUI() {
+      const mount = document.getElementById('dynamicSourcesMount');
+      mount.innerHTML = Object.entries(SERVER_DB).map(([key, meta]) => `
+        <div class="lmb-source-item" data-source="${key}">
+          <button class="lmb-source-trigger" type="button">
+            <span class="lmb-source-trigger-left">
+              <span class="lmb-source-dot" style="background:${meta.dot}"></span>
+              ${meta.title}
+              <span class="lmb-source-total">${meta.dataset.length.toLocaleString('en-US')}</span>
+            </span>
+            <svg class="lmb-source-chevron" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m6 9 6 6 6-6"/></svg>
+          </button>
+          <div class="lmb-source-body">
+            <input class="lmb-input source-search-input" type="search" placeholder="Search ${meta.title} (server-side)..." data-source="${key}" />
+            <div class="lmb-source-meta" data-meta="${key}">Loading...</div>
+            <div class="lmb-entity-list" data-list="${key}">
+              <div class="lmb-loading-box">First ${PAGE_SIZE} records load on open...</div>
+            </div>
+            <div class="lmb-source-actions">
+              <button class="lmb-btn lmb-btn-sm lmb-btn-primary add-selected-btn" style="flex:1;" data-source="${key}" type="button" disabled>
+                Add Selected (0)
+              </button>
+              <button class="lmb-btn lmb-btn-sm lmb-btn-ghost clear-selected-btn" data-source="${key}" type="button" style="display:none;" title="Clear selection">✕</button>
+            </div>
+          </div>
+        </div>
+      `).join('');
+
+      document.querySelectorAll('.lmb-source-trigger').forEach(btn => {
+        btn.addEventListener('click', () => {
+          const item = btn.closest('.lmb-source-item');
+          const key = item.dataset.source;
+          const wasOpen = item.classList.contains('is-open');
+          document.querySelectorAll('.lmb-source-item').forEach(el => el.classList.remove('is-open'));
+          if (!wasOpen) {
+            item.classList.add('is-open');
+            if (key !== 'custom' && !sourceState[key].loaded) {
+              fetchSourcePage(key, 1, false);
+            }
+          }
+        });
+      });
+
+      const timers = {};
+      mount.querySelectorAll('.source-search-input').forEach(input => {
+        input.addEventListener('input', () => {
+          const key = input.dataset.source;
+          clearTimeout(timers[key]);
+          timers[key] = setTimeout(() => {
+            sourceState[key].query = input.value;
+            fetchSourcePage(key, 1, false);
+          }, 280);
+        });
+      });
+
+      mount.querySelectorAll('.add-selected-btn').forEach(btn => {
+        btn.addEventListener('click', () => {
+          const key = btn.dataset.source;
+          const st = sourceState[key];
+          if (!st.selected.size) return;
+          pushHistory();
+          st.selected.forEach(item => {
+            state.items.push(createItem({ type: key, label: item.label, url: item.url, entityId: item.entityId }));
+          });
+          const count = st.selected.size;
+          st.selected.clear();
+          renderSourceList(key);
+          renderTree();
+          showToast(`Added ${count} item(s) to menu`);
+        });
+      });
+
+      mount.querySelectorAll('.clear-selected-btn').forEach(btn => {
+        btn.addEventListener('click', () => {
+          const key = btn.dataset.source;
+          sourceState[key].selected.clear();
+          renderSourceList(key);
+        });
+      });
+    }
+
+    async function fetchSourcePage(key, page, append) {
+      const st = sourceState[key];
+      const reqId = ++st.requestSeq;
+      st.loading = true;
+      if (!append) {
+        const listEl = document.querySelector(`[data-list="${key}"]`);
+        if (listEl) listEl.innerHTML = `<div class="lmb-loading-box">Searching...</div>`;
+      }
+
+      const res = await mockServerSearch(key, st.query, page, PAGE_SIZE);
+      if (reqId !== st.requestSeq) return;
+
+      st.loaded = true;
+      st.loading = false;
+      st.page = res.page;
+      st.total = res.total;
+      st.hasMore = res.hasMore;
+      st.items = append ? [...st.items, ...res.items] : res.items;
+      renderSourceList(key);
+    }
+
+    function renderSourceList(key) {
+      const st = sourceState[key];
+      const listEl = document.querySelector(`[data-list="${key}"]`);
+      const metaEl = document.querySelector(`[data-meta="${key}"]`);
+      const addBtn = document.querySelector(`.add-selected-btn[data-source="${key}"]`);
+      const clearBtn = document.querySelector(`.clear-selected-btn[data-source="${key}"]`);
+
+      metaEl.innerHTML = `
+        <span>Showing ${st.items.length} of <strong>${st.total.toLocaleString('en-US')}</strong> results</span>
+        ${st.selected.size ? `<span style="color:var(--lmb-primary);font-weight:600;">${st.selected.size} selected</span>` : ''}
+      `;
+
+      addBtn.textContent = `Add Selected (${st.selected.size})`;
+      addBtn.disabled = st.selected.size === 0;
+      clearBtn.style.display = st.selected.size > 0 ? '' : 'none';
+
+      if (!st.items.length) {
+        listEl.innerHTML = `<div class="lmb-loading-box">No results found.</div>`;
+        return;
+      }
+
+      listEl.innerHTML = st.items.map(it => {
+        const checked = st.selected.has(it.entityId);
+        return `
+          <div class="lmb-entity-row ${checked ? 'is-selected' : ''}">
+            <label>
+              <input type="checkbox" data-entity-id="${it.entityId}" ${checked ? 'checked' : ''} />
+              <span class="lmb-entity-text">
+                <span class="lmb-entity-name" title="${escapeAttr(it.label)}">${escapeHtml(it.label)}</span>
+                <span class="lmb-entity-sub">${escapeHtml(it.subtitle)}</span>
+              </span>
+            </label>
+            <button class="lmb-btn lmb-btn-sm lmb-btn-ghost quick-add-entity" type="button" data-entity-id="${it.entityId}" title="Quick Add">+</button>
+          </div>
+        `;
+      }).join('') + (st.hasMore ? `<button class="lmb-load-more" type="button">Load more (${(st.total - st.items.length).toLocaleString('en-US')} remaining)</button>` : '');
+
+      listEl.querySelectorAll('input[type="checkbox"]').forEach(cb => {
+        cb.addEventListener('change', () => {
+          const item = st.items.find(x => x.entityId === cb.dataset.entityId);
+          if (!item) return;
+          const prevScroll = listEl.scrollTop;
+          if (cb.checked) st.selected.set(item.entityId, item);
+          else st.selected.delete(item.entityId);
+          renderSourceList(key);
+          listEl.scrollTop = prevScroll;
+        });
+      });
+
+      listEl.querySelectorAll('.quick-add-entity').forEach(btn => {
+        btn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          const item = st.items.find(x => x.entityId === btn.dataset.entityId);
+          if (!item) return;
+          addMenuItem({ type: key, label: item.label, url: item.url, entityId: item.entityId });
+          showToast(`Added "${item.label}"`);
+        });
+      });
+
+      const moreBtn = listEl.querySelector('.lmb-load-more');
+      if (moreBtn) {
+        moreBtn.addEventListener('click', () => {
+          moreBtn.textContent = 'Loading...';
+          moreBtn.disabled = true;
+          fetchSourcePage(key, st.page + 1, true);
+        });
+      }
+    }
+
+    function createItem({ type = 'custom', label, url = '/', target = '_self', icon = 'none', entityId = null }) {
+      return { id: uid(), type, entityId, label, url, target, icon, badge: '', badgeVariant: 'new', cssClass: '', bannerImage: '', visible: true, children: [] };
+    }
+
+    function addMenuItem(opts) {
+      pushHistory();
+      state.items.push(createItem(opts));
+      renderTree();
+    }
+
+    /* -------------------- Render Tree -------------------- */
+    function renderTree() {
+      const root = document.getElementById('treeRoot');
+      if (!state.items.length) {
+        root.innerHTML = `<li class="lmb-empty"><strong>This menu is empty</strong><br/><span style="font-size:12.5px;">Add a custom link or pick items from the left panel to begin.</span></li>`;
+        updateMetaUI();
+        return;
+      }
+      root.innerHTML = state.items.map(item => renderNodeHTML(item, 1)).join('');
+      bindTreeEvents();
+      updateMetaUI();
+    }
+
+    function renderNodeHTML(item, depth) {
+      const hasChildren = item.children && item.children.length > 0;
+      const isCollapsed = state.collapsedIds.has(item.id);
+      const isEditing = state.openEditorId === item.id;
+      const meta = TYPE_META[item.type] || TYPE_META.custom;
+      const q = state.searchQuery.trim().toLowerCase();
+      const isMatch = q && (item.label.toLowerCase().includes(q) || item.url.toLowerCase().includes(q));
+
+      return `
+        <li class="lmb-tree-node" data-id="${item.id}" data-depth="${depth}">
+          <div class="lmb-node-card ${!item.visible ? 'is-hidden-item' : ''} ${isMatch ? 'is-match-highlight' : ''}" data-card-id="${item.id}">
+            <div class="lmb-node-row">
+              <div class="lmb-drag-handle" data-drag-handle="${item.id}" title="Drag (pull right to nest)">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><circle cx="9" cy="5" r="1.7"/><circle cx="15" cy="5" r="1.7"/><circle cx="9" cy="12" r="1.7"/><circle cx="15" cy="12" r="1.7"/><circle cx="9" cy="19" r="1.7"/><circle cx="15" cy="19" r="1.7"/></svg>
+              </div>
+
+              ${hasChildren
+                ? `<button class="lmb-collapse-btn ${isCollapsed ? 'is-collapsed' : ''}" data-action="collapse" data-id="${item.id}" type="button" title="Expand / collapse children">
+                     <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="m6 9 6 6 6-6"/></svg>
+                   </button>`
+                : `<span class="lmb-collapse-placeholder"></span>`
+              }
+
+              ${item.icon && ICONS[item.icon] ? `<span class="lmb-node-icon">${ICONS[item.icon]}</span>` : ''}
+
+              <div class="lmb-node-main" data-action="toggle-edit" data-id="${item.id}">
+                <span class="lmb-node-title">${escapeHtml(item.label)}</span>
+                ${item.badge ? `<span class="lmb-badge ${item.badgeVariant === 'promo' ? 'lmb-badge-promo' : 'lmb-badge-new'}">${escapeHtml(item.badge)}</span>` : ''}
+                ${!item.visible ? `<span class="lmb-badge-count">Hidden</span>` : ''}
+                ${hasChildren && isCollapsed ? `<span class="lmb-badge-count">+${countNodes(item.children)} nested</span>` : ''}
+                <span class="lmb-node-url">${escapeHtml(item.url)}</span>
+              </div>
+
+              <span class="lmb-badge ${meta.badge}">${meta.label}</span>
+
+              <div class="lmb-node-actions">
+                <button class="lmb-btn lmb-btn-icon lmb-btn-ghost lmb-quick-indent" data-action="outdent" data-id="${item.id}" type="button" title="Outdent (←)">←</button>
+                <button class="lmb-btn lmb-btn-icon lmb-btn-ghost lmb-quick-indent" data-action="indent" data-id="${item.id}" type="button" title="Indent as child (→)">→</button>
+                <button class="lmb-btn lmb-btn-icon lmb-btn-ghost" data-action="toggle-edit" data-id="${item.id}" type="button" title="Edit">
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M17 3a2.85 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z"/></svg>
+                </button>
+                <button class="lmb-btn lmb-btn-icon lmb-btn-danger-ghost" data-action="delete" data-id="${item.id}" type="button" title="Delete">
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/></svg>
+                </button>
+              </div>
+            </div>
+
+            ${isEditing ? renderInlineEditorHTML(item) : ''}
+          </div>
+
+          ${hasChildren && !isCollapsed
+            ? `<ul class="lmb-tree-children">${item.children.map(c => renderNodeHTML(c, depth + 1)).join('')}</ul>`
+            : ''
+          }
+        </li>
+      `;
+    }
+
+    function renderInlineEditorHTML(item) {
+      const hasThumb = Boolean(item.bannerImage);
+      return `
+        <div class="lmb-node-editor" data-editor-for="${item.id}">
+          <div class="lmb-editor-grid">
+            <div>
+              <label class="lmb-label">Navigation Label</label>
+              <input class="lmb-input" data-field="label" value="${escapeAttr(item.label)}" />
+            </div>
+            <div>
+              <label class="lmb-label">URL / Route</label>
+              <input class="lmb-input" data-field="url" value="${escapeAttr(item.url)}" />
+            </div>
+            <div>
+              <label class="lmb-label">Target</label>
+              <select class="lmb-select" data-field="target">
+                <option value="_self" ${item.target === '_self' ? 'selected' : ''}>Same Window (_self)</option>
+                <option value="_blank" ${item.target === '_blank' ? 'selected' : ''}>New Tab (_blank)</option>
+              </select>
+            </div>
+            <div>
+              <label class="lmb-label">Badge (Optional) &amp; Style</label>
+              <div style="display:flex; gap:6px;">
+                <input class="lmb-input" data-field="badge" placeholder="e.g. New, 20% Off" value="${escapeAttr(item.badge || '')}" />
+                <select class="lmb-select" style="width:110px;" data-field="badgeVariant">
+                  <option value="new" ${item.badgeVariant === 'new' ? 'selected' : ''}>Green</option>
+                  <option value="promo" ${item.badgeVariant === 'promo' ? 'selected' : ''}>Red</option>
+                </select>
+              </div>
+            </div>
+            <div>
+              <label class="lmb-label">Icon</label>
+              <div class="lmb-icon-picker">
+                ${Object.keys(ICONS).map(k => `
+                  <button type="button" class="lmb-icon-choice ${item.icon === k ? 'is-selected' : ''}" data-pick-icon="${k}" title="${k}">
+                    ${k === 'none' ? '∅' : ICONS[k]}
+                  </button>
+                `).join('')}
+              </div>
+            </div>
+            <div>
+              <label class="lmb-label">Mega Menu Promo Image (FileManager Bridge)</label>
+              <div class="lmb-media-field">
+                <span class="lmb-media-thumb">${hasThumb ? `<img src="${escapeAttr(item.bannerImage)}" alt="" />` : '🖼'}</span>
+                <input class="lmb-input" data-field="bannerImage" placeholder="https://... or Pick Image" value="${escapeAttr(item.bannerImage || '')}" />
+                <button class="lmb-btn lmb-btn-sm" type="button" data-open-fm="${item.id}">Pick Image</button>
+              </div>
+            </div>
+          </div>
+          <div class="lmb-editor-footer">
+            <label class="lmb-toggle">
+              <input type="checkbox" data-field="visible" ${item.visible ? 'checked' : ''} />
+              Visible on storefront (Active)
+            </label>
+            <div style="display:flex; gap:6px;">
+              <button class="lmb-btn lmb-btn-sm" data-action="duplicate" data-id="${item.id}" type="button">Duplicate</button>
+              <button class="lmb-btn lmb-btn-sm lmb-btn-primary" data-action="close-edit" type="button">Done</button>
+            </div>
+          </div>
+        </div>
+      `;
+    }
+
+    function bindTreeEvents() {
+      const root = document.getElementById('treeRoot');
+
+      root.querySelectorAll('[data-action]').forEach(el => {
+        el.addEventListener('click', (e) => {
+          e.stopPropagation();
+          const action = el.dataset.action;
+          const id = el.dataset.id;
+
+          if (action === 'toggle-edit') {
+            state.openEditorId = state.openEditorId === id ? null : id;
+            renderTree();
+          } else if (action === 'close-edit') {
+            state.openEditorId = null;
+            renderTree();
+          } else if (action === 'collapse') {
+            if (state.collapsedIds.has(id)) state.collapsedIds.delete(id);
+            else state.collapsedIds.add(id);
+            renderTree();
+          } else if (action === 'delete') {
+            const ctx = findNodeContext(id);
+            if (!ctx) return;
+            pushHistory();
+            ctx.list.splice(ctx.index, 1);
+            if (state.openEditorId === id) state.openEditorId = null;
+            renderTree();
+            showToast(`Deleted "${ctx.node.label}"`);
+          } else if (action === 'duplicate') {
+            const ctx = findNodeContext(id);
+            if (!ctx) return;
+            pushHistory();
+            const copy = cloneTree(ctx.node);
+            const reassignIds = (n) => { n.id = uid(); (n.children || []).forEach(reassignIds); };
+            reassignIds(copy);
+            copy.label += ' (Copy)';
+            ctx.list.splice(ctx.index + 1, 0, copy);
+            renderTree();
+            showToast('Item duplicated');
+          } else if (action === 'indent') {
+            indentNode(id);
+          } else if (action === 'outdent') {
+            outdentNode(id);
+          }
+        });
+      });
+
+      const editor = root.querySelector('.lmb-node-editor');
+      if (editor) {
+        const id = editor.dataset.editorFor;
+        const ctx = findNodeContext(id);
+        if (ctx) {
+          let lastHistoryField = null;
+          editor.querySelectorAll('[data-field]').forEach(input => {
+            const eventName = input.type === 'checkbox' || input.tagName === 'SELECT' ? 'change' : 'input';
+            input.addEventListener(eventName, () => {
+              const field = input.dataset.field;
+              if (field === 'url' && String(input.value || '').trim() !== '' && !isSafeUrl(input.value)) {
+                showToast('Unsafe URL blocked');
+                return;
+              }
+              if (eventName === 'change' || lastHistoryField !== field) {
+                pushHistory();
+                lastHistoryField = eventName === 'change' ? null : field;
+              } else {
+                state.dirty = true;
+              }
+              ctx.node[field] = input.type === 'checkbox' ? input.checked : input.value;
+              const card = root.querySelector(`[data-card-id="${id}"]`);
+              if (card) {
+                const titleEl = card.querySelector('.lmb-node-title');
+                const urlEl = card.querySelector('.lmb-node-url');
+                if (field === 'label' && titleEl) titleEl.textContent = ctx.node.label;
+                if (field === 'url' && urlEl) urlEl.textContent = ctx.node.url;
+                if (field === 'visible') card.classList.toggle('is-hidden-item', !ctx.node.visible);
+                if (field === 'badge' || field === 'badgeVariant') {
+                  const mainEl = card.querySelector('.lmb-node-main');
+                  if (mainEl) {
+                    let badgeEl = mainEl.querySelector('.lmb-badge-promo, .lmb-badge-new');
+                    if (ctx.node.badge) {
+                      if (!badgeEl) {
+                        badgeEl = document.createElement('span');
+                        titleEl?.after(badgeEl);
+                      }
+                      badgeEl.className = `lmb-badge ${ctx.node.badgeVariant === 'promo' ? 'lmb-badge-promo' : 'lmb-badge-new'}`;
+                      badgeEl.textContent = ctx.node.badge;
+                    } else if (badgeEl) {
+                      badgeEl.remove();
+                    }
+                  }
+                }
+              }
+              updateMetaUI();
+            });
+          });
+
+          editor.querySelectorAll('[data-pick-icon]').forEach(btn => {
+            btn.addEventListener('click', () => {
+              pushHistory();
+              ctx.node.icon = btn.dataset.pickIcon;
+              renderTree();
+            });
+          });
+
+          editor.querySelectorAll('[data-open-fm]').forEach(btn => {
+            btn.addEventListener('click', () => {
+              pendingMediaNodeId = btn.dataset.openFm;
+              openFileManagerModal();
+            });
+          });
+        }
+      }
+
+      root.querySelectorAll('[data-drag-handle]').forEach(handle => {
+        handle.addEventListener('pointerdown', onPointerDown);
+      });
+    }
+
+    function indentNode(id) {
+      const ctx = findNodeContext(id);
+      if (!ctx || ctx.index === 0) return;
+      const prevSibling = ctx.list[ctx.index - 1];
+      const newDepth = ctx.depth + getSubtreeDepth(ctx.node);
+      if (newDepth > state.maxDepth) {
+        showToast(`Maximum depth (${state.maxDepth}) exceeded`);
+        return;
+      }
+      pushHistory();
+      ctx.list.splice(ctx.index, 1);
+      prevSibling.children = prevSibling.children || [];
+      prevSibling.children.push(ctx.node);
+      state.collapsedIds.delete(prevSibling.id);
+      renderTree();
+    }
+
+    function outdentNode(id) {
+      const ctx = findNodeContext(id);
+      if (!ctx || !ctx.parent) return;
+      const parentCtx = findNodeContext(ctx.parent.id);
+      if (!parentCtx) return;
+      pushHistory();
+      ctx.list.splice(ctx.index, 1);
+      parentCtx.list.splice(parentCtx.index + 1, 0, ctx.node);
+      renderTree();
+    }
+
+    /* ==========================================================================
+       Zero-Dependency Pointer Events Drag & Drop Engine (3-Zone + Drag-Right)
+       ========================================================================== */
+    let dragState = null;
+
+    function onPointerDown(e) {
+      if (e.isPrimary === false || e.button !== 0 || dragState) return;
+      e.preventDefault();
+      const id = e.currentTarget.dataset.dragHandle;
+      const ctx = findNodeContext(id);
+      if (!ctx) return;
+
+      if (state.openEditorId !== null) {
+        state.openEditorId = null;
+        document.querySelector('.lmb-node-editor')?.remove();
+      }
+
+      const cardEl = document.querySelector(`[data-card-id="${id}"]`);
+      const ghost = document.createElement('div');
+      ghost.className = 'lmb-drag-ghost';
+      ghost.innerHTML = `<span>⋮⋮</span> <span>${escapeHtml(ctx.node.label)}</span>`;
+      document.body.appendChild(ghost);
+
+      if (cardEl) cardEl.classList.add('is-dragging-source');
+
+      dragState = {
+        id, pointerId: e.pointerId, node: ctx.node, subtreeDepth: getSubtreeDepth(ctx.node),
+        ghost, targetId: null, position: null, valid: false
+      };
+
+      moveGhost(e.clientX, e.clientY);
+      window.addEventListener('pointermove', onPointerMove);
+      window.addEventListener('pointerup', onPointerUp);
+      window.addEventListener('pointercancel', onPointerCancel);
+      window.addEventListener('blur', onPointerCancel);
+    }
+
+    function moveGhost(x, y) {
+      if (!dragState) return;
+      dragState.ghost.style.left = (x + 14) + 'px';
+      dragState.ghost.style.top = (y - 18) + 'px';
+    }
+
+    function clearDropClasses() {
+      document.querySelectorAll('.lmb-node-card').forEach(c => {
+        c.classList.remove('drop-before', 'drop-after', 'drop-inside', 'drop-forbidden');
+      });
+    }
+
+    function onPointerMove(e) {
+      if (!dragState || (dragState.pointerId !== undefined && e.pointerId !== dragState.pointerId)) return;
+      moveGhost(e.clientX, e.clientY);
+      clearDropClasses();
+      dragState.targetId = null;
+      dragState.position = null;
+      dragState.valid = false;
+
+      const cards = Array.from(document.querySelectorAll('.lmb-node-card'));
+      let hoveredCard = null;
+      for (const card of cards) {
+        const rect = card.getBoundingClientRect();
+        if (e.clientY >= rect.top - 4 && e.clientY <= rect.bottom + 4 && e.clientX >= rect.left - 40 && e.clientX <= rect.right + 40) {
+          hoveredCard = card;
+          break;
+        }
+      }
+      if (!hoveredCard) return;
+
+      const targetId = hoveredCard.dataset.cardId;
+      if (isDescendant(targetId, dragState.node)) return;
+
+      const targetCtx = findNodeContext(targetId);
+      if (!targetCtx) return;
+
+      const rect = hoveredCard.getBoundingClientRect();
+      const relY = (e.clientY - rect.top) / rect.height;
+      const draggedRight = (e.clientX - rect.left) > 95;
+
+      let pos = 'inside';
+      if (relY < 0.28) pos = 'before';
+      else if (relY > 0.72 && !draggedRight) pos = 'after';
+      else pos = 'inside';
+
+      const resultingDepth = (pos === 'inside' ? targetCtx.depth : targetCtx.depth - 1) + dragState.subtreeDepth;
+      const allowed = resultingDepth <= state.maxDepth;
+
+      dragState.targetId = targetId;
+      dragState.position = pos;
+      dragState.valid = allowed;
+
+      hoveredCard.classList.add(allowed ? ('drop-' + pos) : 'drop-forbidden');
+    }
+
+    function onPointerCancel() {
+      if (!dragState) return;
+      window.removeEventListener('pointermove', onPointerMove);
+      window.removeEventListener('pointerup', onPointerUp);
+      window.removeEventListener('pointercancel', onPointerCancel);
+      window.removeEventListener('blur', onPointerCancel);
+      dragState.ghost.remove();
+      clearDropClasses();
+      document.querySelectorAll('.is-dragging-source').forEach(el => el.classList.remove('is-dragging-source'));
+      dragState = null;
+    }
+
+    function onPointerUp(e) {
+      if (!dragState || (dragState.pointerId !== undefined && e && e.pointerId !== undefined && e.pointerId !== dragState.pointerId)) return;
+      window.removeEventListener('pointermove', onPointerMove);
+      window.removeEventListener('pointerup', onPointerUp);
+      window.removeEventListener('pointercancel', onPointerCancel);
+      window.removeEventListener('blur', onPointerCancel);
+
+      dragState.ghost.remove();
+      clearDropClasses();
+      document.querySelectorAll('.is-dragging-source').forEach(el => el.classList.remove('is-dragging-source'));
+
+      if (dragState.valid && dragState.targetId && dragState.position && dragState.targetId !== dragState.id) {
+        const srcCtx = findNodeContext(dragState.id);
+        const preTargetCtx = findNodeContext(dragState.targetId);
+        const isNoOp = srcCtx && preTargetCtx && (
+          (dragState.position === 'before' && srcCtx.list === preTargetCtx.list && srcCtx.index === preTargetCtx.index - 1)
+          || (dragState.position === 'after' && srcCtx.list === preTargetCtx.list && srcCtx.index === preTargetCtx.index + 1)
+        );
+        if (srcCtx && preTargetCtx && !isNoOp) {
+          pushHistory();
+          const [moved] = srcCtx.list.splice(srcCtx.index, 1);
+          const targetCtx = findNodeContext(dragState.targetId);
+          if (targetCtx) {
+            if (dragState.position === 'before') targetCtx.list.splice(targetCtx.index, 0, moved);
+            else if (dragState.position === 'after') targetCtx.list.splice(targetCtx.index + 1, 0, moved);
+            else if (dragState.position === 'inside') {
+              targetCtx.node.children = targetCtx.node.children || [];
+              targetCtx.node.children.push(moved);
+              state.collapsedIds.delete(targetCtx.node.id);
+            }
+          }
+          renderTree();
+        }
+      }
+      dragState = null;
+    }
+
+    /* -------------------- Toolbar, Menu Switcher & Modals -------------------- */
+    function renderMenuSwitcher() {
+      const all = Array.from(MENUS_STORE.values());
+      const active = MENUS_STORE.get(state.activeMenuCode) || all[0];
+      document.getElementById('totalMenusBadge').textContent = String(all.length);
+      document.getElementById('activeMenuName').textContent = active.name;
+      document.getElementById('activeMenuCode').textContent = active.code;
+      document.getElementById('treeHeaderTitle').textContent = active.name;
+
+      const q = state.menuSwitcherQuery.trim().toLowerCase();
+      const filtered = q
+        ? all.filter(m => m.name.toLowerCase().includes(q) || m.code.toLowerCase().includes(q))
+        : all;
+      const visible = filtered.slice(0, 120);
+      const listEl = document.getElementById('menuPopoverList');
+      listEl.innerHTML = visible.length
+        ? visible.map(m => `
+            <button type="button" class="lmb-menu-option ${m.code === state.activeMenuCode ? 'is-active' : ''}" data-switch-menu="${escapeAttr(m.code)}">
+              <span class="lmb-menu-option-name">${escapeHtml(m.name)}</span>
+              <code class="lmb-menu-code-pill">${escapeHtml(m.code)}</code>
+              <span class="lmb-badge-count">${countNodes(m.items)}</span>
+            </button>
+          `).join('')
+        : `<div class="lmb-loading-box">No menus match "${escapeHtml(state.menuSwitcherQuery)}"</div>`;
+
+      listEl.querySelectorAll('[data-switch-menu]').forEach(btn => {
+        btn.addEventListener('click', () => {
+          const next = MENUS_STORE.get(btn.dataset.switchMenu);
+          if (!next) return;
+          MENUS_STORE.get(state.activeMenuCode).items = state.items;
+          state.activeMenuCode = next.code;
+          state.items = next.items;
+          state.openEditorId = null;
+          state.history = [];
+          state.future = [];
+          state.dirty = false;
+          closeMenuSwitcher();
+          renderMenuSwitcher();
+          renderTree();
+          showToast(`Switched to "${next.name}"`);
+        });
+      });
+    }
+
+    function closeMenuSwitcher() {
+      state.menuSwitcherOpen = false;
+      document.getElementById('menuPopover').hidden = true;
+      document.getElementById('menuSwitcherBtn').classList.remove('is-open');
+      document.getElementById('menuSwitcherBtn').setAttribute('aria-expanded', 'false');
+    }
+
+    function openFileManagerModal() {
+      const grid = document.getElementById('fmGalleryGrid');
+      grid.innerHTML = MOCK_MEDIA_ASSETS.map((asset, i) => `
+        <button type="button" class="fm-gallery-card" data-fm-idx="${i}">
+          <img src="${escapeAttr(asset.url)}" alt="${escapeAttr(asset.name)}" />
+          <span>${escapeHtml(asset.name)}</span>
+        </button>
+      `).join('');
+      grid.querySelectorAll('[data-fm-idx]').forEach(card => {
+        card.addEventListener('click', () => {
+          const picked = MOCK_MEDIA_ASSETS[Number(card.dataset.fmIdx)];
+          if (picked && pendingMediaNodeId) {
+            const ctx = findNodeContext(pendingMediaNodeId);
+            if (ctx) {
+              pushHistory();
+              ctx.node.bannerImage = picked.url;
+              renderTree();
+              showToast(`Selected "${picked.name}" via FileManager`);
+            }
+          }
+          document.getElementById('fileManagerModal').classList.remove('is-open');
+        });
+      });
+      document.getElementById('fileManagerModal').classList.add('is-open');
+    }
+
+    function updateMetaUI() {
+      const n = countNodes(state.items);
+      document.getElementById('itemCountBadge').textContent = `${n} ${n === 1 ? 'item' : 'items'}`;
+      document.getElementById('dirtyBadge').classList.toggle('is-visible', state.dirty);
+      document.getElementById('undoBtn').disabled = state.history.length === 0;
+      document.getElementById('redoBtn').disabled = state.future.length === 0;
+    }
+
+    function buildPreviewNav(list) {
+      return list.filter(i => i.visible).map(item => {
+        const visibleChildren = (item.children || []).filter(c => c.visible);
+        return `
+          <li class="preview-nav-item">
+            <span class="preview-nav-link" role="button" tabindex="0">
+              <span style="display:inline-flex;align-items:center;gap:6px;">
+                ${item.icon && ICONS[item.icon] ? ICONS[item.icon] : ''}
+                ${escapeHtml(item.label)}
+                ${item.badge ? `<span class="lmb-badge ${item.badgeVariant === 'promo' ? 'lmb-badge-promo' : 'lmb-badge-new'}">${escapeHtml(item.badge)}</span>` : ''}
+              </span>
+              ${visibleChildren.length ? '<span style="font-size:10px;opacity:0.6;">▾</span>' : ''}
+            </span>
+            ${visibleChildren.length ? `<ul class="preview-dropdown">${buildPreviewNav(visibleChildren)}</ul>` : ''}
+          </li>
+        `;
+      }).join('');
+    }
+
+    let toastTimer;
+    function showToast(msg) {
+      const el = document.getElementById('toast');
+      el.textContent = msg;
+      el.classList.add('is-open');
+      clearTimeout(toastTimer);
+      toastTimer = setTimeout(() => el.classList.remove('is-open'), 2400);
+    }
+
+    function escapeHtml(s) {
+      return String(s).replace(/[&<>"']/g, m => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[m]));
+    }
+    const escapeAttr = escapeHtml;
+
+    function isSafeUrl(raw) {
+      const cleaned = String(raw || '').replace(/[\x00-\x1F\x7F]+/g, '').trim();
+      if (cleaned === '' || cleaned.startsWith('#')) return true;
+      if (cleaned.startsWith('//') || cleaned.startsWith('\\\\') || cleaned.startsWith('/\\') || cleaned.startsWith('\\/')) return false;
+      if (cleaned.startsWith('/') || cleaned.startsWith('?')) return true;
+      const m = cleaned.match(/^([a-z][a-z0-9+.-]*):/i);
+      if (m) return ['http', 'https', 'mailto', 'tel'].includes(m[1].toLowerCase());
+      return true;
+    }
+
+    /* -------------------- Init Listeners -------------------- */
+    document.getElementById('menuSwitcherBtn').addEventListener('click', (e) => {
+      e.stopPropagation();
+      state.menuSwitcherOpen = !state.menuSwitcherOpen;
+      const pop = document.getElementById('menuPopover');
+      pop.hidden = !state.menuSwitcherOpen;
+      document.getElementById('menuSwitcherBtn').classList.toggle('is-open', state.menuSwitcherOpen);
+      document.getElementById('menuSwitcherBtn').setAttribute('aria-expanded', state.menuSwitcherOpen ? 'true' : 'false');
+      if (state.menuSwitcherOpen) {
+        state.menuSwitcherQuery = '';
+        const input = document.getElementById('menuSwitcherSearch');
+        input.value = '';
+        renderMenuSwitcher();
+        input.focus();
+      }
+    });
+
+    document.getElementById('menuSwitcherSearch').addEventListener('input', (e) => {
+      state.menuSwitcherQuery = e.target.value;
+      renderMenuSwitcher();
+    });
+
+    document.addEventListener('click', (e) => {
+      if (state.menuSwitcherOpen && !document.getElementById('menuSwitcher').contains(e.target)) {
+        closeMenuSwitcher();
+      }
+    });
+
+    document.getElementById('newMenuBtn').addEventListener('click', () => {
+      const nextNum = MENUS_STORE.size + 1;
+      const code = `custom_menu_${nextNum}`;
+      const name = `Custom Menu #${nextNum}`;
+      MENUS_STORE.get(state.activeMenuCode).items = state.items;
+      MENUS_STORE.set(code, { code, name, items: [] });
+      state.activeMenuCode = code;
+      state.items = MENUS_STORE.get(code).items;
+      state.openEditorId = null;
+      state.dirty = false;
+      renderMenuSwitcher();
+      renderTree();
+      showToast(`Created "${name}" (${code})`);
+    });
+
+    document.getElementById('customLinkForm').addEventListener('submit', (e) => {
+      e.preventDefault();
+      const label = document.getElementById('customLabel').value.trim();
+      const url = document.getElementById('customUrl').value.trim();
+      const target = document.getElementById('customTarget').value;
+      if (!label) return;
+      if (!isSafeUrl(url)) {
+        showToast('Unsafe URL blocked');
+        return;
+      }
+      addMenuItem({ type: 'custom', label, url, target });
+      e.target.reset();
+      document.getElementById('customUrl').value = '/';
+      showToast(`Added "${label}" to menu`);
+    });
+
+    document.getElementById('undoBtn').addEventListener('click', () => {
+      if (!state.history.length) return;
+      state.future.push(cloneTree(state.items));
+      state.items = state.history.pop();
+      state.dirty = true;
+      renderTree();
+    });
+
+    document.getElementById('redoBtn').addEventListener('click', () => {
+      if (!state.future.length) return;
+      state.history.push(cloneTree(state.items));
+      state.items = state.future.pop();
+      state.dirty = true;
+      renderTree();
+    });
+
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') {
+        if (state.menuSwitcherOpen) {
+          closeMenuSwitcher();
+          return;
+        }
+        if (dragState) {
+          e.preventDefault();
+          onPointerCancel();
+          return;
+        }
+        const openModal = document.querySelector('.lmb-modal-backdrop.is-open');
+        if (openModal) {
+          e.preventDefault();
+          openModal.classList.remove('is-open');
+          return;
+        }
+      }
+      const activeTag = document.activeElement?.tagName;
+      if (activeTag && ['INPUT', 'TEXTAREA', 'SELECT'].includes(activeTag)) return;
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
+        e.preventDefault();
+        if (e.shiftKey) document.getElementById('redoBtn').click();
+        else document.getElementById('undoBtn').click();
+      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'y') {
+        e.preventDefault();
+        document.getElementById('redoBtn').click();
+      }
+    });
+
+    document.getElementById('expandAllBtn').addEventListener('click', () => { state.collapsedIds.clear(); renderTree(); });
+    document.getElementById('collapseAllBtn').addEventListener('click', () => { state.collapsedIds = collectParentIds(state.items); renderTree(); });
+    document.getElementById('clearAllBtn').addEventListener('click', () => {
+      if (!state.items.length) return;
+      if (confirm('Clear all items from this menu? (You can undo with Ctrl+Z)')) {
+        pushHistory();
+        state.items = [];
+        renderTree();
+      }
+    });
+
+    document.getElementById('treeSearch').addEventListener('input', (e) => {
+      state.searchQuery = e.target.value;
+      if (state.searchQuery.trim()) state.collapsedIds.clear();
+      renderTree();
+    });
+
+    document.getElementById('saveBtn').addEventListener('click', () => {
+      state.dirty = false;
+      updateMetaUI();
+      showToast('✓ Menu saved successfully (simulated)');
+    });
+
+    document.getElementById('previewBtn').addEventListener('click', () => {
+      document.getElementById('livePreviewNav').innerHTML = buildPreviewNav(state.items);
+      document.getElementById('previewModal').classList.add('is-open');
+    });
+
+    document.getElementById('jsonBtn').addEventListener('click', () => {
+      document.getElementById('jsonOutput').textContent = JSON.stringify({ code: state.activeMenuCode, maxDepth: state.maxDepth, items: state.items }, null, 2);
+      document.getElementById('jsonModal').classList.add('is-open');
+    });
+
+    document.getElementById('copyJsonBtn').addEventListener('click', async () => {
+      const text = document.getElementById('jsonOutput').textContent || '';
+      try {
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          await navigator.clipboard.writeText(text);
+          showToast('JSON copied to clipboard');
+          return;
+        }
+      } catch { /* fallback below */ }
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      try { document.execCommand('copy'); showToast('JSON copied to clipboard'); } catch { showToast('Copy not supported'); }
+      ta.remove();
+    });
+
+    document.querySelectorAll('[data-close-modal]').forEach(btn => {
+      btn.addEventListener('click', () => document.getElementById(btn.dataset.closeModal).classList.remove('is-open'));
+    });
+    document.querySelectorAll('.lmb-modal-backdrop').forEach(bg => {
+      bg.addEventListener('click', (e) => { if (e.target === bg) bg.classList.remove('is-open'); });
+    });
+
+    document.getElementById('themeToggle').addEventListener('click', (e) => {
+      const root = document.documentElement;
+      const next = root.dataset.theme === 'dark' ? 'light' : 'dark';
+      root.dataset.theme = next;
+      e.target.textContent = next === 'dark' ? '☀️ Light Mode' : '🌙 Dark Mode';
+    });
+
+    document.getElementById('skinSelect').addEventListener('change', (e) => { document.documentElement.dataset.skin = e.target.value; });
+    document.getElementById('maxDepthSelect').addEventListener('change', (e) => {
+      state.maxDepth = Number(e.target.value);
+      showToast(`Maximum depth updated to ${state.maxDepth}`);
+    });
+
+    // Boot
+    renderMenuSwitcher();
+    initSourcesUI();
+    renderTree();
+  </script>
+</body>
+</html>

@@ -1,0 +1,605 @@
+<?php
+
+declare(strict_types=1);
+
+namespace LiveUX\MenuBuilderBundle\Twig\Components;
+
+use LiveUX\MenuBuilderBundle\Bridge\FileManager\FileManagerBridge;
+use LiveUX\MenuBuilderBundle\Bridge\UxIcons\IconNameHelper;
+use LiveUX\MenuBuilderBundle\Contract\IconProviderInterface;
+use LiveUX\MenuBuilderBundle\Controller\MenuBuilderApiController;
+use LiveUX\MenuBuilderBundle\Exception\InvalidMenuTreeException;
+use LiveUX\MenuBuilderBundle\Model\MenuDefinition;
+use LiveUX\MenuBuilderBundle\Model\MenuItemNode;
+use LiveUX\MenuBuilderBundle\Security\MenuSecurityChecker;
+use LiveUX\MenuBuilderBundle\Service\MenuManager;
+use LiveUX\MenuBuilderBundle\Source\MenuSourceRegistry;
+use LiveUX\MenuBuilderBundle\Tree\TreeSerializer;
+use Symfony\Component\Routing\Generator\UrlGeneratorInterface;
+use Symfony\Component\Security\Csrf\CsrfTokenManagerInterface;
+use Symfony\UX\TwigComponent\Attribute\AsTwigComponent;
+
+#[AsTwigComponent('LiveUX:MenuBuilder', template: '@LiveUXMenuBuilder/components/menu_builder.html.twig')]
+final class MenuBuilderComponent
+{
+    public string $code = 'main';
+    public ?string $name = null;
+    public ?string $locale = null;
+    /** @var list<string>|null */
+    public ?array $locales = null;
+    public ?int $maxDepth = null;
+    public ?string $skin = null;
+    public ?string $inputName = null;
+    public ?string $inputId = null;
+    public ?string $initialJson = null;
+    public bool $disabled = false;
+    public ?bool $allowMenuManagement = null;
+    public ?string $editorUrlTemplate = null;
+    public ?string $fileManagerProfile = null;
+
+    private ?string $instanceId = null;
+
+    /** @var \WeakMap<MenuDefinition, list<MenuItemNode>> */
+    private \WeakMap $editorItemsCache;
+
+    /** @var \WeakMap<MenuDefinition, array{brokenIds: list<string>, staleLabels: array<string, array{current: string, fresh: string}>}> */
+    private \WeakMap $healthCache;
+
+    /** @var \WeakMap<MenuDefinition, array{svgs: array<string, string>, locked: list<string>}> */
+    private \WeakMap $iconBootstrapCache;
+
+    /**
+     * @param array<string, array<string, mixed>> $extraFields
+     * @param list<string>                        $customIcons
+     * @param list<string>                        $configuredLocales
+     */
+    public function __construct(
+        private readonly MenuManager $menuManager,
+        private readonly MenuSourceRegistry $sourceRegistry,
+        private readonly TreeSerializer $serializer,
+        private readonly UrlGeneratorInterface $urlGenerator,
+        private readonly ?CsrfTokenManagerInterface $csrfTokenManager = null,
+        private readonly string $defaultSkin = 'modern',
+        private readonly int $defaultMaxDepth = 4,
+        private readonly array $extraFields = [],
+        private readonly array $customIcons = [],
+        private readonly ?IconProviderInterface $iconProvider = null,
+        private readonly array $configuredLocales = [],
+        private readonly ?MenuSecurityChecker $securityChecker = null,
+        private readonly bool $defaultAllowMenuManagement = true,
+        private readonly ?FileManagerBridge $fileManagerBridge = null,
+    ) {
+        $this->editorItemsCache = new \WeakMap();
+        $this->healthCache = new \WeakMap();
+        $this->iconBootstrapCache = new \WeakMap();
+    }
+
+    public function hasEditPermission(): bool
+    {
+        return $this->securityChecker === null || $this->securityChecker->canEdit();
+    }
+
+    public function canEdit(): bool
+    {
+        if ($this->disabled) {
+            return false;
+        }
+
+        return $this->hasEditPermission();
+    }
+
+    public function isFormMode(): bool
+    {
+        return $this->inputName !== null || $this->initialJson !== null;
+    }
+
+    public function getInstanceId(): string
+    {
+        if ($this->instanceId === null) {
+            $safeCode = preg_replace('/[^a-zA-Z0-9_-]/', '_', $this->code) ?? 'menu';
+            $this->instanceId = $safeCode . '-' . bin2hex(random_bytes(4));
+        }
+
+        return $this->instanceId;
+    }
+
+    public function getEffectiveSkin(): string
+    {
+        return $this->skin !== null && trim($this->skin) !== '' ? trim($this->skin) : $this->defaultSkin;
+    }
+
+    public function getEffectiveMaxDepth(): int
+    {
+        $depth = $this->maxDepth ?? $this->defaultMaxDepth;
+        $ceiling = $this->isFormMode() ? 10 : min(10, max(1, $this->defaultMaxDepth));
+
+        return min($ceiling, max(1, $depth));
+    }
+
+    public function getMenu(): MenuDefinition
+    {
+        $effectiveLocale = $this->resolveInitialLocale();
+
+        if ($this->isFormMode()) {
+            $items = [];
+            if ($this->initialJson !== null && trim($this->initialJson) !== '') {
+                $decoded = json_decode($this->initialJson, true, 32);
+                if (is_array($decoded)) {
+                    try {
+                        $items = $this->serializer->denormalizeItems($decoded);
+                    } catch (InvalidMenuTreeException) {
+                        $items = [];
+                    }
+                }
+            }
+
+            return new MenuDefinition(
+                code: $this->code,
+                name: $this->name ?? ucfirst(str_replace(['-', '_'], ' ', $this->code)),
+                items: $items,
+                maxDepth: $this->getEffectiveMaxDepth(),
+                locale: $effectiveLocale,
+            );
+        }
+
+        return $this->menuManager->getOrCreateMenu($this->code, $this->name, $this->getEffectiveMaxDepth(), $effectiveLocale);
+    }
+
+    /**
+     * Returns draft items if a server draft exists (in standalone mode), otherwise live items (memoized per render).
+     *
+     * @return list<MenuItemNode>
+     */
+    public function getEditorItems(MenuDefinition $menu): array
+    {
+        if (isset($this->editorItemsCache[$menu])) {
+            return $this->editorItemsCache[$menu];
+        }
+
+        if ($this->isFormMode()) {
+            return $this->editorItemsCache[$menu] = $menu->items;
+        }
+
+        return $this->editorItemsCache[$menu] = ($this->menuManager->getDraftItems($menu) ?? $menu->items);
+    }
+
+    public function hasDraft(MenuDefinition $menu): bool
+    {
+        if ($this->isFormMode()) {
+            return false;
+        }
+
+        return isset($menu->metadata['draft']) && is_array($menu->metadata['draft']);
+    }
+
+    /**
+     * @return list<array<string, mixed>>
+     */
+    public function getSources(): array
+    {
+        return $this->sourceRegistry->describeAll();
+    }
+
+    /**
+     * @return list<string>
+     */
+    public function getBrokenNodeIds(MenuDefinition $menu): array
+    {
+        return $this->inspectMenuHealth($menu)['brokenIds'];
+    }
+
+    /**
+     * @return array<string, array{current: string, fresh: string}>
+     */
+    public function getStaleLabels(MenuDefinition $menu): array
+    {
+        return $this->inspectMenuHealth($menu)['staleLabels'];
+    }
+
+    /**
+     * @return list<array{code: string, name: string, locale: ?string, maxDepth: int, itemCount: int, hasDraft: bool}>
+     */
+    public function getAvailableMenus(?MenuDefinition $currentMenu = null): array
+    {
+        if ($this->isFormMode() || !$this->canEdit()) {
+            return [];
+        }
+
+        $menus = $this->menuManager->listMenus();
+        if ($currentMenu !== null) {
+            $foundCurrent = false;
+            foreach ($menus as $entry) {
+                if ($entry['code'] === $currentMenu->code && ($entry['locale'] ?? null) === $currentMenu->locale) {
+                    $foundCurrent = true;
+                    break;
+                }
+            }
+
+            if (!$foundCurrent) {
+                $menus[] = [
+                    'code' => $currentMenu->code,
+                    'name' => $currentMenu->name,
+                    'locale' => $currentMenu->locale,
+                    'maxDepth' => $currentMenu->maxDepth,
+                    'itemCount' => $this->menuManager->countTreeNodes($this->getEditorItems($currentMenu)),
+                    'hasDraft' => $this->hasDraft($currentMenu),
+                ];
+            }
+        }
+
+        return $menus;
+    }
+
+    public function isMenuManagementEnabled(): bool
+    {
+        if ($this->isFormMode() || !$this->canEdit()) {
+            return false;
+        }
+
+        return $this->allowMenuManagement ?? $this->defaultAllowMenuManagement;
+    }
+
+    public function getConfiguredMaxDepthCeiling(): int
+    {
+        return $this->isFormMode() ? 10 : min(10, max(1, $this->defaultMaxDepth));
+    }
+
+    public function getEffectiveEditorUrlTemplate(): string
+    {
+        return $this->editorUrlTemplate !== null ? trim($this->editorUrlTemplate) : '';
+    }
+
+    public function getRevisionsUrlTemplate(): string
+    {
+        if ($this->isFormMode()) {
+            return '';
+        }
+
+        try {
+            return $this->urlGenerator->generate('liveux_menu_builder_revisions', ['code' => '__CODE__']);
+        } catch (\Throwable) {
+            return '';
+        }
+    }
+
+    public function getCreateMenuUrl(): string
+    {
+        if (!$this->isMenuManagementEnabled()) {
+            return '';
+        }
+
+        try {
+            return $this->urlGenerator->generate('liveux_menu_builder_create');
+        } catch (\Throwable) {
+            return '';
+        }
+    }
+
+    public function getUpdateMenuUrl(): string
+    {
+        if (!$this->isMenuManagementEnabled()) {
+            return '';
+        }
+
+        try {
+            return $this->urlGenerator->generate('liveux_menu_builder_update');
+        } catch (\Throwable) {
+            return '';
+        }
+    }
+
+    public function getDeleteMenuUrl(): string
+    {
+        if (!$this->isMenuManagementEnabled()) {
+            return '';
+        }
+
+        try {
+            return $this->urlGenerator->generate('liveux_menu_builder_delete');
+        } catch (\Throwable) {
+            return '';
+        }
+    }
+
+    /**
+     * @return array<string, array<string, mixed>>
+     */
+    public function getExtraFields(): array
+    {
+        return $this->extraFields;
+    }
+
+    /**
+     * @return list<string>
+     */
+    public function getCustomIcons(): array
+    {
+        return $this->customIcons;
+    }
+
+    public function getRevisionsUrl(MenuDefinition $menu): string
+    {
+        if ($this->isFormMode()) {
+            return '';
+        }
+
+        try {
+            $params = ['code' => $menu->code];
+            if ($menu->locale !== null && $menu->locale !== '') {
+                $params['locale'] = $menu->locale;
+            }
+
+            return $this->urlGenerator->generate('liveux_menu_builder_revisions', $params);
+        } catch (\Throwable) {
+            return '';
+        }
+    }
+
+    public function getSaveUrl(): string
+    {
+        if ($this->isFormMode()) {
+            return '';
+        }
+
+        try {
+            return $this->urlGenerator->generate('liveux_menu_builder_save');
+        } catch (\Throwable) {
+            return '';
+        }
+    }
+
+    public function getCloneUrl(): string
+    {
+        if ($this->isFormMode()) {
+            return '';
+        }
+
+        try {
+            return $this->urlGenerator->generate('liveux_menu_builder_clone');
+        } catch (\Throwable) {
+            return '';
+        }
+    }
+
+    public function getSourceUrlTemplate(): string
+    {
+        try {
+            return $this->urlGenerator->generate('liveux_menu_builder_source_search', ['source' => '__SOURCE__']);
+        } catch (\Throwable) {
+            return '';
+        }
+    }
+
+    public function getSubtreeUrlTemplate(): string
+    {
+        try {
+            return $this->urlGenerator->generate('liveux_menu_builder_source_subtree', [
+                'source' => '__SOURCE__',
+                'entityId' => '__ID__',
+            ]);
+        } catch (\Throwable) {
+            return '';
+        }
+    }
+
+    public function getDynamicUrlTemplate(): string
+    {
+        try {
+            return $this->urlGenerator->generate('liveux_menu_builder_source_dynamic', [
+                'source' => '__SOURCE__',
+            ]);
+        } catch (\Throwable) {
+            return '';
+        }
+    }
+
+    public function getCsrfToken(): string
+    {
+        if ($this->csrfTokenManager === null || !$this->canEdit()) {
+            return '';
+        }
+
+        return $this->csrfTokenManager->getToken(MenuBuilderApiController::CSRF_TOKEN_ID)->getValue();
+    }
+
+    public function isUxIconsEnabled(): bool
+    {
+        return $this->iconProvider !== null && $this->iconProvider->isAvailable();
+    }
+
+    public function isIconifySearchEnabled(): bool
+    {
+        return $this->iconProvider !== null && $this->iconProvider->isRemoteSearchAvailable();
+    }
+
+    public function isIconLockAllowed(): bool
+    {
+        return $this->iconProvider !== null && $this->iconProvider->isLockAllowed();
+    }
+
+    /**
+     * @return list<string>
+     */
+    public function getIconifyPrefixes(): array
+    {
+        return $this->iconProvider !== null ? $this->iconProvider->getRemotePrefixes() : [];
+    }
+
+    public function getIconsSearchUrl(): string
+    {
+        try {
+            return $this->urlGenerator->generate('liveux_menu_builder_icons_search');
+        } catch (\Throwable) {
+            return '';
+        }
+    }
+
+    public function getIconPreviewUrl(): string
+    {
+        try {
+            return $this->urlGenerator->generate('liveux_menu_builder_icons_preview');
+        } catch (\Throwable) {
+            return '';
+        }
+    }
+
+    public function getIconLockUrl(): string
+    {
+        try {
+            return $this->urlGenerator->generate('liveux_menu_builder_icons_lock');
+        } catch (\Throwable) {
+            return '';
+        }
+    }
+
+    public function getLoadUrlTemplate(): string
+    {
+        if ($this->isFormMode()) {
+            return '';
+        }
+
+        try {
+            return $this->urlGenerator->generate('liveux_menu_builder_load', ['code' => '__CODE__']);
+        } catch (\Throwable) {
+            return '';
+        }
+    }
+
+    public function isExpressionLanguageEnabled(): bool
+    {
+        return $this->securityChecker !== null && $this->securityChecker->isExpressionLanguageAvailable();
+    }
+
+    public function isFileManagerEnabled(): bool
+    {
+        return $this->fileManagerBridge !== null && $this->fileManagerBridge->isAvailable($this->fileManagerProfile);
+    }
+
+    public function getEffectiveFileManagerProfile(): string
+    {
+        if ($this->fileManagerBridge === null) {
+            return 'default';
+        }
+
+        return $this->fileManagerBridge->resolveAuthorizedProfile($this->fileManagerProfile)
+            ?? $this->fileManagerBridge->getDefaultProfile();
+    }
+
+    public function getFileManagerDialogUrl(): string
+    {
+        if (!$this->isFileManagerEnabled() || $this->fileManagerBridge === null) {
+            return '';
+        }
+
+        return $this->fileManagerBridge->getDialogUrl();
+    }
+
+    /**
+     * @return list<string>
+     */
+    public function getEffectiveLocales(): array
+    {
+        if ($this->isFormMode()) {
+            return [];
+        }
+
+        $source = $this->locales !== null ? $this->locales : $this->configuredLocales;
+        $list = [];
+        foreach ($source as $loc) {
+            $trimmed = trim($loc);
+            if ($trimmed !== '') {
+                $list[] = $trimmed;
+            }
+        }
+        if ($list !== [] && $this->locale !== null && trim($this->locale) !== '' && !in_array(trim($this->locale), $list, true)) {
+            array_unshift($list, trim($this->locale));
+        }
+
+        return array_values(array_unique($list));
+    }
+
+    /**
+     * @return list<array{locale: string, itemCount: int, hasDraft: bool}>
+     */
+    public function getLocaleSummaries(MenuDefinition $menu): array
+    {
+        if ($this->isFormMode()) {
+            return [];
+        }
+
+        $locales = $this->getEffectiveLocales();
+        if (count($locales) < 2) {
+            return [];
+        }
+
+        return $this->menuManager->getLocaleSummaries($menu->code, $locales);
+    }
+
+    /**
+     * Returns names of icons already present in this menu that are locked locally on disk.
+     *
+     * @return list<string>
+     */
+    public function getInitialLockedIcons(MenuDefinition $menu): array
+    {
+        return $this->getIconBootstrap($menu)['locked'];
+    }
+
+    /**
+     * Pre-renders SVGs for icons already assigned to items in this menu (zero initial AJAX requests, bounded).
+     *
+     * @return array<string, string>
+     */
+    public function getInitialIconSvgs(MenuDefinition $menu): array
+    {
+        return $this->getIconBootstrap($menu)['svgs'];
+    }
+
+    private function resolveInitialLocale(): ?string
+    {
+        if ($this->locale !== null && trim($this->locale) !== '') {
+            return trim($this->locale);
+        }
+
+        if (!$this->isFormMode()) {
+            $locales = $this->getEffectiveLocales();
+            if ($locales !== []) {
+                return $locales[0];
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * @return array{brokenIds: list<string>, staleLabels: array<string, array{current: string, fresh: string}>}
+     */
+    private function inspectMenuHealth(MenuDefinition $menu): array
+    {
+        if (isset($this->healthCache[$menu])) {
+            return $this->healthCache[$menu];
+        }
+
+        return $this->healthCache[$menu] = $this->menuManager->inspectNodes($this->getEditorItems($menu));
+    }
+
+    /**
+     * @return array{svgs: array<string, string>, locked: list<string>}
+     */
+    private function getIconBootstrap(MenuDefinition $menu): array
+    {
+        if (isset($this->iconBootstrapCache[$menu])) {
+            return $this->iconBootstrapCache[$menu];
+        }
+
+        if ($this->iconProvider === null) {
+            return $this->iconBootstrapCache[$menu] = ['svgs' => [], 'locked' => []];
+        }
+
+        return $this->iconBootstrapCache[$menu] = IconNameHelper::collectBootstrapIcons(
+            $this->getEditorItems($menu),
+            $this->iconProvider,
+            15,
+        );
+    }
+}

@@ -1,0 +1,59 @@
+name: CI
+
+on:
+    push:
+        branches: [main]
+    pull_request:
+        branches: [main]
+
+jobs:
+    qa:
+        name: PHP ${{ matrix.php }} • Symfony ${{ matrix.symfony }}
+        runs-on: ubuntu-latest
+        strategy:
+            fail-fast: false
+            matrix:
+                php: ['8.3', '8.4']
+                symfony: ['6.4.*', '7.2.*', '8.0.*']
+                exclude:
+                    - php: '8.3'
+                      symfony: '8.0.*'
+
+        steps:
+            - uses: actions/checkout@v4
+
+            - name: Setup PHP
+              uses: shivammathur/setup-php@v2
+              with:
+                  php-version: ${{ matrix.php }}
+                  extensions: dom, mbstring, pdo_sqlite
+                  coverage: none
+
+            - name: Setup Node.js
+              uses: actions/setup-node@v4
+              with:
+                  node-version: '22'
+
+            - name: Validate composer.json
+              run: composer validate --strict
+
+            - name: Install dependencies
+              env:
+                  SYMFONY_REQUIRE: ${{ matrix.symfony }}
+              run: |
+                  composer config extra.symfony.require "${SYMFONY_REQUIRE}"
+                  composer update --prefer-dist --no-interaction --no-progress
+
+            - name: Run PHP-CS-Fixer
+              run: composer cs:check
+
+            - name: Run PHPStan (Level 9)
+              run: composer stan
+
+            - name: Run PHPUnit
+              run: composer test
+
+            - name: Check JS Syntax & Security Tests
+              run: |
+                  node --check assets/controllers/menu_builder_controller.js
+                  node --test tests/Js/controller_security_test.mjs

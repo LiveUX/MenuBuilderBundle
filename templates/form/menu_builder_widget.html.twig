@@ -1,0 +1,12 @@
+{% block liveux_menu_builder_widget %}
+    <twig:LiveUX:MenuBuilder
+        :code="menu_code"
+        :locale="menu_locale|default(null)"
+        :maxDepth="max_depth"
+        :skin="skin"
+        :inputName="full_name"
+        :inputId="id"
+        :disabled="disabled|default(false)"
+        :initialJson="value is iterable ? (value|json_encode) : (value|default(null))"
+    />
+{% endblock %}

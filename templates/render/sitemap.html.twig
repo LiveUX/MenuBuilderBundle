@@ -1,0 +1,47 @@
+{% import '@LiveUXMenuBuilder/render/_link.html.twig' as lmb %}
+
+{% macro render_sitemap_branch(children) %}
+    {% import '@LiveUXMenuBuilder/render/_link.html.twig' as lmb %}
+    {% set visibleItems = children|filter(c => c.type != 'divider') %}
+    {% if visibleItems is not empty %}
+    <ul class="lmb-sitemap-list">
+        {% for item in visibleItems %}
+            {% set visClasses = (item.hideOnMobile ? ' lmb-hide-mobile' : '') ~ (item.hideOnDesktop ? ' lmb-hide-desktop' : '') %}
+            <li class="lmb-sitemap-item {{ item.cssClass }}{{ visClasses }}">
+                {% if item.type == 'heading' %}
+                    <strong class="lmb-sitemap-heading">{{ lmb.icon(item) }}{{ item.label }}{{ lmb.badge(item) }}</strong>
+                {% else %}
+                    {{ lmb.link(item, 'lmb-sitemap-link') }}
+                {% endif %}
+                {% if item.children is not empty %}
+                    {{ _self.render_sitemap_branch(item.children) }}
+                {% endif %}
+            </li>
+        {% endfor %}
+    </ul>
+    {% endif %}
+{% endmacro %}
+
+{% set rawHeadingTag = (options.heading_tag|default('h2') ~ '')|lower %}
+{% set headingTag = rawHeadingTag in ['h2', 'h3', 'h4', 'h5', 'h6'] ? rawHeadingTag : 'h2' %}
+<section class="lmb-sitemap {{ options.class|default('') }}" aria-label="{{ options.aria_label|default(code) }}">
+    <div class="lmb-sitemap-grid">
+        {% for section in items %}
+            {% if section.type != 'divider' %}
+                {% set visClasses = (section.hideOnMobile ? ' lmb-hide-mobile' : '') ~ (section.hideOnDesktop ? ' lmb-hide-desktop' : '') %}
+                <div class="lmb-sitemap-col {{ section.cssClass }}{{ visClasses }}">
+                    <{{ headingTag }} class="lmb-sitemap-title">
+                        {% if section.type == 'heading' %}
+                            <span>{{ lmb.icon(section) }}{{ section.label }}{{ lmb.badge(section) }}</span>
+                        {% else %}
+                            {{ lmb.link(section, 'lmb-sitemap-title-link') }}
+                        {% endif %}
+                    </{{ headingTag }}>
+                    {% if section.children is not empty %}
+                        {{ _self.render_sitemap_branch(section.children) }}
+                    {% endif %}
+                </div>
+            {% endif %}
+        {% endfor %}
+    </div>
+</section>

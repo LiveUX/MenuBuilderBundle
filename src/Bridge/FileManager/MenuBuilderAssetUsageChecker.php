@@ -1,0 +1,256 @@
+<?php
+
+declare(strict_types=1);
+
+namespace LiveUX\MenuBuilderBundle\Bridge\FileManager;
+
+use LiveUX\FileManagerBundle\Config\ProfileConfig;
+use LiveUX\FileManagerBundle\Config\VolumeConfig;
+use LiveUX\FileManagerBundle\Usage\AssetUsageCheckerInterface;
+use LiveUX\FileManagerBundle\Usage\AssetUsageReference;
+use LiveUX\MenuBuilderBundle\Contract\MenuStorageInterface;
+use LiveUX\MenuBuilderBundle\Model\MenuDefinition;
+use LiveUX\MenuBuilderBundle\Model\MenuItemNode;
+
+/**
+ * Auto-registered when liveux/file-manager-bundle is installed.
+ * Warns administrators before deleting an image or folder referenced inside MenuBuilder menus.
+ */
+final readonly class MenuBuilderAssetUsageChecker implements AssetUsageCheckerInterface
+{
+    private const int MAX_DRAFT_DEPTH = 12;
+
+    /**
+     * @param array<string, array<string, mixed>> $extraFields
+     */
+    public function __construct(
+        private MenuStorageInterface $storage,
+        private array $extraFields = [],
+    ) {
+    }
+
+    public function findUsages(
+        ProfileConfig $profile,
+        VolumeConfig $volume,
+        string $path,
+        bool $isFolder = false,
+    ): array {
+        $candidates = $this->buildCandidates($volume, $path);
+        if ($candidates === []) {
+            return [];
+        }
+
+        $mediaKeys = $this->resolveCandidateExtraKeys();
+        $refs = [];
+        $seen = [];
+
+        foreach ($this->storage->findAll() as $menu) {
+            $this->scanMenuNodes($menu->items, $menu, 'published', $candidates, $isFolder, $mediaKeys, $seen, $refs);
+
+            $draft = $menu->metadata['draft'] ?? null;
+            if (is_array($draft) && isset($draft['items']) && is_array($draft['items'])) {
+                $this->scanRawItems($draft['items'], $menu, $candidates, $isFolder, $mediaKeys, $seen, $refs, 1);
+            }
+        }
+
+        return $refs;
+    }
+
+    /**
+     * @param list<MenuItemNode>        $nodes
+     * @param list<string>              $candidates
+     * @param array<string, bool>       $mediaKeys
+     * @param array<string, bool>       $seen
+     * @param list<AssetUsageReference> $refs
+     */
+    private function scanMenuNodes(
+        array $nodes,
+        MenuDefinition $menu,
+        string $status,
+        array $candidates,
+        bool $isFolder,
+        array $mediaKeys,
+        array &$seen,
+        array &$refs,
+    ): void {
+        foreach ($nodes as $node) {
+            if ($this->extraMatchesCandidates($node->extra, $candidates, $isFolder, $mediaKeys)) {
+                $this->appendReference($menu, $status, $node->id, $node->label, $seen, $refs);
+            }
+            if ($node->children !== []) {
+                $this->scanMenuNodes($node->children, $menu, $status, $candidates, $isFolder, $mediaKeys, $seen, $refs);
+            }
+        }
+    }
+
+    /**
+     * @param array<mixed, mixed>       $rawItems
+     * @param list<string>              $candidates
+     * @param array<string, bool>       $mediaKeys
+     * @param array<string, bool>       $seen
+     * @param list<AssetUsageReference> $refs
+     */
+    private function scanRawItems(
+        array $rawItems,
+        MenuDefinition $menu,
+        array $candidates,
+        bool $isFolder,
+        array $mediaKeys,
+        array &$seen,
+        array &$refs,
+        int $depth,
+    ): void {
+        if ($depth > self::MAX_DRAFT_DEPTH) {
+            return;
+        }
+
+        foreach ($rawItems as $raw) {
+            if (!is_array($raw)) {
+                continue;
+            }
+            $itemId = is_string($raw['id'] ?? null) ? $raw['id'] : 'draft';
+            $itemLabel = is_string($raw['label'] ?? null) ? $raw['label'] : $itemId;
+            $rawExtra = isset($raw['extra']) && is_array($raw['extra']) ? $raw['extra'] : [];
+
+            if ($this->extraMatchesCandidates($rawExtra, $candidates, $isFolder, $mediaKeys)) {
+                $this->appendReference($menu, 'draft', $itemId, $itemLabel, $seen, $refs);
+            }
+            if (isset($raw['children']) && is_array($raw['children'])) {
+                $this->scanRawItems($raw['children'], $menu, $candidates, $isFolder, $mediaKeys, $seen, $refs, $depth + 1);
+            }
+        }
+    }
+
+    /**
+     * @param array<string, bool>       $seen
+     * @param list<AssetUsageReference> $refs
+     */
+    private function appendReference(
+        MenuDefinition $menu,
+        string $status,
+        string $itemId,
+        string $itemLabel,
+        array &$seen,
+        array &$refs,
+    ): void {
+        $dedupeKey = $menu->code . '|' . ($menu->locale ?? '') . '|' . $status . '|' . $itemId;
+        if (isset($seen[$dedupeKey])) {
+            return;
+        }
+        $seen[$dedupeKey] = true;
+
+        $locSuffix = $menu->locale !== null ? '/' . $menu->locale : '';
+        $displayLabel = trim($itemLabel) !== '' ? trim($itemLabel) : $itemId;
+        $refs[] = new AssetUsageReference(
+            label: sprintf('%s%s (%s) > %s', $menu->code, $locSuffix, $status, $displayLabel),
+            type: 'MenuBuilder',
+            entityId: $menu->code . '#' . $itemId,
+        );
+    }
+
+    /**
+     * @param array<mixed, mixed> $extra
+     * @param list<string>        $candidates
+     * @param array<string, bool> $mediaKeys
+     */
+    private function extraMatchesCandidates(array $extra, array $candidates, bool $isFolder, array $mediaKeys): bool
+    {
+        foreach ($extra as $key => $val) {
+            if (!is_string($key) || !is_string($val)) {
+                continue;
+            }
+            if (!isset($mediaKeys[$key]) && !str_contains($val, '/')) {
+                continue;
+            }
+            if ($this->valueMatchesCandidates($val, $candidates, $isFolder)) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * @return array<string, bool>
+     */
+    private function resolveCandidateExtraKeys(): array
+    {
+        $keys = ['bannerImage' => true];
+        foreach ($this->extraFields as $fieldName => $cfg) {
+            if ($fieldName === '') {
+                continue;
+            }
+            $type = is_string($cfg['type'] ?? null) ? $cfg['type'] : '';
+            if ($type === 'image' || $type === 'url') {
+                $keys[$fieldName] = true;
+            }
+        }
+
+        return $keys;
+    }
+
+    /**
+     * @param list<string> $candidates
+     */
+    private function valueMatchesCandidates(string $rawValue, array $candidates, bool $isFolder): bool
+    {
+        $clean = strtolower(trim(str_replace('\\', '/', $rawValue)));
+        if ($clean === '') {
+            return false;
+        }
+
+        $qPos = strpos($clean, '?');
+        if ($qPos !== false) {
+            $clean = substr($clean, 0, $qPos);
+        }
+        $hPos = strpos($clean, '#');
+        if ($hPos !== false) {
+            $clean = substr($clean, 0, $hPos);
+        }
+
+        $normalizedVariants = [$clean, ltrim($clean, '/')];
+        $parsedPath = parse_url($clean, \PHP_URL_PATH);
+        if (is_string($parsedPath) && $parsedPath !== '') {
+            $normalizedVariants[] = $parsedPath;
+            $normalizedVariants[] = ltrim($parsedPath, '/');
+        }
+
+        foreach ($candidates as $candidate) {
+            foreach ($normalizedVariants as $variant) {
+                if (!$isFolder && $variant === $candidate) {
+                    return true;
+                }
+                if ($isFolder && ($variant === $candidate || str_starts_with($variant, $candidate . '/'))) {
+                    return true;
+                }
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * @return list<string>
+     */
+    private function buildCandidates(VolumeConfig $volume, string $path): array
+    {
+        $rel = strtolower(ltrim(trim(str_replace('\\', '/', $path)), '/'));
+        if ($rel === '') {
+            return [];
+        }
+
+        $candidates = [
+            $rel => true,
+            '/' . $rel => true,
+        ];
+
+        $prefix = strtolower(rtrim(trim($volume->urlPrefix ?? ''), '/'));
+        if ($prefix !== '') {
+            $full = $prefix . '/' . $rel;
+            $candidates[$full] = true;
+            $candidates[ltrim($full, '/')] = true;
+        }
+
+        return array_keys($candidates);
+    }
+}

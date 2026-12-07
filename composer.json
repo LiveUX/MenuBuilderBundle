@@ -1,0 +1,104 @@
+{
+    "name": "liveux/menu-builder-bundle",
+    "description": "Zero-dependency Symfony UX Visual Menu Builder (Stimulus, TwigComponent, AssetMapper, DBAL/JSON storage, #[AsMenuSource] with server-side search & pagination, multi-theme).",
+    "type": "symfony-bundle",
+    "license": "MIT",
+    "homepage": "https://github.com/LiveUX/MenuBuilderBundle",
+    "support": {
+        "issues": "https://github.com/LiveUX/MenuBuilderBundle/issues",
+        "source": "https://github.com/LiveUX/MenuBuilderBundle"
+    },
+    "authors": [
+        {
+            "name": "LiveUX Contributors",
+            "homepage": "https://github.com/LiveUX"
+        }
+    ],
+    "keywords": [
+        "symfony",
+        "symfony-bundle",
+        "symfony-ux",
+        "stimulus",
+        "twig-component",
+        "menu-builder",
+        "navigation",
+        "drag-and-drop",
+        "nested-tree",
+        "asset-mapper",
+        "zero-jquery",
+        "tailwind",
+        "bootstrap",
+        "shadcn"
+    ],
+    "require": {
+        "php": ">=8.3",
+        "symfony/cache-contracts": "^3.5",
+        "symfony/config": "^6.4|^7.2|^8.0",
+        "symfony/dependency-injection": "^6.4|^7.2|^8.0",
+        "symfony/event-dispatcher": "^6.4|^7.2|^8.0",
+        "symfony/form": "^6.4|^7.2|^8.0",
+        "symfony/framework-bundle": "^6.4|^7.2|^8.0",
+        "symfony/http-foundation": "^6.4|^7.2|^8.0",
+        "symfony/routing": "^6.4|^7.2|^8.0",
+        "symfony/security-core": "^6.4|^7.2|^8.0",
+        "symfony/security-csrf": "^6.4|^7.2|^8.0",
+        "symfony/stimulus-bundle": "^2.20|^3.0",
+        "symfony/translation-contracts": "^3.5",
+        "symfony/twig-bundle": "^6.4|^7.2|^8.0",
+        "symfony/ux-twig-component": "^2.20|^3.0"
+    },
+    "suggest": {
+        "doctrine/dbal": "Required for DoctrineDbalMenuStorage (storage.driver: doctrine_dbal)",
+        "doctrine/orm": "Required for AbstractDoctrineMenuSource entity search & pagination",
+        "knplabs/knp-menu-bundle": "Optional drop-in KnpMenuProvider bridge (knp_menu_render('liveux:main'))",
+        "liveux/file-manager-bundle": "Optional visual Media Picker & AssetUsageChecker protection for Mega Menu banners and image extra fields",
+        "symfony/asset-mapper": "Recommended for zero-build Stimulus & CSS asset delivery",
+        "symfony/console": "Recommended for CLI commands (doctor, export, import, cache:clear)",
+        "symfony/security-bundle": "Recommended for role-based editor & menu item visibility",
+        "symfony/translation": "Recommended for built-in UI translations (en, tr)",
+        "symfony/ux-icons": "Optional zero-CDN inline SVG rendering, Iconify search & explicit SVG lock/import",
+        "symfony/http-client": "Optional for live Iconify catalog search inside the editor icon picker",
+        "symfony/expression-language": "Optional for advanced ExpressionLanguage menu item visibility rules"
+    },
+    "require-dev": {
+        "doctrine/dbal": "^3.9|^4.0",
+        "friendsofphp/php-cs-fixer": "^3.64",
+        "knplabs/knp-menu": "^3.5",
+        "phpstan/phpstan": "^2.0",
+        "phpunit/phpunit": "^11.0|^12.0|^13.0",
+        "symfony/cache": "^6.4|^7.2|^8.0",
+        "symfony/console": "^6.4|^7.2|^8.0",
+        "symfony/expression-language": "^6.4|^7.2|^8.0",
+        "symfony/security-bundle": "^6.4|^7.2|^8.0",
+        "symfony/translation": "^6.4|^7.2|^8.0",
+        "symfony/yaml": "^6.4|^7.2|^8.0"
+    },
+    "autoload": {
+        "psr-4": {
+            "LiveUX\\MenuBuilderBundle\\": "src/"
+        }
+    },
+    "autoload-dev": {
+        "psr-4": {
+            "LiveUX\\MenuBuilderBundle\\Tests\\": "tests/"
+        }
+    },
+    "scripts": {
+        "test": "@php -d memory_limit=512M vendor/bin/phpunit",
+        "test:js": "node --test tests/Js/controller_security_test.mjs",
+        "stan": "phpstan analyse --configuration=phpstan.dist.neon --memory-limit=512M",
+        "cs:check": "php-cs-fixer fix --dry-run --diff --config=.php-cs-fixer.dist.php",
+        "cs:fix": "php-cs-fixer fix --config=.php-cs-fixer.dist.php",
+        "qa": [
+            "@composer validate --strict",
+            "@cs:check",
+            "@stan",
+            "@test",
+            "@test:js"
+        ]
+    },
+    "config": {
+        "sort-packages": true
+    },
+    "minimum-stability": "stable"
+}

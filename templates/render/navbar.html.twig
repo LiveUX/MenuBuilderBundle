@@ -1,0 +1,31 @@
+{% macro render_items(items, level) %}
+    {% import '@LiveUXMenuBuilder/render/_link.html.twig' as lmb %}
+    <ul class="lmb-nav-list lmb-nav-level-{{ level }}">
+        {% for item in items %}
+            {% set visClasses = (item.hideOnMobile ? ' lmb-hide-mobile' : '') ~ (item.hideOnDesktop ? ' lmb-hide-desktop' : '') %}
+            {% if item.type == 'divider' %}
+                <li class="lmb-nav-divider {{ item.cssClass }}{{ visClasses }}" role="separator"></li>
+            {% elseif item.type == 'heading' %}
+                <li class="lmb-nav-heading {{ item.cssClass }}{{ visClasses }} {{ item.children is not empty ? 'has-children' : '' }}">
+                    <span class="lmb-nav-heading-label">{{ lmb.icon(item) }}{{ item.label }}{{ lmb.badge(item) }}</span>
+                    {% if item.children is not empty %}
+                        {{ _self.render_items(item.children, level + 1) }}
+                    {% endif %}
+                </li>
+            {% else %}
+                {% set isCurrent = liveux_menu_is_active(item, false) %}
+                {% set isAncestor = not isCurrent and liveux_menu_is_active(item, true) %}
+                <li class="lmb-nav-item {{ item.cssClass }}{{ visClasses }} {{ isCurrent ? 'is-active' : (isAncestor ? 'is-active-ancestor' : '') }} {{ item.children is not empty ? 'has-children' : '' }}">
+                    {{ lmb.link(item, 'lmb-nav-link', true, 'lmb-nav-label', 'lmb-nav-desc') }}
+                    {% if item.children is not empty %}
+                        {{ _self.render_items(item.children, level + 1) }}
+                    {% endif %}
+                </li>
+            {% endif %}
+        {% endfor %}
+    </ul>
+{% endmacro %}
+
+<nav class="lmb-nav {{ options.class|default('') }}" aria-label="{{ options.aria_label|default(code) }}">
+    {{ _self.render_items(items, 1) }}
+</nav>

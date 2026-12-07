@@ -1,0 +1,52 @@
+{% import '@LiveUXMenuBuilder/render/_link.html.twig' as lmb %}
+
+{% macro render_footer_links(children) %}
+    {% import '@LiveUXMenuBuilder/render/_link.html.twig' as lmb %}
+    <ul class="lmb-footer-list">
+        {% for item in children %}
+            {% set visClasses = (item.hideOnMobile ? ' lmb-hide-mobile' : '') ~ (item.hideOnDesktop ? ' lmb-hide-desktop' : '') %}
+            {% if item.type == 'divider' %}
+                <li class="lmb-nav-divider {{ item.cssClass }}{{ visClasses }}" role="separator"></li>
+            {% elseif item.type == 'heading' %}
+                <li class="lmb-footer-subheading {{ item.cssClass }}{{ visClasses }}">
+                    <span>{{ lmb.icon(item) }}{{ item.label }}{{ lmb.badge(item) }}</span>
+                    {% if item.children is not empty %}
+                        {{ _self.render_footer_links(item.children) }}
+                    {% endif %}
+                </li>
+            {% else %}
+                {% set isCurrent = liveux_menu_is_active(item, false) %}
+                <li class="lmb-footer-item {{ item.cssClass }}{{ visClasses }} {{ isCurrent ? 'is-active' : '' }}">
+                    {{ lmb.link(item, 'lmb-footer-link') }}
+                    {% if item.children is not empty %}
+                        {{ _self.render_footer_links(item.children) }}
+                    {% endif %}
+                </li>
+            {% endif %}
+        {% endfor %}
+    </ul>
+{% endmacro %}
+
+{% set rawHeadingTag = (options.heading_tag|default('h3') ~ '')|lower %}
+{% set headingTag = rawHeadingTag in ['h2', 'h3', 'h4', 'h5', 'h6'] ? rawHeadingTag : 'h3' %}
+<nav class="lmb-footer-nav {{ options.class|default('') }}" aria-label="{{ options.aria_label|default(code) }}">
+    <div class="lmb-footer-grid">
+        {% for col in items %}
+            {% if col.type != 'divider' %}
+                {% set visClasses = (col.hideOnMobile ? ' lmb-hide-mobile' : '') ~ (col.hideOnDesktop ? ' lmb-hide-desktop' : '') %}
+                <div class="lmb-footer-col {{ col.cssClass }}{{ visClasses }}">
+                    <{{ headingTag }} class="lmb-footer-heading">
+                        {% if col.type == 'heading' %}
+                            <span>{{ lmb.icon(col) }}{{ col.label }}{{ lmb.badge(col) }}</span>
+                        {% else %}
+                            {{ lmb.link(col, 'lmb-footer-heading-link') }}
+                        {% endif %}
+                    </{{ headingTag }}>
+                    {% if col.children is not empty %}
+                        {{ _self.render_footer_links(col.children) }}
+                    {% endif %}
+                </div>
+            {% endif %}
+        {% endfor %}
+    </div>
+</nav>

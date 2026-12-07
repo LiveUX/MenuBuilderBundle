@@ -1,0 +1,103 @@
+{% import '@LiveUXMenuBuilder/render/_link.html.twig' as lmb %}
+
+{% macro render_column_links(children) %}
+    {% import '@LiveUXMenuBuilder/render/_link.html.twig' as lmb %}
+    <ul class="lmb-mega-links">
+        {% for sub in children %}
+            {% set visClasses = (sub.hideOnMobile ? ' lmb-hide-mobile' : '') ~ (sub.hideOnDesktop ? ' lmb-hide-desktop' : '') %}
+            {% if sub.type == 'divider' %}
+                <li class="lmb-nav-divider {{ sub.cssClass }}{{ visClasses }}" role="separator"></li>
+            {% elseif sub.type == 'heading' %}
+                <li class="lmb-mega-subheading {{ sub.cssClass }}{{ visClasses }}">
+                    <span>{{ lmb.icon(sub) }}{{ sub.label }}{{ lmb.badge(sub) }}</span>
+                    {% if sub.children is not empty %}
+                        {{ _self.render_column_links(sub.children) }}
+                    {% endif %}
+                </li>
+            {% else %}
+                {% set subCurrent = liveux_menu_is_active(sub, false) %}
+                {% set subAncestor = not subCurrent and liveux_menu_is_active(sub, true) %}
+                <li class="lmb-mega-link-item {{ sub.cssClass }}{{ visClasses }} {{ subCurrent ? 'is-active' : (subAncestor ? 'is-active-ancestor' : '') }}">
+                    {{ lmb.link(sub, 'lmb-mega-link', true, 'lmb-mega-label', 'lmb-mega-desc') }}
+                    {% if sub.children is not empty %}
+                        {{ _self.render_column_links(sub.children) }}
+                    {% endif %}
+                </li>
+            {% endif %}
+        {% endfor %}
+    </ul>
+{% endmacro %}
+
+<nav class="lmb-mega-nav {{ options.class|default('') }}" aria-label="{{ options.aria_label|default(code) }}">
+    <ul class="lmb-mega-root">
+        {% for item in items %}
+            {% set visClasses = (item.hideOnMobile ? ' lmb-hide-mobile' : '') ~ (item.hideOnDesktop ? ' lmb-hide-desktop' : '') %}
+            {% if item.type == 'divider' %}
+                <li class="lmb-nav-divider {{ item.cssClass }}{{ visClasses }}" role="separator"></li>
+            {% else %}
+                {% set isCurrent = liveux_menu_is_active(item, false) %}
+                {% set isAncestor = not isCurrent and liveux_menu_is_active(item, true) %}
+                {% set rawBannerUrl = (item.extra.bannerUrl|default('') ~ '')|trim %}
+                {% set safeBannerUrl = (rawBannerUrl is not empty and not (rawBannerUrl matches '/[\\x00-\\x1F\\x7F]/') and rawBannerUrl matches '/^(?:#|https?:\\/\\/|mailto:|tel:|\\/(?![\\/\\\\])|[^:\\/?#\\\\]+(?:[\\/?#]|\\z))/i') ? rawBannerUrl : '' %}
+                {% set rawBannerImg = (item.extra.bannerImage|default('') ~ '')|trim %}
+                {% set safeBannerImg = (rawBannerImg is not empty and not (rawBannerImg matches '/[\\x00-\\x1F\\x7F]/') and rawBannerImg matches '/^(?:https?:\\/\\/|\\/(?![\\/\\\\])|[^:\\/?#\\\\]+(?:[\\/?#]|\\z))/i') ? rawBannerImg : '' %}
+                {% set bannerTitle = (item.extra.bannerTitle|default('') ~ '')|trim %}
+                {% set bannerText = (item.extra.bannerText|default('') ~ '')|trim %}
+                {% set bannerCta = (item.extra.bannerCta|default('') ~ '')|trim %}
+                {% set hasBanner = (bannerTitle is not empty) or (safeBannerImg is not empty) or (bannerText is not empty) or (safeBannerUrl is not empty and bannerCta is not empty) %}
+                {% set rawMegaCols = item.extra.megaColumns|default('') %}
+                {% set megaCols = (rawMegaCols is same as('2') or rawMegaCols is same as('3') or rawMegaCols is same as('4') or rawMegaCols is same as(2) or rawMegaCols is same as(3) or rawMegaCols is same as(4)) ? (rawMegaCols ~ '') : '' %}
+                <li class="lmb-mega-item {{ item.cssClass }}{{ visClasses }} {{ isCurrent ? 'is-active' : (isAncestor ? 'is-active-ancestor' : '') }} {{ (item.children is not empty or hasBanner) ? 'has-mega' : '' }}">
+                    {% if item.type == 'heading' %}
+                        <span class="lmb-mega-trigger lmb-nav-heading-label">{{ lmb.icon(item) }}{{ item.label }}{{ lmb.badge(item) }}</span>
+                    {% else %}
+                        {{ lmb.link(item, 'lmb-mega-trigger', true, 'lmb-mega-label', 'lmb-mega-desc') }}
+                    {% endif %}
+                    {% if item.children is not empty or hasBanner %}
+                        <div class="lmb-mega-panel {{ hasBanner ? 'has-mega-banner' : '' }}">
+                            {% if item.children is not empty %}
+                            <div class="lmb-mega-grid{% if megaCols is not empty %} lmb-mega-cols-{{ megaCols }}{% endif %}"{% if megaCols is not empty %} style="--lmb-mega-cols:{{ megaCols }};"{% endif %}>
+                                {% for col in item.children %}
+                                    {% set colVis = (col.hideOnMobile ? ' lmb-hide-mobile' : '') ~ (col.hideOnDesktop ? ' lmb-hide-desktop' : '') %}
+                                    {% if col.type == 'divider' %}
+                                        <hr class="lmb-mega-divider {{ col.cssClass }}{{ colVis }}">
+                                    {% else %}
+                                        {% set colCurrent = liveux_menu_is_active(col, false) %}
+                                        {% set colAncestor = not colCurrent and liveux_menu_is_active(col, true) %}
+                                        <div class="lmb-mega-col {{ col.cssClass }}{{ colVis }} {{ colCurrent ? 'is-active' : (colAncestor ? 'is-active-ancestor' : '') }}">
+                                            {% if col.type == 'heading' %}
+                                                <div class="lmb-mega-col-title">{{ lmb.icon(col) }}{{ col.label }}{{ lmb.badge(col) }}</div>
+                                            {% else %}
+                                                <div class="lmb-mega-col-title">{{ lmb.link(col, 'lmb-mega-col-link', true, 'lmb-mega-label', 'lmb-mega-desc') }}</div>
+                                            {% endif %}
+                                            {% if col.children is not empty %}
+                                                {{ _self.render_column_links(col.children) }}
+                                            {% endif %}
+                                        </div>
+                                    {% endif %}
+                                {% endfor %}
+                            </div>
+                            {% endif %}
+                            {% if hasBanner %}
+                                <aside class="lmb-mega-banner">
+                                    {% if safeBannerImg is not empty %}
+                                        <img class="lmb-mega-banner-img" src="{{ safeBannerImg }}" alt="{{ bannerTitle|default(item.label) }}" loading="lazy" />
+                                    {% endif %}
+                                    {% if bannerTitle is not empty %}
+                                        <div class="lmb-mega-banner-title">{{ bannerTitle }}</div>
+                                    {% endif %}
+                                    {% if bannerText is not empty %}
+                                        <p class="lmb-mega-banner-text">{{ bannerText }}</p>
+                                    {% endif %}
+                                    {% if safeBannerUrl is not empty and bannerCta is not empty %}
+                                        <a class="lmb-mega-banner-cta" href="{{ safeBannerUrl }}"{% if safeBannerUrl matches '/^https?:\\/\\//i' %} rel="noopener noreferrer"{% endif %}>{{ bannerCta }}</a>
+                                    {% endif %}
+                                </aside>
+                            {% endif %}
+                        </div>
+                    {% endif %}
+                </li>
+            {% endif %}
+        {% endfor %}
+    </ul>
+</nav>

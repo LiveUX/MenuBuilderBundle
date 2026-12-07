@@ -1,0 +1,45 @@
+{% macro render_mobile_items(items, level) %}
+    {% import '@LiveUXMenuBuilder/render/_link.html.twig' as lmb %}
+    <ul class="lmb-mobile-list lmb-mobile-level-{{ level }}">
+        {% for item in items %}
+            {% set visClasses = (item.hideOnMobile ? ' lmb-hide-mobile' : '') ~ (item.hideOnDesktop ? ' lmb-hide-desktop' : '') %}
+            {% if item.type == 'divider' %}
+                <li class="lmb-nav-divider {{ item.cssClass }}{{ visClasses }}" role="separator"></li>
+            {% elseif item.children is not empty %}
+                {% set isCurrent = liveux_menu_is_active(item, false) %}
+                {% set isAncestor = not isCurrent and liveux_menu_is_active(item, true) %}
+                <li class="lmb-mobile-item {{ item.cssClass }}{{ visClasses }} {{ isCurrent ? 'is-active' : (isAncestor ? 'is-active-ancestor' : '') }}">
+                    {% if item.type == 'heading' %}
+                        <details class="lmb-mobile-group" {% if isCurrent or isAncestor %}open{% endif %}>
+                            <summary class="lmb-mobile-summary">
+                                <span class="lmb-mobile-heading">{{ lmb.icon(item) }}{{ item.label }}{{ lmb.badge(item) }}</span>
+                            </summary>
+                            {{ _self.render_mobile_items(item.children, level + 1) }}
+                        </details>
+                    {% else %}
+                        <div class="lmb-mobile-group-row">
+                            {{ lmb.link(item, 'lmb-mobile-link') }}
+                            <details class="lmb-mobile-group" {% if isCurrent or isAncestor %}open{% endif %}>
+                                <summary class="lmb-mobile-summary lmb-mobile-toggle" aria-label="{{ item.label }}"><span class="lmb-mobile-chevron" aria-hidden="true">▾</span></summary>
+                                {{ _self.render_mobile_items(item.children, level + 1) }}
+                            </details>
+                        </div>
+                    {% endif %}
+                </li>
+            {% elseif item.type == 'heading' %}
+                <li class="lmb-mobile-heading-item {{ item.cssClass }}{{ visClasses }}">
+                    <span class="lmb-mobile-heading">{{ lmb.icon(item) }}{{ item.label }}{{ lmb.badge(item) }}</span>
+                </li>
+            {% else %}
+                {% set isCurrent = liveux_menu_is_active(item, false) %}
+                <li class="lmb-mobile-item {{ item.cssClass }}{{ visClasses }} {{ isCurrent ? 'is-active' : '' }}">
+                    {{ lmb.link(item, 'lmb-mobile-link') }}
+                </li>
+            {% endif %}
+        {% endfor %}
+    </ul>
+{% endmacro %}
+
+<nav class="lmb-mobile-nav {{ options.class|default('') }}" aria-label="{{ options.aria_label|default(code) }}">
+    {{ _self.render_mobile_items(items, 1) }}
+</nav>

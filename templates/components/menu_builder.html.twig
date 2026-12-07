@@ -1,0 +1,485 @@
+{% if not this.hasEditPermission %}
+<div class="lmb-root" data-lmb-skin="{{ this.effectiveSkin }}">
+    <div class="lmb-empty">
+        <strong>{{ 'access_denied'|trans({}, 'LiveUXMenuBuilderBundle') }}</strong>
+    </div>
+</div>
+{% elseif this.disabled %}
+<div class="lmb-root" data-lmb-skin="{{ this.effectiveSkin }}">
+    {% if inputName is not null %}
+        <input type="hidden"{% if inputId is not null %} id="{{ inputId }}"{% endif %} name="{{ inputName }}" disabled value="{{ initialJson|default('[]') }}" />
+    {% endif %}
+    <div class="lmb-empty">
+        <strong>{{ 'disabled_notice'|trans({}, 'LiveUXMenuBuilderBundle') }}</strong>
+    </div>
+</div>
+{% else %}
+{% set menu = this.menu %}
+{% set instanceId = this.instanceId %}
+{% set editorItems = this.editorItems(menu)|map(i => i.toArray()) %}
+{% set brokenIds = this.brokenNodeIds(menu) %}
+{% set staleLabels = this.staleLabels(menu) %}
+{% set hasServerDraft = this.hasDraft(menu) %}
+{% set revisionsUrl = this.revisionsUrl(menu) %}
+{% set cloneUrl = this.cloneUrl %}
+{% set availableMenus = this.availableMenus(menu) %}
+{% set translations = {
+    add_to_menu: 'add_to_menu'|trans({}, 'LiveUXMenuBuilderBundle'),
+    search_placeholder: 'search_placeholder'|trans({}, 'LiveUXMenuBuilderBundle'),
+    loading: 'loading'|trans({}, 'LiveUXMenuBuilderBundle'),
+    load_error: 'load_error'|trans({}, 'LiveUXMenuBuilderBundle'),
+    no_results: 'no_results'|trans({}, 'LiveUXMenuBuilderBundle'),
+    load_more: 'load_more'|trans({}, 'LiveUXMenuBuilderBundle'),
+    add_selected: 'add_selected'|trans({}, 'LiveUXMenuBuilderBundle'),
+    added: 'added'|trans({}, 'LiveUXMenuBuilderBundle'),
+    items_added: 'items_added'|trans({}, 'LiveUXMenuBuilderBundle'),
+    saved: 'saved'|trans({}, 'LiveUXMenuBuilderBundle'),
+    save_error: 'save_error'|trans({}, 'LiveUXMenuBuilderBundle'),
+    confirm_clear: 'confirm_clear'|trans({}, 'LiveUXMenuBuilderBundle'),
+    empty_title: 'empty_title'|trans({}, 'LiveUXMenuBuilderBundle'),
+    empty_hint: 'empty_hint'|trans({}, 'LiveUXMenuBuilderBundle'),
+    type_custom: 'type_custom'|trans({}, 'LiveUXMenuBuilderBundle'),
+    drag_hint: 'drag_hint'|trans({}, 'LiveUXMenuBuilderBundle'),
+    hidden: 'hidden'|trans({}, 'LiveUXMenuBuilderBundle'),
+    edit_item: 'edit_item'|trans({}, 'LiveUXMenuBuilderBundle'),
+    outdent: 'outdent'|trans({}, 'LiveUXMenuBuilderBundle'),
+    field_label: 'field_label'|trans({}, 'LiveUXMenuBuilderBundle'),
+    field_url: 'field_url'|trans({}, 'LiveUXMenuBuilderBundle'),
+    field_target: 'field_target'|trans({}, 'LiveUXMenuBuilderBundle'),
+    field_badge: 'field_badge'|trans({}, 'LiveUXMenuBuilderBundle'),
+    field_icon: 'field_icon'|trans({}, 'LiveUXMenuBuilderBundle'),
+    field_css_class: 'field_css_class'|trans({}, 'LiveUXMenuBuilderBundle'),
+    field_visible: 'field_visible'|trans({}, 'LiveUXMenuBuilderBundle'),
+    duplicate: 'duplicate'|trans({}, 'LiveUXMenuBuilderBundle'),
+    done: 'done'|trans({}, 'LiveUXMenuBuilderBundle'),
+    max_depth_reached: 'max_depth_reached'|trans({}, 'LiveUXMenuBuilderBundle'),
+    unsafe_url: 'unsafe_url'|trans({}, 'LiveUXMenuBuilderBundle'),
+    invalid_schedule: 'invalid_schedule'|trans({}, 'LiveUXMenuBuilderBundle'),
+    move_cut: 'move_cut'|trans({}, 'LiveUXMenuBuilderBundle'),
+    move_to: 'move_to'|trans({}, 'LiveUXMenuBuilderBundle'),
+    moving_item: 'moving_item'|trans({}, 'LiveUXMenuBuilderBundle'),
+    place_before: 'place_before'|trans({}, 'LiveUXMenuBuilderBundle'),
+    place_after: 'place_after'|trans({}, 'LiveUXMenuBuilderBundle'),
+    place_inside: 'place_inside'|trans({}, 'LiveUXMenuBuilderBundle'),
+    move_root_top: 'move_root_top'|trans({}, 'LiveUXMenuBuilderBundle'),
+    move_root_bottom: 'move_root_bottom'|trans({}, 'LiveUXMenuBuilderBundle'),
+    move_to_root: 'move_to_root'|trans({}, 'LiveUXMenuBuilderBundle'),
+    move_up: 'move_up'|trans({}, 'LiveUXMenuBuilderBundle'),
+    move_down: 'move_down'|trans({}, 'LiveUXMenuBuilderBundle'),
+    cancel: 'cancel'|trans({}, 'LiveUXMenuBuilderBundle'),
+    move_modal_title: 'move_modal_title'|trans({}, 'LiveUXMenuBuilderBundle'),
+    move_search_placeholder: 'move_search_placeholder'|trans({}, 'LiveUXMenuBuilderBundle'),
+    root_top_label: 'root_top_label'|trans({}, 'LiveUXMenuBuilderBundle'),
+    root_bottom_label: 'root_bottom_label'|trans({}, 'LiveUXMenuBuilderBundle'),
+    moved_toast: 'moved_toast'|trans({}, 'LiveUXMenuBuilderBundle'),
+    level: 'level'|trans({}, 'LiveUXMenuBuilderBundle'),
+    sub_items: 'sub_items'|trans({}, 'LiveUXMenuBuilderBundle'),
+    selected_count: 'selected_count'|trans({}, 'LiveUXMenuBuilderBundle'),
+    show_items: 'show_items'|trans({}, 'LiveUXMenuBuilderBundle'),
+    hide_items: 'hide_items'|trans({}, 'LiveUXMenuBuilderBundle'),
+    delete_items: 'delete_items'|trans({}, 'LiveUXMenuBuilderBundle'),
+    preview: 'preview'|trans({}, 'LiveUXMenuBuilderBundle'),
+    mega_empty_hint: 'mega_empty_hint'|trans({}, 'LiveUXMenuBuilderBundle'),
+    history: 'history'|trans({}, 'LiveUXMenuBuilderBundle'),
+    history_empty: 'history_empty'|trans({}, 'LiveUXMenuBuilderBundle'),
+    restore_revision: 'restore_revision'|trans({}, 'LiveUXMenuBuilderBundle'),
+    restored_toast: 'restored_toast'|trans({}, 'LiveUXMenuBuilderBundle'),
+    draft_restored_toast: 'draft_restored_toast'|trans({}, 'LiveUXMenuBuilderBundle'),
+    import_error: 'import_error'|trans({}, 'LiveUXMenuBuilderBundle'),
+    imported_toast: 'imported_toast'|trans({}, 'LiveUXMenuBuilderBundle'),
+    broken_link: 'broken_link'|trans({}, 'LiveUXMenuBuilderBundle'),
+    broken_notice: 'broken_notice'|trans({}, 'LiveUXMenuBuilderBundle'),
+    clean_broken: 'clean_broken'|trans({}, 'LiveUXMenuBuilderBundle'),
+    broken_cleaned: 'broken_cleaned'|trans({}, 'LiveUXMenuBuilderBundle'),
+    draft_notice: 'draft_notice'|trans({}, 'LiveUXMenuBuilderBundle'),
+    restore_draft: 'restore_draft'|trans({}, 'LiveUXMenuBuilderBundle'),
+    discard_draft: 'discard_draft'|trans({}, 'LiveUXMenuBuilderBundle'),
+    advanced_settings: 'advanced_settings'|trans({}, 'LiveUXMenuBuilderBundle'),
+    field_access: 'field_access'|trans({}, 'LiveUXMenuBuilderBundle'),
+    access_everyone: 'access_everyone'|trans({}, 'LiveUXMenuBuilderBundle'),
+    access_auth: 'access_auth'|trans({}, 'LiveUXMenuBuilderBundle'),
+    access_guest: 'access_guest'|trans({}, 'LiveUXMenuBuilderBundle'),
+    access_admin: 'access_admin'|trans({}, 'LiveUXMenuBuilderBundle'),
+    access_custom: 'access_custom'|trans({}, 'LiveUXMenuBuilderBundle'),
+    field_roles_custom: 'field_roles_custom'|trans({}, 'LiveUXMenuBuilderBundle'),
+    field_visible_from: 'field_visible_from'|trans({}, 'LiveUXMenuBuilderBundle'),
+    field_visible_until: 'field_visible_until'|trans({}, 'LiveUXMenuBuilderBundle'),
+    field_description: 'field_description'|trans({}, 'LiveUXMenuBuilderBundle'),
+    field_title_attr: 'field_title_attr'|trans({}, 'LiveUXMenuBuilderBundle'),
+    field_rel_seo: 'field_rel_seo'|trans({}, 'LiveUXMenuBuilderBundle'),
+    scheduled_badge: 'scheduled_badge'|trans({}, 'LiveUXMenuBuilderBundle'),
+    version_conflict_confirm: 'version_conflict_confirm'|trans({}, 'LiveUXMenuBuilderBundle'),
+    records_shown: 'records_shown'|trans({}, 'LiveUXMenuBuilderBundle'),
+    items_unit: 'items_unit'|trans({}, 'LiveUXMenuBuilderBundle'),
+    in_menu: 'in_menu'|trans({}, 'LiveUXMenuBuilderBundle'),
+    add_with_children: 'add_with_children'|trans({}, 'LiveUXMenuBuilderBundle'),
+    add_dynamic: 'add_dynamic'|trans({}, 'LiveUXMenuBuilderBundle'),
+    dynamic_badge: 'dynamic_badge'|trans({}, 'LiveUXMenuBuilderBundle'),
+    detach_dynamic: 'detach_dynamic'|trans({}, 'LiveUXMenuBuilderBundle'),
+    detached_toast: 'detached_toast'|trans({}, 'LiveUXMenuBuilderBundle'),
+    add_heading: 'add_heading'|trans({}, 'LiveUXMenuBuilderBundle'),
+    type_heading: 'type_heading'|trans({}, 'LiveUXMenuBuilderBundle'),
+    type_divider: 'type_divider'|trans({}, 'LiveUXMenuBuilderBundle'),
+    divider_label: 'divider_label'|trans({}, 'LiveUXMenuBuilderBundle'),
+    stale_labels_notice: 'stale_labels_notice'|trans({}, 'LiveUXMenuBuilderBundle'),
+    sync_labels_btn: 'sync_labels_btn'|trans({}, 'LiveUXMenuBuilderBundle'),
+    labels_synced_toast: 'labels_synced_toast'|trans({}, 'LiveUXMenuBuilderBundle'),
+    duplicate_hint: 'duplicate_hint'|trans({}, 'LiveUXMenuBuilderBundle'),
+    pick_icon: 'pick_icon'|trans({}, 'LiveUXMenuBuilderBundle'),
+    icon_search_placeholder: 'icon_search_placeholder'|trans({}, 'LiveUXMenuBuilderBundle'),
+    clear_icon: 'clear_icon'|trans({}, 'LiveUXMenuBuilderBundle'),
+    field_hide_mobile: 'field_hide_mobile'|trans({}, 'LiveUXMenuBuilderBundle'),
+    field_hide_desktop: 'field_hide_desktop'|trans({}, 'LiveUXMenuBuilderBundle'),
+    field_sync_label: 'field_sync_label'|trans({}, 'LiveUXMenuBuilderBundle'),
+    field_dynamic: 'field_dynamic'|trans({}, 'LiveUXMenuBuilderBundle'),
+    publish: 'publish'|trans({}, 'LiveUXMenuBuilderBundle'),
+    draft_saved_toast: 'draft_saved_toast'|trans({}, 'LiveUXMenuBuilderBundle'),
+    server_draft_badge: 'draft_mode_badge'|trans({}, 'LiveUXMenuBuilderBundle'),
+    server_draft_notice: 'server_draft_notice'|trans({}, 'LiveUXMenuBuilderBundle'),
+    discard_server_draft: 'discard_server_draft'|trans({}, 'LiveUXMenuBuilderBundle'),
+    server_draft_discarded: 'server_draft_discarded'|trans({}, 'LiveUXMenuBuilderBundle'),
+    clone_modal_title: 'clone_modal_title'|trans({}, 'LiveUXMenuBuilderBundle'),
+    clone_btn: 'clone_btn'|trans({}, 'LiveUXMenuBuilderBundle'),
+    cloned_toast: 'cloned_toast'|trans({}, 'LiveUXMenuBuilderBundle'),
+    clone_empty: 'clone_empty'|trans({}, 'LiveUXMenuBuilderBundle'),
+    diff_added: 'diff_added'|trans({}, 'LiveUXMenuBuilderBundle'),
+    diff_removed: 'diff_removed'|trans({}, 'LiveUXMenuBuilderBundle'),
+    diff_changed: 'diff_changed'|trans({}, 'LiveUXMenuBuilderBundle'),
+    icon_all_sets: 'icon_all_sets'|trans({}, 'LiveUXMenuBuilderBundle'),
+    icon_iconify_hint: 'icon_iconify_hint'|trans({}, 'LiveUXMenuBuilderBundle'),
+    icon_lock_option: 'icon_lock_option'|trans({}, 'LiveUXMenuBuilderBundle'),
+    icon_lock_btn: 'icon_lock_btn'|trans({}, 'LiveUXMenuBuilderBundle'),
+    icon_locked_badge: 'icon_locked_badge'|trans({}, 'LiveUXMenuBuilderBundle'),
+    icon_locked_toast: 'icon_locked_toast'|trans({}, 'LiveUXMenuBuilderBundle'),
+    icon_lock_error: 'icon_lock_error'|trans({}, 'LiveUXMenuBuilderBundle'),
+    insert_root_bottom: 'insert_root_bottom'|trans({}, 'LiveUXMenuBuilderBundle'),
+    insert_root_top: 'insert_root_top'|trans({}, 'LiveUXMenuBuilderBundle'),
+    insert_inside_prefix: 'insert_inside_prefix'|trans({}, 'LiveUXMenuBuilderBundle'),
+    ctx_add_child: 'ctx_add_child'|trans({}, 'LiveUXMenuBuilderBundle'),
+    ctx_add_after: 'ctx_add_after'|trans({}, 'LiveUXMenuBuilderBundle'),
+    ctx_sort_asc: 'ctx_sort_asc'|trans({}, 'LiveUXMenuBuilderBundle'),
+    ctx_sort_desc: 'ctx_sort_desc'|trans({}, 'LiveUXMenuBuilderBundle'),
+    ctx_toggle_visible: 'ctx_toggle_visible'|trans({}, 'LiveUXMenuBuilderBundle'),
+    ctx_open_link: 'ctx_open_link'|trans({}, 'LiveUXMenuBuilderBundle'),
+    sorted_toast: 'sorted_toast'|trans({}, 'LiveUXMenuBuilderBundle'),
+    filter_all: 'filter_all'|trans({}, 'LiveUXMenuBuilderBundle'),
+    filter_hidden: 'filter_hidden'|trans({}, 'LiveUXMenuBuilderBundle'),
+    filter_scheduled: 'filter_scheduled'|trans({}, 'LiveUXMenuBuilderBundle'),
+    filter_broken: 'filter_broken'|trans({}, 'LiveUXMenuBuilderBundle'),
+    filter_duplicate: 'filter_duplicate'|trans({}, 'LiveUXMenuBuilderBundle'),
+    filter_dynamic: 'filter_dynamic'|trans({}, 'LiveUXMenuBuilderBundle'),
+    preview_role: 'preview_role'|trans({}, 'LiveUXMenuBuilderBundle'),
+    preview_time: 'preview_time'|trans({}, 'LiveUXMenuBuilderBundle'),
+    preview_now: 'preview_now'|trans({}, 'LiveUXMenuBuilderBundle'),
+    preview_preset_navbar: 'preview_preset_navbar'|trans({}, 'LiveUXMenuBuilderBundle'),
+    preview_preset_mega: 'preview_preset_mega'|trans({}, 'LiveUXMenuBuilderBundle'),
+    preview_preset_footer: 'preview_preset_footer'|trans({}, 'LiveUXMenuBuilderBundle'),
+    preview_preset_mobile: 'preview_preset_mobile'|trans({}, 'LiveUXMenuBuilderBundle'),
+    preview_role_all: 'preview_role_all'|trans({}, 'LiveUXMenuBuilderBundle'),
+    preview_role_guest: 'preview_role_guest'|trans({}, 'LiveUXMenuBuilderBundle'),
+    preview_role_auth: 'preview_role_auth'|trans({}, 'LiveUXMenuBuilderBundle'),
+    preview_role_admin: 'preview_role_admin'|trans({}, 'LiveUXMenuBuilderBundle'),
+    mega_settings: 'mega_settings'|trans({}, 'LiveUXMenuBuilderBundle'),
+    field_mega_columns: 'field_mega_columns'|trans({}, 'LiveUXMenuBuilderBundle'),
+    mega_cols_auto: 'mega_cols_auto'|trans({}, 'LiveUXMenuBuilderBundle'),
+    field_banner_image: 'field_banner_image'|trans({}, 'LiveUXMenuBuilderBundle'),
+    field_banner_title: 'field_banner_title'|trans({}, 'LiveUXMenuBuilderBundle'),
+    field_banner_text: 'field_banner_text'|trans({}, 'LiveUXMenuBuilderBundle'),
+    field_banner_url: 'field_banner_url'|trans({}, 'LiveUXMenuBuilderBundle'),
+    field_banner_cta: 'field_banner_cta'|trans({}, 'LiveUXMenuBuilderBundle'),
+    field_sync_badge: 'field_sync_badge'|trans({}, 'LiveUXMenuBuilderBundle'),
+    sync_badge_hint: 'sync_badge_hint'|trans({}, 'LiveUXMenuBuilderBundle'),
+    field_badge_color: 'field_badge_color'|trans({}, 'LiveUXMenuBuilderBundle'),
+    badge_custom: 'badge_custom'|trans({}, 'LiveUXMenuBuilderBundle'),
+    field_expression: 'field_expression'|trans({}, 'LiveUXMenuBuilderBundle'),
+    diff_details: 'diff_details'|trans({}, 'LiveUXMenuBuilderBundle'),
+    saved_by: 'saved_by'|trans({}, 'LiveUXMenuBuilderBundle'),
+    locale_switch_confirm: 'locale_switch_confirm'|trans({}, 'LiveUXMenuBuilderBundle'),
+    locale_copy_prompt: 'locale_copy_prompt'|trans({}, 'LiveUXMenuBuilderBundle'),
+    locale_loaded_toast: 'locale_loaded_toast'|trans({}, 'LiveUXMenuBuilderBundle'),
+    badge_new: 'badge_new'|trans({}, 'LiveUXMenuBuilderBundle'),
+    badge_promo: 'badge_promo'|trans({}, 'LiveUXMenuBuilderBundle'),
+    badge_info: 'badge_info'|trans({}, 'LiveUXMenuBuilderBundle'),
+    badge_warning: 'badge_warning'|trans({}, 'LiveUXMenuBuilderBundle'),
+    badge_neutral: 'badge_neutral'|trans({}, 'LiveUXMenuBuilderBundle'),
+    badge_dark: 'badge_dark'|trans({}, 'LiveUXMenuBuilderBundle'),
+    placeholder_roles_custom: 'placeholder_roles_custom'|trans({}, 'LiveUXMenuBuilderBundle'),
+    placeholder_banner_image: 'placeholder_banner_image'|trans({}, 'LiveUXMenuBuilderBundle'),
+    placeholder_banner_url: 'placeholder_banner_url'|trans({}, 'LiveUXMenuBuilderBundle'),
+    placeholder_banner_cta: 'placeholder_banner_cta'|trans({}, 'LiveUXMenuBuilderBundle'),
+    menus_label: 'menus_label'|trans({}, 'LiveUXMenuBuilderBundle'),
+    new_menu_btn: 'new_menu_btn'|trans({}, 'LiveUXMenuBuilderBundle'),
+    edit_menu_btn: 'edit_menu_btn'|trans({}, 'LiveUXMenuBuilderBundle'),
+    new_menu_modal_title: 'new_menu_modal_title'|trans({}, 'LiveUXMenuBuilderBundle'),
+    edit_menu_modal_title: 'edit_menu_modal_title'|trans({}, 'LiveUXMenuBuilderBundle'),
+    field_menu_name: 'field_menu_name'|trans({}, 'LiveUXMenuBuilderBundle'),
+    placeholder_menu_name: 'placeholder_menu_name'|trans({}, 'LiveUXMenuBuilderBundle'),
+    field_menu_code: 'field_menu_code'|trans({}, 'LiveUXMenuBuilderBundle'),
+    placeholder_menu_code: 'placeholder_menu_code'|trans({}, 'LiveUXMenuBuilderBundle'),
+    menu_code_hint: 'menu_code_hint'|trans({}, 'LiveUXMenuBuilderBundle'),
+    field_max_depth: 'field_max_depth'|trans({}, 'LiveUXMenuBuilderBundle'),
+    field_start_from: 'field_start_from'|trans({}, 'LiveUXMenuBuilderBundle'),
+    start_empty_menu: 'start_empty_menu'|trans({}, 'LiveUXMenuBuilderBundle'),
+    create_menu_submit: 'create_menu_submit'|trans({}, 'LiveUXMenuBuilderBundle'),
+    save_menu_settings: 'save_menu_settings'|trans({}, 'LiveUXMenuBuilderBundle'),
+    field_twig_usage: 'field_twig_usage'|trans({}, 'LiveUXMenuBuilderBundle'),
+    copy_snippet: 'copy_snippet'|trans({}, 'LiveUXMenuBuilderBundle'),
+    snippet_copied_toast: 'snippet_copied_toast'|trans({}, 'LiveUXMenuBuilderBundle'),
+    delete_menu_btn: 'delete_menu_btn'|trans({}, 'LiveUXMenuBuilderBundle'),
+    delete_menu_hint: 'delete_menu_hint'|trans({}, 'LiveUXMenuBuilderBundle'),
+    menu_delete_confirm: 'menu_delete_confirm'|trans({}, 'LiveUXMenuBuilderBundle'),
+    menu_created_toast: 'menu_created_toast'|trans({}, 'LiveUXMenuBuilderBundle'),
+    menu_updated_toast: 'menu_updated_toast'|trans({}, 'LiveUXMenuBuilderBundle'),
+    menu_deleted_toast: 'menu_deleted_toast'|trans({}, 'LiveUXMenuBuilderBundle'),
+    menu_switched_toast: 'menu_switched_toast'|trans({}, 'LiveUXMenuBuilderBundle'),
+    menu_switch_confirm: 'menu_switch_confirm'|trans({}, 'LiveUXMenuBuilderBundle'),
+    menu_exists_error: 'menu_exists_error'|trans({}, 'LiveUXMenuBuilderBundle'),
+    invalid_menu_code: 'invalid_menu_code'|trans({}, 'LiveUXMenuBuilderBundle'),
+    max_depth_conflict: 'max_depth_conflict'|trans({}, 'LiveUXMenuBuilderBundle'),
+    menu_search_placeholder: 'menu_search_placeholder'|trans({}, 'LiveUXMenuBuilderBundle'),
+    menu_search_more: 'menu_search_more'|trans({}, 'LiveUXMenuBuilderBundle'),
+    pick_image: 'pick_image'|trans({}, 'LiveUXMenuBuilderBundle'),
+    clear_image: 'clear_image'|trans({}, 'LiveUXMenuBuilderBundle'),
+    menus_count_unit: 'menus_count_unit'|trans({}, 'LiveUXMenuBuilderBundle'),
+} %}
+
+{% set initialIconSvgs = this.initialIconSvgs(menu) %}
+{% set initialLockedIcons = this.initialLockedIcons(menu) %}
+{% set localeSummaries = this.localeSummaries(menu) %}
+{% set jsonFlags = constant('JSON_UNESCAPED_UNICODE') b-or constant('JSON_HEX_TAG') b-or constant('JSON_HEX_AMP') %}
+<div
+    class="lmb-root"
+    role="region"
+    aria-label="{{ menu.name }}"
+    data-lmb-skin="{{ this.effectiveSkin }}"
+    data-controller="liveux--menu-builder"
+    data-liveux--menu-builder-code-value="{{ menu.code }}"
+    data-liveux--menu-builder-locale-value="{{ menu.locale ?? '' }}"
+    data-liveux--menu-builder-locales-value="{{ localeSummaries|json_encode(jsonFlags) }}"
+    data-liveux--menu-builder-max-depth-value="{{ this.effectiveMaxDepth }}"
+    data-liveux--menu-builder-version-value="{{ menu.versionHash }}"
+    data-liveux--menu-builder-has-draft-value="{{ hasServerDraft ? 'true' : 'false' }}"
+    data-liveux--menu-builder-broken-ids-value="{{ brokenIds|json_encode(jsonFlags) }}"
+    data-liveux--menu-builder-stale-labels-value="{{ staleLabels is empty ? '{}' : staleLabels|json_encode(jsonFlags) }}"
+    data-liveux--menu-builder-items-value="{{ editorItems|json_encode(jsonFlags) }}"
+    data-liveux--menu-builder-sources-value="{{ this.sources|json_encode(jsonFlags) }}"
+    data-liveux--menu-builder-available-menus-value="{{ availableMenus|json_encode(jsonFlags) }}"
+    data-liveux--menu-builder-extra-fields-value="{{ this.extraFields is empty ? '{}' : this.extraFields|json_encode(jsonFlags) }}"
+    data-liveux--menu-builder-icons-value="{{ this.customIcons|json_encode(jsonFlags) }}"
+    data-liveux--menu-builder-ux-icons-enabled-value="{{ this.uxIconsEnabled ? 'true' : 'false' }}"
+    data-liveux--menu-builder-iconify-enabled-value="{{ this.iconifySearchEnabled ? 'true' : 'false' }}"
+    data-liveux--menu-builder-icon-lock-allowed-value="{{ this.iconLockAllowed ? 'true' : 'false' }}"
+    data-liveux--menu-builder-expression-enabled-value="{{ this.expressionLanguageEnabled ? 'true' : 'false' }}"
+    data-liveux--menu-builder-iconify-prefixes-value="{{ this.iconifyPrefixes|json_encode(jsonFlags) }}"
+    data-liveux--menu-builder-icons-url-value="{{ this.iconsSearchUrl }}"
+    data-liveux--menu-builder-icon-preview-url-value="{{ this.iconPreviewUrl }}"
+    data-liveux--menu-builder-icon-lock-url-value="{{ this.iconLockUrl }}"
+    data-liveux--menu-builder-load-url-template-value="{{ this.loadUrlTemplate }}"
+    data-liveux--menu-builder-icon-svgs-value="{{ initialIconSvgs is empty ? '{}' : initialIconSvgs|json_encode(jsonFlags) }}"
+    data-liveux--menu-builder-locked-icons-value="{{ initialLockedIcons|json_encode(jsonFlags) }}"
+    data-liveux--menu-builder-save-url-value="{{ this.saveUrl }}"
+    data-liveux--menu-builder-clone-url-value="{{ cloneUrl }}"
+    data-liveux--menu-builder-revisions-url-value="{{ revisionsUrl }}"
+    data-liveux--menu-builder-revisions-url-template-value="{{ this.revisionsUrlTemplate }}"
+    data-liveux--menu-builder-menu-title-value="{{ menu.name }}"
+    data-liveux--menu-builder-configured-max-depth-value="{{ this.configuredMaxDepthCeiling }}"
+    data-liveux--menu-builder-menu-management-enabled-value="{{ this.menuManagementEnabled ? 'true' : 'false' }}"
+    data-liveux--menu-builder-create-menu-url-value="{{ this.createMenuUrl }}"
+    data-liveux--menu-builder-update-menu-url-value="{{ this.updateMenuUrl }}"
+    data-liveux--menu-builder-delete-menu-url-value="{{ this.deleteMenuUrl }}"
+    data-liveux--menu-builder-editor-url-template-value="{{ this.effectiveEditorUrlTemplate }}"
+    data-liveux--menu-builder-source-url-template-value="{{ this.sourceUrlTemplate }}"
+    data-liveux--menu-builder-subtree-url-template-value="{{ this.subtreeUrlTemplate }}"
+    data-liveux--menu-builder-dynamic-url-template-value="{{ this.dynamicUrlTemplate }}"
+    data-liveux--menu-builder-file-manager-enabled-value="{{ this.fileManagerEnabled ? 'true' : 'false' }}"
+    data-liveux--menu-builder-file-manager-profile-value="{{ this.effectiveFileManagerProfile }}"
+    data-liveux--menu-builder-file-manager-dialog-url-value="{{ this.fileManagerDialogUrl }}"
+    data-liveux--menu-builder-csrf-token-value="{{ this.csrfToken }}"
+    data-liveux--menu-builder-translations-value="{{ translations|json_encode(jsonFlags) }}"
+>
+    {% if inputName is not null %}
+        <input type="hidden"{% if inputId is not null %} id="{{ inputId }}"{% endif %} name="{{ inputName }}" data-liveux--menu-builder-target="hiddenInput" value="{{ editorItems|json_encode(jsonFlags) }}" />
+    {% endif %}
+
+    <div class="lmb-container">
+        <div class="lmb-menu-bar" data-liveux--menu-builder-target="menuBar" {% if not this.menuManagementEnabled %}hidden{% endif %}></div>
+
+        <div class="lmb-mobile-tabs" role="tablist" aria-label="{{ 'tab_tree'|trans({}, 'LiveUXMenuBuilderBundle') }}">
+            <button class="lmb-mobile-tab is-active" type="button" role="tab" aria-selected="true" data-liveux--menu-builder-target="tabTreeBtn" data-action="click->liveux--menu-builder#showMobileTree">
+                <svg class="lmb-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12h-8"/><path d="M21 6H8"/><path d="M21 18h-8"/><path d="M3 6v4c0 1.1.9 2 2 2h3"/><path d="M3 10v6c0 1.1.9 2 2 2h3"/></svg>
+                {{ 'tab_tree'|trans({}, 'LiveUXMenuBuilderBundle') }}
+                <span class="lmb-badge-count" data-liveux--menu-builder-target="mobileItemCount">0</span>
+            </button>
+            <button class="lmb-mobile-tab" type="button" role="tab" aria-selected="false" data-liveux--menu-builder-target="tabSourcesBtn" data-action="click->liveux--menu-builder#showMobileSources">
+                <svg class="lmb-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14"/><path d="M12 5v14"/></svg>
+                {{ 'tab_sources'|trans({}, 'LiveUXMenuBuilderBundle') }}
+            </button>
+        </div>
+
+        <div class="lmb-workspace" data-liveux--menu-builder-target="workspace" data-lmb-mobile-tab="tree">
+            <aside class="lmb-card lmb-sources-panel" aria-label="{{ 'sources_title'|trans({}, 'LiveUXMenuBuilderBundle') }}">
+                <div class="lmb-card-header">
+                    <div class="lmb-card-title">{{ 'sources_title'|trans({}, 'LiveUXMenuBuilderBundle') }}</div>
+                </div>
+                <div class="lmb-insert-target-bar">
+                    <label class="lmb-insert-target-label" for="lmb-{{ instanceId }}-insert-target">{{ 'insert_target_label'|trans({}, 'LiveUXMenuBuilderBundle') }}</label>
+                    <select id="lmb-{{ instanceId }}-insert-target" class="lmb-select lmb-insert-target-select" data-liveux--menu-builder-target="insertTargetSelect" data-action="change->liveux--menu-builder#changeInsertTarget">
+                        <option value="root:bottom">{{ 'insert_root_bottom'|trans({}, 'LiveUXMenuBuilderBundle') }}</option>
+                        <option value="root:top">{{ 'insert_root_top'|trans({}, 'LiveUXMenuBuilderBundle') }}</option>
+                    </select>
+                </div>
+
+                <div class="lmb-source-item is-open" data-source="custom">
+                    <button class="lmb-source-trigger" type="button" aria-expanded="true" data-action="click->liveux--menu-builder#toggleSource">
+                        <span class="lmb-source-trigger-left">
+                            <span class="lmb-source-dot" style="background:#4f46e5"></span>
+                            {{ 'type_custom'|trans({}, 'LiveUXMenuBuilderBundle') }}
+                        </span>
+                        <span class="lmb-source-trigger-right">
+                            <svg class="lmb-source-chevron" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+                        </span>
+                    </button>
+                    <div class="lmb-source-body">
+                        <div data-liveux--menu-builder-target="customLinkBox">
+                            <div style="margin-bottom:10px;">
+                                <label class="lmb-label" for="lmb-{{ instanceId }}-custom-label">{{ 'field_label'|trans({}, 'LiveUXMenuBuilderBundle') }}</label>
+                                <input id="lmb-{{ instanceId }}-custom-label" class="lmb-input" type="text" maxlength="255" data-custom-field="label" data-action="keydown.enter->liveux--menu-builder#addCustomLink" />
+                            </div>
+                            <div style="margin-bottom:10px;">
+                                <label class="lmb-label" for="lmb-{{ instanceId }}-custom-url">{{ 'field_url'|trans({}, 'LiveUXMenuBuilderBundle') }}</label>
+                                <input id="lmb-{{ instanceId }}-custom-url" class="lmb-input" type="text" maxlength="2048" data-custom-field="url" value="/" data-action="keydown.enter->liveux--menu-builder#addCustomLink" />
+                            </div>
+                            <div style="margin-bottom:12px;">
+                                <label class="lmb-label" for="lmb-{{ instanceId }}-custom-target">{{ 'field_target'|trans({}, 'LiveUXMenuBuilderBundle') }}</label>
+                                <select id="lmb-{{ instanceId }}-custom-target" class="lmb-select" data-custom-field="target">
+                                    <option value="_self">_self</option>
+                                    <option value="_blank">_blank</option>
+                                </select>
+                            </div>
+                            <button class="lmb-btn lmb-btn-primary" style="width:100%;" type="button" data-action="click->liveux--menu-builder#addCustomLink">
+                                <svg class="lmb-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14"/><path d="M12 5v14"/></svg>
+                                {{ 'add_to_menu'|trans({}, 'LiveUXMenuBuilderBundle') }}
+                            </button>
+                        </div>
+                        <div class="lmb-structural-btns">
+                            <button class="lmb-btn lmb-btn-sm" type="button" data-action="click->liveux--menu-builder#addHeading">
+                                <svg class="lmb-icon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 12h8"/><path d="M4 18V6"/><path d="M12 18V6"/><path d="M17 12h4"/><path d="M19 10v4"/></svg>
+                                {{ 'add_heading'|trans({}, 'LiveUXMenuBuilderBundle') }}
+                            </button>
+                            <button class="lmb-btn lmb-btn-sm" type="button" data-action="click->liveux--menu-builder#addDivider">
+                                <svg class="lmb-icon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="3" x2="21" y1="12" y2="12"/></svg>
+                                {{ 'add_divider'|trans({}, 'LiveUXMenuBuilderBundle') }}
+                            </button>
+                        </div>
+                    </div>
+                </div>
+
+                <div data-liveux--menu-builder-target="sourcesMount"></div>
+            </aside>
+
+            <section class="lmb-card lmb-tree-panel" aria-label="{{ menu.name }}">
+                <div class="lmb-card-header">
+                    <div class="lmb-card-title">
+                        <span data-liveux--menu-builder-target="menuName">{{ menu.name }}</span>
+                        <code class="lmb-menu-code-pill" data-liveux--menu-builder-target="menuCodeBadge">{{ menu.code }}</code>
+                        <span class="lmb-badge-count" data-liveux--menu-builder-target="itemCount">0</span>
+                        <span class="lmb-draft-pill" data-liveux--menu-builder-target="serverDraftBadge" {% if not hasServerDraft %}hidden{% endif %}>
+                            {{ 'draft_mode_badge'|trans({}, 'LiveUXMenuBuilderBundle') }}
+                        </span>
+                        <span class="lmb-dirty-badge" data-liveux--menu-builder-target="dirtyBadge" aria-hidden="true">
+                            <span class="lmb-dirty-dot"></span>{{ 'unsaved'|trans({}, 'LiveUXMenuBuilderBundle') }}
+                        </span>
+                    </div>
+                    <div class="lmb-toolbar-group lmb-header-actions">
+                        <button class="lmb-btn lmb-btn-sm lmb-btn-ghost" type="button" data-action="click->liveux--menu-builder#openPreviewModal" title="{{ 'preview'|trans({}, 'LiveUXMenuBuilderBundle') }}">
+                            <svg class="lmb-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.062 12.348a1 1 0 0 1 0-.696 10.75 10.75 0 0 1 19.876 0 1 1 0 0 1 0 .696 10.75 10.75 0 0 1-19.876 0"/><circle cx="12" cy="12" r="3"/></svg>
+                            {{ 'preview'|trans({}, 'LiveUXMenuBuilderBundle') }}
+                        </button>
+                        {% if revisionsUrl is not empty %}
+                        <button class="lmb-btn lmb-btn-sm lmb-btn-ghost" type="button" data-action="click->liveux--menu-builder#openRevisionsModal" title="{{ 'history'|trans({}, 'LiveUXMenuBuilderBundle') }}">
+                            <svg class="lmb-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M12 7v5l4 2"/></svg>
+                            {{ 'history'|trans({}, 'LiveUXMenuBuilderBundle') }}
+                        </button>
+                        {% endif %}
+                        {% if cloneUrl is not empty and availableMenus is not empty %}
+                        <button class="lmb-btn lmb-btn-icon lmb-btn-ghost" type="button" data-action="click->liveux--menu-builder#openCloneModal" title="{{ 'clone_modal_title'|trans({}, 'LiveUXMenuBuilderBundle') }}" aria-label="{{ 'clone_modal_title'|trans({}, 'LiveUXMenuBuilderBundle') }}">
+                            <svg class="lmb-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="14" height="14" x="8" y="8" rx="2" ry="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/></svg>
+                        </button>
+                        {% endif %}
+                        <button class="lmb-btn lmb-btn-icon lmb-btn-ghost" type="button" data-action="click->liveux--menu-builder#exportJson" title="{{ 'export_json'|trans({}, 'LiveUXMenuBuilderBundle') }}" aria-label="{{ 'export_json'|trans({}, 'LiveUXMenuBuilderBundle') }}">
+                            <svg class="lmb-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" x2="12" y1="15" y2="3"/></svg>
+                        </button>
+                        <button class="lmb-btn lmb-btn-icon lmb-btn-ghost" type="button" data-action="click->liveux--menu-builder#triggerImportJson" title="{{ 'import_json'|trans({}, 'LiveUXMenuBuilderBundle') }}" aria-label="{{ 'import_json'|trans({}, 'LiveUXMenuBuilderBundle') }}">
+                            <svg class="lmb-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" x2="12" y1="3" y2="15"/></svg>
+                        </button>
+                        <input type="file" accept="application/json,.json" hidden data-liveux--menu-builder-target="importFileInput" data-action="change->liveux--menu-builder#handleImportJson" />
+                        {% if this.saveUrl is not empty %}
+                        <button class="lmb-btn lmb-btn-sm" type="button" data-liveux--menu-builder-target="saveDraftBtn" data-action="click->liveux--menu-builder#saveDraft" title="{{ 'save_draft'|trans({}, 'LiveUXMenuBuilderBundle') }}">
+                            {{ 'save_draft'|trans({}, 'LiveUXMenuBuilderBundle') }}
+                        </button>
+                        <button class="lmb-btn lmb-btn-sm lmb-btn-primary" type="button" data-liveux--menu-builder-target="saveBtn" data-action="click->liveux--menu-builder#save">
+                            <svg class="lmb-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>
+                            {{ 'publish'|trans({}, 'LiveUXMenuBuilderBundle') }}
+                        </button>
+                        {% endif %}
+                    </div>
+                </div>
+
+                <div class="lmb-locale-bar" data-liveux--menu-builder-target="localeBar" {% if localeSummaries is empty %}hidden{% endif %}></div>
+
+                <div class="lmb-toolbar">
+                    <div class="lmb-toolbar-group">
+                        <div class="lmb-search-wrap">
+                            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
+                            <input class="lmb-input" type="search" data-liveux--menu-builder-target="treeSearchInput" aria-label="{{ 'search_tree'|trans({}, 'LiveUXMenuBuilderBundle') }}" placeholder="{{ 'search_tree'|trans({}, 'LiveUXMenuBuilderBundle') }}" data-action="input->liveux--menu-builder#filterTree" />
+                        </div>
+                        <button class="lmb-btn lmb-btn-sm lmb-btn-ghost" type="button" data-liveux--menu-builder-target="undoBtn" data-action="click->liveux--menu-builder#undo" disabled>
+                            <svg class="lmb-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 14 4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 5.5 5.5a5.5 5.5 0 0 1-5.5 5.5H11"/></svg>
+                            {{ 'undo'|trans({}, 'LiveUXMenuBuilderBundle') }}
+                        </button>
+                        <button class="lmb-btn lmb-btn-sm lmb-btn-ghost" type="button" data-liveux--menu-builder-target="redoBtn" data-action="click->liveux--menu-builder#redo" disabled>
+                            <svg class="lmb-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15 14 5-5-5-5"/><path d="M20 9H9.5A5.5 5.5 0 0 0 4 14.5A5.5 5.5 0 0 0 9.5 20H13"/></svg>
+                            {{ 'redo'|trans({}, 'LiveUXMenuBuilderBundle') }}
+                        </button>
+                    </div>
+                    <div class="lmb-toolbar-group">
+                        <button class="lmb-btn lmb-btn-sm lmb-btn-ghost" type="button" data-action="click->liveux--menu-builder#sortRootAz" title="{{ 'sort_root_az_title'|trans({}, 'LiveUXMenuBuilderBundle') }}">
+                            {{ 'sort_root_az'|trans({}, 'LiveUXMenuBuilderBundle') }}
+                        </button>
+                        <button class="lmb-btn lmb-btn-sm lmb-btn-ghost" type="button" data-liveux--menu-builder-target="selectModeBtn" data-action="click->liveux--menu-builder#toggleSelectMode" aria-pressed="false">
+                            <svg class="lmb-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="m9 12 2 2 4-4"/></svg>
+                            {{ 'select_mode'|trans({}, 'LiveUXMenuBuilderBundle') }}
+                        </button>
+                        <button class="lmb-btn lmb-btn-sm lmb-btn-ghost" type="button" data-liveux--menu-builder-target="compactBtn" data-action="click->liveux--menu-builder#toggleCompact" aria-pressed="false" title="{{ 'compact_view'|trans({}, 'LiveUXMenuBuilderBundle') }}">
+                            <svg class="lmb-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M21 9H3"/><path d="M21 15H3"/></svg>
+                            {{ 'compact_view'|trans({}, 'LiveUXMenuBuilderBundle') }}
+                        </button>
+                        <button class="lmb-btn lmb-btn-sm lmb-btn-ghost" type="button" data-action="click->liveux--menu-builder#expandAll">{{ 'expand_all'|trans({}, 'LiveUXMenuBuilderBundle') }}</button>
+                        <button class="lmb-btn lmb-btn-sm lmb-btn-ghost" type="button" data-action="click->liveux--menu-builder#collapseAll">{{ 'collapse_all'|trans({}, 'LiveUXMenuBuilderBundle') }}</button>
+                        <button class="lmb-btn lmb-btn-sm lmb-btn-danger-ghost" type="button" data-action="click->liveux--menu-builder#clearAll">{{ 'clear'|trans({}, 'LiveUXMenuBuilderBundle') }}</button>
+                    </div>
+                </div>
+
+                <div class="lmb-filter-pills" data-liveux--menu-builder-target="filterPills" hidden></div>
+                <div class="lmb-notice-banner lmb-notice-info" data-liveux--menu-builder-target="localeCopyBanner" hidden></div>
+                <div class="lmb-notice-banner lmb-notice-info" data-liveux--menu-builder-target="serverDraftBanner" hidden></div>
+                <div class="lmb-notice-banner lmb-notice-info" data-liveux--menu-builder-target="draftBanner" hidden></div>
+                <div class="lmb-notice-banner lmb-notice-warning" data-liveux--menu-builder-target="brokenBanner" hidden></div>
+                <div class="lmb-notice-banner lmb-notice-info" data-liveux--menu-builder-target="staleBanner" hidden></div>
+                <div class="lmb-move-banner" data-liveux--menu-builder-target="moveBanner" hidden></div>
+
+                <div class="lmb-tree-canvas">
+                    <ul class="lmb-tree-list" data-liveux--menu-builder-target="treeRoot"></ul>
+                </div>
+
+                <div class="lmb-bulk-bar" data-liveux--menu-builder-target="bulkBar" hidden></div>
+            </section>
+        </div>
+    </div>
+
+    <div class="lmb-context-menu" data-liveux--menu-builder-target="contextMenu" role="menu" hidden></div>
+    <div class="lmb-modal-backdrop" data-liveux--menu-builder-target="moveModal" hidden></div>
+    <div class="lmb-modal-backdrop" data-liveux--menu-builder-target="utilityModal" hidden></div>
+    <div class="lmb-toast" data-liveux--menu-builder-target="toast" role="status" aria-live="polite"></div>
+</div>
+{% endif %}

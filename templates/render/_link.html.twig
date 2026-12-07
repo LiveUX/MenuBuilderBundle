@@ -1,0 +1,57 @@
+{% macro badge(item) %}
+    {% if item.badge %}
+        {% set safeVariant = item.badgeVariant in ['new', 'promo', 'info', 'warning', 'neutral', 'dark', 'custom'] ? item.badgeVariant : 'new' %}
+        {% set customBg = safeVariant == 'custom' ? liveux_menu_badge_style(item) : '' %}
+        <span class="lmb-nav-badge lmb-nav-badge-{{ safeVariant }}"{% if customBg is not empty %} style="{{ customBg }}"{% endif %}>{{ item.badge }}</span>
+    {% endif %}
+{% endmacro %}
+
+{% macro icon(item) %}
+    {% if item.icon %}
+        {% set renderedIcon = liveux_menu_icon(item.icon) %}
+        {% if renderedIcon is not empty %}<span class="lmb-nav-icon">{{ renderedIcon|raw }}</span>{% endif %}
+    {% endif %}
+{% endmacro %}
+
+{% macro link(item, linkClass, showDesc = false, labelClass = '', descClass = '') %}
+    {% set isCurrent = liveux_menu_is_active(item, false) %}
+    {% set safeTarget = item.target in ['_self', '_blank', '_parent', '_top'] ? item.target : '_self' %}
+    {% set rawHref = (item.url|default('') ~ '')|trim %}
+    {% set safeHref = (rawHref is not empty and not (rawHref matches '/[\\x00-\\x1F\\x7F]/') and rawHref matches '/^(?:#|https?:\\/\\/|mailto:|tel:|\\/(?![\\/\\\\])|[^:\\/?#\\\\]+(?:[\\/?#]|\\z))/i') ? rawHref : '#' %}
+    {% set rawRel = '' %}
+    {% for k, v in item.attributes %}
+        {% if k|lower == 'rel' %}
+            {% set rawRel = v %}
+        {% endif %}
+    {% endfor %}
+    {% set relTokens = [] %}
+    {% for tok in rawRel|replace({"\t": ' ', "\n": ' ', "\r": ' '})|split(' ') %}
+        {% set t = tok|trim|lower %}
+        {% if t is not empty and t not in relTokens %}
+            {% set relTokens = relTokens|merge([t]) %}
+        {% endif %}
+    {% endfor %}
+    {% if safeTarget == '_blank' %}
+        {% for req in ['noopener', 'noreferrer'] %}
+            {% if req not in relTokens %}
+                {% set relTokens = relTokens|merge([req]) %}
+            {% endif %}
+        {% endfor %}
+    {% endif %}
+    {% set finalRel = relTokens|join(' ') %}
+    <a
+        href="{{ safeHref }}"
+        target="{{ safeTarget }}"
+        {% if isCurrent %}aria-current="page"{% endif %}
+        {% if finalRel is not empty %}rel="{{ finalRel }}"{% endif %}
+        class="{{ linkClass }}"
+        {% for attrName, attrVal in item.attributes %}{% set lowerAttr = attrName|lower %}{% if lowerAttr != 'rel' and (not isCurrent or lowerAttr != 'aria-current') and (lowerAttr matches '/^(?:data-|aria-)[a-z0-9\\-]{1,58}\\z/' or lowerAttr in ['title', 'id', 'download', 'hreflang', 'role', 'tabindex']) %}{{ lowerAttr }}="{{ attrVal }}" {% endif %}{% endfor %}
+    >
+        {{ _self.icon(item) }}
+        <span{% if labelClass is not empty %} class="{{ labelClass }}"{% endif %}>{{ item.label }}</span>
+        {% if showDesc and item.extra.description|default('') is not empty %}
+            <span class="{{ descClass|default('lmb-nav-desc') }}">{{ item.extra.description }}</span>
+        {% endif %}
+        {{ _self.badge(item) }}
+    </a>
+{% endmacro %}
