@@ -7,7 +7,6 @@ namespace LiveUX\MenuBuilderBundle\DataCollector;
 use Symfony\Component\HttpFoundation\Request;
 use Symfony\Component\HttpFoundation\Response;
 use Symfony\Component\HttpKernel\DataCollector\DataCollector;
-use Throwable;
 
 /**
  * Unified LiveUX Web Profiler Hub DataCollector.
@@ -29,7 +28,7 @@ final class LiveUXHubDataCollector extends DataCollector
         ];
     }
 
-    public function collect(Request $request, Response $response, ?Throwable $exception = null): void
+    public function collect(Request $request, Response $response, ?\Throwable $exception = null): void
     {
         $this->data = [
             'panels' => $this->panels,
@@ -75,7 +74,6 @@ final class LiveUXHubDataCollector extends DataCollector
     public function summarize(object $collector, string $fallbackLabel): array
     {
         if (method_exists($collector, 'getLiveuxProfilerSummary')) {
-            /** @var mixed $raw */
             $raw = $collector->getLiveuxProfilerSummary();
             if (is_array($raw)) {
                 return $this->normalizeSummary($raw, $fallbackLabel);
