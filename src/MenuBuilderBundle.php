@@ -27,6 +27,7 @@ use LiveUX\MenuBuilderBundle\Contract\MenuSourceInterface;
 use LiveUX\MenuBuilderBundle\Contract\MenuStorageInterface;
 use LiveUX\MenuBuilderBundle\Contract\UrlResolverInterface;
 use LiveUX\MenuBuilderBundle\DataCollector\MenuDataCollector;
+use LiveUX\MenuBuilderBundle\DependencyInjection\Compiler\LiveUXProfilerHubPass;
 use LiveUX\MenuBuilderBundle\DependencyInjection\Compiler\MenuSourcePass;
 use LiveUX\MenuBuilderBundle\DependencyInjection\Configuration;
 use LiveUX\MenuBuilderBundle\EventListener\MenuCacheDoctrineListener;
@@ -39,6 +40,7 @@ use LiveUX\MenuBuilderBundle\Storage\JsonFileMenuStorage;
 use Symfony\Component\AssetMapper\AssetMapperInterface;
 use Symfony\Component\Config\Definition\Configurator\DefinitionConfigurator;
 use Symfony\Component\DependencyInjection\ChildDefinition;
+use Symfony\Component\DependencyInjection\Compiler\PassConfig;
 use Symfony\Component\DependencyInjection\ContainerBuilder;
 use Symfony\Component\DependencyInjection\Loader\Configurator\ContainerConfigurator;
 use Symfony\Component\HttpKernel\Bundle\AbstractBundle;
@@ -47,7 +49,7 @@ use function Symfony\Component\DependencyInjection\Loader\Configurator\service;
 
 final class MenuBuilderBundle extends AbstractBundle
 {
-    public const string VERSION = '0.1.0';
+    public const string VERSION = '0.1.1';
 
     protected string $extensionAlias = Configuration::ALIAS;
 
@@ -60,6 +62,7 @@ final class MenuBuilderBundle extends AbstractBundle
     {
         parent::build($container);
         $container->addCompilerPass(new MenuSourcePass());
+        $container->addCompilerPass(new LiveUXProfilerHubPass(), PassConfig::TYPE_BEFORE_OPTIMIZATION, 10);
     }
 
     public function configure(DefinitionConfigurator $definition): void
@@ -265,6 +268,12 @@ final class MenuBuilderBundle extends AbstractBundle
                 ->tag('data_collector', [
                     'template' => '@LiveUXMenuBuilder/profiler/menu_builder.html.twig',
                     'id' => 'liveux_menu_builder',
+                ])
+                ->tag('liveux.profiler_panel', [
+                    'id' => 'liveux_menu_builder',
+                    'label' => 'MenuBuilder',
+                    'template' => '@LiveUXMenuBuilder/profiler/menu_builder.html.twig',
+                    'priority' => 20,
                 ]);
     }
 

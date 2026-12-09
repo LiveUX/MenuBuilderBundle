@@ -1,44 +1,50 @@
 {% extends '@WebProfiler/Profiler/layout.html.twig' %}
 
 {% block toolbar %}
-    {% set icon %}
-        <svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12h-8"/><path d="M21 6H8"/><path d="M21 18h-8"/><path d="M3 6v4c0 1.1.9 2 2 2h3"/><path d="M3 10v6c0 1.1.9 2 2 2h3"/></svg>
-        <span class="sf-toolbar-value">{{ collector.menuCount }}</span>
-        <span class="sf-toolbar-label">menus</span>
-    {% endset %}
+    {% set liveux_hub_active = (profile is defined and profile and profile.hasCollector('liveux')) or (templates is defined and templates.liveux is defined) %}
+    {% if not liveux_hub_active %}
+        {% set icon %}
+            <svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12h-8"/><path d="M21 6H8"/><path d="M21 18h-8"/><path d="M3 6v4c0 1.1.9 2 2 2h3"/><path d="M3 10v6c0 1.1.9 2 2 2h3"/></svg>
+            <span class="sf-toolbar-value">{{ collector.menuCount }}</span>
+            <span class="sf-toolbar-label">menus</span>
+        {% endset %}
 
-    {% set text %}
-        <div class="sf-toolbar-info-piece">
-            <b>Rendered Menus</b>
-            <span class="sf-toolbar-status">{{ collector.menuCount }}</span>
-        </div>
-        <div class="sf-toolbar-info-piece">
-            <b>Total Items</b>
-            <span>{{ collector.totalItems }}</span>
-        </div>
-        <div class="sf-toolbar-info-piece">
-            <b>Cache Hits</b>
-            <span>{{ collector.cacheHits }} / {{ collector.menuCount }}</span>
-        </div>
-        <div class="sf-toolbar-info-piece">
-            <b>Total Time</b>
-            <span>{{ collector.totalDurationMs|number_format(2) }} ms</span>
-        </div>
-    {% endset %}
+        {% set text %}
+            <div class="sf-toolbar-info-piece">
+                <b>Rendered Menus</b>
+                <span class="sf-toolbar-status">{{ collector.menuCount }}</span>
+            </div>
+            <div class="sf-toolbar-info-piece">
+                <b>Total Items</b>
+                <span>{{ collector.totalItems }}</span>
+            </div>
+            <div class="sf-toolbar-info-piece">
+                <b>Cache Hits</b>
+                <span>{{ collector.cacheHits }} / {{ collector.menuCount }}</span>
+            </div>
+            <div class="sf-toolbar-info-piece">
+                <b>Total Time</b>
+                <span>{{ collector.totalDurationMs|number_format(2) }} ms</span>
+            </div>
+        {% endset %}
 
-    {{ include('@WebProfiler/Profiler/toolbar_item.html.twig', { link: profiler_url }) }}
+        {{ include('@WebProfiler/Profiler/toolbar_item.html.twig', { link: profiler_url }) }}
+    {% endif %}
 {% endblock %}
 
 {% block menu %}
-    <span class="label">
-        <span class="icon">
-            <svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12h-8"/><path d="M21 6H8"/><path d="M21 18h-8"/><path d="M3 6v4c0 1.1.9 2 2 2h3"/><path d="M3 10v6c0 1.1.9 2 2 2h3"/></svg>
+    {% set liveux_hub_active = (profile is defined and profile and profile.hasCollector('liveux')) or (templates is defined and templates.liveux is defined) %}
+    {% if not liveux_hub_active %}
+        <span class="label">
+            <span class="icon">
+                <svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12h-8"/><path d="M21 6H8"/><path d="M21 18h-8"/><path d="M3 6v4c0 1.1.9 2 2 2h3"/><path d="M3 10v6c0 1.1.9 2 2 2h3"/></svg>
+            </span>
+            <strong>LiveUX Menus</strong>
+            {% if collector.menuCount > 0 %}
+                <span class="count"><span>{{ collector.menuCount }}</span></span>
+            {% endif %}
         </span>
-        <strong>LiveUX Menus</strong>
-        {% if collector.menuCount > 0 %}
-            <span class="count"><span>{{ collector.menuCount }}</span></span>
-        {% endif %}
-    </span>
+    {% endif %}
 {% endblock %}
 
 {% block panel %}
