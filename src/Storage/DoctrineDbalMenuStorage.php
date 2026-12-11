@@ -24,7 +24,7 @@ final class DoctrineDbalMenuStorage implements MenuStorageInterface
         private readonly string $tablePrefix = 'liveux_mb_',
         private readonly bool $autoCreateTables = true,
     ) {
-        if (preg_match('/^[a-zA-Z0-9_]{0,32}\z/', $this->tablePrefix) !== 1) {
+        if (preg_match('/^(?:[a-zA-Z_][a-zA-Z0-9_]{0,31})?\z/', $this->tablePrefix) !== 1) {
             throw new \InvalidArgumentException(sprintf('Invalid SQL table prefix "%s".', $this->tablePrefix));
         }
     }
@@ -122,6 +122,59 @@ final class DoctrineDbalMenuStorage implements MenuStorageInterface
 
         $this->runWithSchemaRetry(function () use ($menu, $localeKey, $rowPayload): void {
             $this->upsertRow($menu->code, $localeKey, $rowPayload);
+        });
+    }
+
+    /**
+     * Atomically inserts a brand-new menu row without overwriting if a concurrent request created it first.
+     */
+    public function insertIfAbsent(MenuDefinition $menu): bool
+    {
+        $now = ($menu->updatedAt ?? new \DateTimeImmutable())->format(\DateTimeInterface::ATOM);
+        $localeKey = $menu->locale ?? '';
+        $itemsJson = json_encode($this->serializer->normalizeItems($menu->items), \JSON_UNESCAPED_UNICODE | \JSON_THROW_ON_ERROR);
+        $metaJson = json_encode($menu->metadata, \JSON_UNESCAPED_UNICODE | \JSON_THROW_ON_ERROR);
+
+        $rowPayload = [
+            'name' => mb_substr($menu->name, 0, 180, 'UTF-8'),
+            'max_depth' => $menu->maxDepth,
+            'items_json' => $itemsJson,
+            'metadata_json' => $metaJson,
+            'updated_at' => $now,
+        ];
+
+        return $this->runWithSchemaRetry(function () use ($menu, $localeKey, $rowPayload): bool {
+            $useSavepoint = $this->connection->isTransactionActive()
+                && $this->connection->getDatabasePlatform()->supportsSavepoints();
+            $savepoint = 'liveux_mb_new_' . bin2hex(random_bytes(4));
+            if ($useSavepoint) {
+                $this->connection->createSavepoint($savepoint);
+            }
+
+            try {
+                $this->connection->insert($this->tableName(), array_merge([
+                    'code' => $menu->code,
+                    'locale' => $localeKey,
+                ], $rowPayload));
+
+                if ($useSavepoint) {
+                    $this->connection->releaseSavepoint($savepoint);
+                }
+
+                return true;
+            } catch (UniqueConstraintViolationException) {
+                if ($useSavepoint && $this->connection->isTransactionActive()) {
+                    $this->connection->rollbackSavepoint($savepoint);
+                }
+
+                return false;
+            } catch (\Throwable $e) {
+                if ($useSavepoint && $this->connection->isTransactionActive()) {
+                    $this->connection->rollbackSavepoint($savepoint);
+                }
+
+                throw $e;
+            }
         });
     }
 
@@ -293,20 +346,41 @@ final class DoctrineDbalMenuStorage implements MenuStorageInterface
      */
     private function runWithSchemaRetry(callable $operation): mixed
     {
+        if ($this->schemaEnsured || !$this->autoCreateTables) {
+            return $operation();
+        }
+
+        $useSavepoint = $this->connection->isTransactionActive()
+            && $this->connection->getDatabasePlatform()->supportsSavepoints();
+        $savepoint = 'liveux_mb_sch_' . bin2hex(random_bytes(4));
+        if ($useSavepoint) {
+            $this->connection->createSavepoint($savepoint);
+        }
+
         try {
             $result = $operation();
-            $this->schemaEnsured = true;
-
-            return $result;
-        } catch (TableNotFoundException $e) {
-            if ($this->schemaEnsured || !$this->autoCreateTables) {
-                throw $e;
+        } catch (TableNotFoundException) {
+            if ($useSavepoint && $this->connection->isTransactionActive()) {
+                $this->connection->rollbackSavepoint($savepoint);
             }
 
             $this->ensureSchema();
 
             return $operation();
+        } catch (\Throwable $e) {
+            if ($useSavepoint && $this->connection->isTransactionActive()) {
+                $this->connection->rollbackSavepoint($savepoint);
+            }
+
+            throw $e;
         }
+
+        if ($useSavepoint) {
+            $this->connection->releaseSavepoint($savepoint);
+        }
+        $this->schemaEnsured = true;
+
+        return $result;
     }
 
     private function ensureSchema(): void
@@ -335,12 +409,31 @@ final class DoctrineDbalMenuStorage implements MenuStorageInterface
         $table->setPrimaryKey(['id']);
         $table->addUniqueIndex(['code', 'locale'], 'uniq_' . $this->tableName() . '_code_locale');
 
+        $useSavepoint = $this->connection->isTransactionActive()
+            && $this->connection->getDatabasePlatform()->supportsSavepoints();
+        $savepoint = 'liveux_mb_ddl_' . bin2hex(random_bytes(4));
+        if ($useSavepoint) {
+            $this->connection->createSavepoint($savepoint);
+        }
+
         try {
             foreach ($schema->toSql($this->connection->getDatabasePlatform()) as $sql) {
                 $this->connection->executeStatement($sql);
             }
+            if ($useSavepoint) {
+                $this->connection->releaseSavepoint($savepoint);
+            }
         } catch (TableExistsException) {
+            if ($useSavepoint && $this->connection->isTransactionActive()) {
+                $this->connection->rollbackSavepoint($savepoint);
+            }
             // Another concurrent request created the table first.
+        } catch (\Throwable $e) {
+            if ($useSavepoint && $this->connection->isTransactionActive()) {
+                $this->connection->rollbackSavepoint($savepoint);
+            }
+
+            throw $e;
         }
 
         $this->schemaEnsured = true;
@@ -390,7 +483,7 @@ final class DoctrineDbalMenuStorage implements MenuStorageInterface
                 $this->connection->releaseSavepoint($savepoint);
             }
         } catch (UniqueConstraintViolationException) {
-            if ($useSavepoint) {
+            if ($useSavepoint && $this->connection->isTransactionActive()) {
                 $this->connection->rollbackSavepoint($savepoint);
             }
 
@@ -398,6 +491,12 @@ final class DoctrineDbalMenuStorage implements MenuStorageInterface
                 'code' => $code,
                 'locale' => $localeKey,
             ]);
+        } catch (\Throwable $e) {
+            if ($useSavepoint && $this->connection->isTransactionActive()) {
+                $this->connection->rollbackSavepoint($savepoint);
+            }
+
+            throw $e;
         }
     }
 

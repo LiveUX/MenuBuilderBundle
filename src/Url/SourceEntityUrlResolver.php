@@ -44,7 +44,15 @@ final class SourceEntityUrlResolver implements UrlResolverInterface, ResetInterf
                 continue;
             }
 
-            $uniqueIds = array_values(array_unique($ids));
+            $alreadyLoaded = $this->preloadedItems[$sourceKey] ?? [];
+            $uniqueIds = array_values(array_filter(
+                array_unique($ids),
+                static fn (string $id): bool => !array_key_exists($id, $alreadyLoaded),
+            ));
+            if ($uniqueIds === []) {
+                continue;
+            }
+
             foreach ($uniqueIds as $id) {
                 $this->preloadedItems[$sourceKey][$id] = null;
             }

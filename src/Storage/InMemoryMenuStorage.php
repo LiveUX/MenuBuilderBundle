@@ -65,6 +65,6 @@ final class InMemoryMenuStorage implements MenuStorageInterface
 
     private function buildKey(string $code, ?string $locale): string
     {
-        return $code . '::' . ($locale ?? '_default');
+        return $code . '::' . ($locale !== null && $locale !== '' ? $locale : '_default');
     }
 }

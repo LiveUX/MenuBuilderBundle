@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace LiveUX\MenuBuilderBundle\Tests\Unit\Service;
 
+use Doctrine\DBAL\Connection;
 use Doctrine\DBAL\DriverManager;
 use Doctrine\Persistence\Proxy;
 use Knp\Menu\MenuFactory;
@@ -19,6 +20,7 @@ use LiveUX\MenuBuilderBundle\Bridge\KnpMenu\LiveUXKnpMenuProvider;
 use LiveUX\MenuBuilderBundle\Bridge\UxIcons\UxIconProvider;
 use LiveUX\MenuBuilderBundle\Command\ExportMenuCommand;
 use LiveUX\MenuBuilderBundle\Command\ImportMenuCommand;
+use LiveUX\MenuBuilderBundle\Contract\BatchResolvableMenuSourceInterface;
 use LiveUX\MenuBuilderBundle\Contract\DynamicMenuSourceInterface;
 use LiveUX\MenuBuilderBundle\Contract\HierarchicalMenuSourceInterface;
 use LiveUX\MenuBuilderBundle\Contract\IconProviderInterface;
@@ -31,6 +33,7 @@ use LiveUX\MenuBuilderBundle\Exception\InvalidMenuTreeException;
 use LiveUX\MenuBuilderBundle\Exception\MenuAlreadyExistsException;
 use LiveUX\MenuBuilderBundle\Exception\MenuVersionConflictException;
 use LiveUX\MenuBuilderBundle\Form\MenuBuilderType;
+use LiveUX\MenuBuilderBundle\MenuBuilderBundle;
 use LiveUX\MenuBuilderBundle\Model\MenuDefinition;
 use LiveUX\MenuBuilderBundle\Model\MenuItemNode;
 use LiveUX\MenuBuilderBundle\Model\MenuSourceItem;
@@ -38,6 +41,7 @@ use LiveUX\MenuBuilderBundle\Model\MenuSourceResult;
 use LiveUX\MenuBuilderBundle\Security\MenuExpressionEvaluator;
 use LiveUX\MenuBuilderBundle\Security\MenuSecurityChecker;
 use LiveUX\MenuBuilderBundle\Service\MenuManager;
+use LiveUX\MenuBuilderBundle\Source\AbstractDoctrineMenuSource;
 use LiveUX\MenuBuilderBundle\Source\MenuSourceRegistry;
 use LiveUX\MenuBuilderBundle\Storage\DoctrineDbalMenuStorage;
 use LiveUX\MenuBuilderBundle\Storage\InMemoryMenuStorage;
@@ -50,10 +54,14 @@ use LiveUX\MenuBuilderBundle\Url\ChainUrlResolver;
 use LiveUX\MenuBuilderBundle\Url\SourceEntityUrlResolver;
 use PHPUnit\Framework\TestCase;
 use Symfony\Component\Cache\Adapter\ArrayAdapter;
+use Symfony\Component\Config\FileLocator;
 use Symfony\Component\Console\Command\Command;
 use Symfony\Component\Console\Tester\CommandTester;
 use Symfony\Component\DependencyInjection\ContainerBuilder;
 use Symfony\Component\DependencyInjection\Definition;
+use Symfony\Component\DependencyInjection\Loader\Configurator\ContainerConfigurator;
+use Symfony\Component\DependencyInjection\Loader\PhpFileLoader;
+use Symfony\Component\DependencyInjection\Reference;
 use Symfony\Component\Form\Forms;
 use Symfony\Component\HttpClient\MockHttpClient;
 use Symfony\Component\HttpClient\Response\MockResponse;
@@ -2172,8 +2180,10 @@ final class DeepAuditRegressionTest extends TestCase
         $authorizer = new FileManagerAuthorizer();
         $bridge = new FileManagerBridge($urlGenerator, 'restricted', $configProvider, $authorizer);
 
-        self::assertSame('media', $bridge->resolveAuthorizedProfile('restricted'));
-        self::assertTrue($bridge->isAvailable('restricted'));
+        self::assertSame('media', $bridge->resolveAuthorizedProfile());
+        self::assertTrue($bridge->isAvailable());
+        self::assertNull($bridge->resolveAuthorizedProfile('restricted'));
+        self::assertTrue($bridge->isConfigured('restricted'));
         self::assertSame('/admin/file-manager/dialog', $bridge->getDialogUrl());
 
         $deniedOnlyProvider = $this->makeFileManagerConfigProvider([
@@ -2183,6 +2193,7 @@ final class DeepAuditRegressionTest extends TestCase
         $deniedBridge = new FileManagerBridge($urlGenerator, 'restricted', $deniedOnlyProvider, $authorizer);
         self::assertNull($deniedBridge->resolveAuthorizedProfile('restricted'));
         self::assertFalse($deniedBridge->isAvailable('restricted'));
+        self::assertTrue($deniedBridge->isConfigured());
 
         $serializer = new TreeSerializer();
         $treeManager = new MenuManager(
@@ -2203,6 +2214,11 @@ final class DeepAuditRegressionTest extends TestCase
         self::assertSame('media', $component->getEffectiveFileManagerProfile());
         self::assertSame('/admin/file-manager/dialog', $component->getFileManagerDialogUrl());
 
+        $component->disabled = true;
+        self::assertFalse($component->isFileManagerEnabled());
+        self::assertSame('', $component->getEffectiveFileManagerProfile());
+        self::assertSame('', $component->getFileManagerDialogUrl());
+
         $noBridgeComponent = new MenuBuilderComponent(
             menuManager: $treeManager,
             sourceRegistry: new MenuSourceRegistry(),
@@ -2211,6 +2227,605 @@ final class DeepAuditRegressionTest extends TestCase
         );
         self::assertFalse($noBridgeComponent->isFileManagerEnabled());
         self::assertSame('', $noBridgeComponent->getFileManagerDialogUrl());
+    }
+
+    public function testRound18HardeningUsageCheckerOptimisticDiscardAndAtomicCreate(): void
+    {
+        $storage = new InMemoryMenuStorage();
+        $storage->save(new MenuDefinition(
+            code: 'promo_menu',
+            name: 'Promo',
+            items: [
+                new MenuItemNode(
+                    id: 'enc-node',
+                    type: 'custom',
+                    label: 'Yaz Kampanyası',
+                    url: '/kampanya',
+                    extra: [
+                        'bannerImage' => '/uploads/promo/yaz%20kampanyas%C4%B1.jpg',
+                        'bannerUrl' => '/promo',
+                    ],
+                ),
+            ],
+        ));
+
+        $checker = new MenuBuilderAssetUsageChecker($storage);
+        $profile = $this->makeFileManagerProfile('default', true);
+        $volume = new VolumeConfig(
+            name: 'uploads',
+            label: 'Uploads',
+            group: 'local',
+            driver: 'LocalFileSystem',
+            path: '/tmp/uploads',
+            urlPrefix: 'https://cdn.example.com/uploads',
+        );
+
+        // 1. URL-encoded Unicode + space filename matches filesystem path
+        $encodedRefs = $checker->findUsages($profile, $volume, 'promo/yaz kampanyası.jpg', false);
+        self::assertCount(1, $encodedRefs);
+
+        // 2. Trailing slash on folder path still matches nested assets
+        $folderRefs = $checker->findUsages($profile, $volume, 'promo/', true);
+        self::assertCount(1, $folderRefs);
+
+        // 3. Non-media bannerUrl='/promo' does NOT trigger false positive for unrelated folder
+        $unrelatedStorage = new InMemoryMenuStorage();
+        $unrelatedStorage->save(new MenuDefinition(
+            code: 'links_only',
+            name: 'Links',
+            items: [
+                new MenuItemNode('l1', 'custom', 'Link', '/promo', extra: ['bannerUrl' => '/promo']),
+            ],
+        ));
+        $unrelatedChecker = new MenuBuilderAssetUsageChecker($unrelatedStorage);
+        self::assertSame([], $unrelatedChecker->findUsages($profile, $volume, 'promo', true));
+
+        // 4. TreeSerializer preserves 1500-char signed CDN URLs; TreeValidator rejects >2048-char extra image URLs
+        $longValidUrl = 'https://cdn.example.com/signed/' . str_repeat('a', 1450) . '.webp';
+        $serializer = new TreeSerializer();
+        $denorm = $serializer->denormalizeItems([[
+            'id' => 'signed-1',
+            'type' => 'custom',
+            'label' => 'Signed',
+            'url' => '/signed',
+            'extra' => ['bannerImage' => $longValidUrl],
+        ]]);
+        self::assertSame($longValidUrl, $denorm[0]->extra['bannerImage']);
+
+        $tooLongRejected = false;
+        try {
+            (new TreeValidator())->validate([
+                new MenuItemNode('too-long', 'custom', 'Too Long', '/ok', extra: [
+                    'bannerImage' => 'https://cdn.example.com/' . str_repeat('x', 2050),
+                ]),
+            ]);
+        } catch (InvalidMenuTreeException) {
+            $tooLongRejected = true;
+        }
+        self::assertTrue($tooLongRejected);
+
+        // 5. MenuManager::saveRawTree sanitizes control chars in name & discardDraft enforces expectedVersion
+        $manager = new MenuManager($storage, new TreeValidator(), $serializer, new ChainUrlResolver([]), new MenuSecurityChecker());
+        $saved = $manager->saveRawTree('clean_menu', [], "Clean\r\nTitle\x00", 4);
+        self::assertSame('Clean Title', $saved->name);
+
+        $drafted = $manager->saveRawTree('clean_menu', [['id' => 'd1', 'type' => 'custom', 'label' => 'Draft', 'url' => '/d']], null, 4, null, null, false, true);
+        $conflictThrown = false;
+        try {
+            $manager->discardDraft('clean_menu', null, 'stale-version-hash');
+        } catch (MenuVersionConflictException) {
+            $conflictThrown = true;
+        }
+        self::assertTrue($conflictThrown);
+        $discarded = $manager->discardDraft('clean_menu', null, $drafted->getVersionHash());
+        self::assertNotNull($discarded);
+
+        // 6. Atomic insertIfAbsent prevents TOCTOU overwrite on both DBAL and JSON storage
+        $conn = DriverManager::getConnection(['driver' => 'pdo_sqlite', 'memory' => true]);
+        $dbalStorage = new DoctrineDbalMenuStorage($conn, $serializer);
+        $m1 = new MenuDefinition('atomic_db', 'First');
+        $m2 = new MenuDefinition('atomic_db', 'Second');
+        self::assertTrue($dbalStorage->insertIfAbsent($m1));
+        self::assertFalse($dbalStorage->insertIfAbsent($m2));
+        self::assertSame('First', $dbalStorage->find('atomic_db')?->name);
+
+        $tmpDir = sys_get_temp_dir() . '/lmb_r18_' . bin2hex(random_bytes(4));
+        try {
+            $jsonStorage = new JsonFileMenuStorage($tmpDir, $serializer);
+            self::assertTrue($jsonStorage->insertIfAbsent($m1));
+            self::assertFalse($jsonStorage->insertIfAbsent($m2));
+            self::assertSame('First', $jsonStorage->find('atomic_db')?->name);
+        } finally {
+            foreach (glob($tmpDir . '/*.json') ?: [] as $f) {
+                @unlink($f);
+            }
+            @rmdir($tmpDir);
+        }
+    }
+
+    public function testRound19QueryOnlyUrlsFullCdnUsageCheckerAndDiscardConflictCode(): void
+    {
+        $serializer = new TreeSerializer();
+        $storage = new InMemoryMenuStorage();
+        $storage->save(new MenuDefinition(
+            code: 'cdn_menu',
+            name: 'CDN Menu',
+            items: [
+                new MenuItemNode(
+                    id: 'cdn-1',
+                    type: 'custom',
+                    label: 'CDN Banner',
+                    url: '?page=2&sort=asc',
+                    extra: [
+                        'bannerImage' => 'https://cdn.example.com/uploads/promo/hero.jpg',
+                        'bannerUrl' => '?lang=en',
+                        'bannerCta' => 'Switch',
+                    ],
+                ),
+            ],
+        ));
+
+        // 1. Full https:// URL in bannerImage matches urlPrefix='https://cdn.example.com/uploads' without collapsing ://
+        $checker = new MenuBuilderAssetUsageChecker($storage);
+        $profile = $this->makeFileManagerProfile('default', true);
+        $volume = new VolumeConfig(
+            name: 'cdn',
+            label: 'CDN',
+            group: 'cloud',
+            driver: 'S3',
+            path: null,
+            urlPrefix: 'https://cdn.example.com/uploads',
+        );
+        self::assertCount(1, $checker->findUsages($profile, $volume, 'promo/hero.jpg', false));
+
+        // 2. Twig _link.html.twig and mega.html.twig preserve query-only relative URLs (?page=2, ?lang=en)
+        $manager = new MenuManager($storage, new TreeValidator(), $serializer, new ChainUrlResolver([]), new MenuSecurityChecker());
+        $loader = new FilesystemLoader();
+        $loader->addPath(\dirname(__DIR__, 3) . '/templates', 'LiveUXMenuBuilder');
+        $twig = new Environment($loader);
+        $twig->addExtension(new MenuBuilderExtension($manager, new RequestStack()));
+
+        $navbarHtml = $twig->render('@LiveUXMenuBuilder/render/navbar.html.twig', [
+            'code' => 'cdn_menu',
+            'items' => $manager->getRenderableItems('cdn_menu'),
+            'options' => [],
+        ]);
+        self::assertStringContainsString('href="?page=2&amp;sort=asc"', $navbarHtml);
+
+        $megaHtml = $twig->render('@LiveUXMenuBuilder/render/mega.html.twig', [
+            'code' => 'cdn_menu',
+            'items' => $manager->getRenderableItems('cdn_menu'),
+            'options' => [],
+        ]);
+        self::assertStringContainsString('href="?lang=en"', $megaHtml);
+
+        // 3. MenuBuilderApiController discardDraft conflict returns 'code' => 'version_conflict'
+        $manager->saveRawTree('cdn_menu', [['id' => 'd1', 'type' => 'custom', 'label' => 'Draft', 'url' => '/d']], null, 4, null, null, false, true);
+        $controller = new MenuBuilderApiController(
+            menuManager: $manager,
+            sourceRegistry: new MenuSourceRegistry(),
+            securityChecker: new MenuSecurityChecker(editorRole: ''),
+        );
+        $req = Request::create('/save', 'POST', [], [], [], ['CONTENT_TYPE' => 'application/json'], json_encode([
+            'code' => 'cdn_menu',
+            'discardDraft' => true,
+            'expectedVersion' => 'outdated-hash',
+        ], \JSON_THROW_ON_ERROR));
+        $res = $controller->save($req);
+        self::assertSame(Response::HTTP_CONFLICT, $res->getStatusCode());
+        $decoded = json_decode((string) $res->getContent(), true, 16, \JSON_THROW_ON_ERROR);
+        self::assertIsArray($decoded);
+        self::assertSame('version_conflict', $decoded['code'] ?? null);
+    }
+
+    public function testRound20JsonCaseIsolationMalformedHttpUrlsAndEmptyUlGuard(): void
+    {
+        // 1. TreeValidator rejects malformed http:/https: without // or with backslash
+        self::assertFalse(TreeValidator::isSafeUrl('http:evil.com'));
+        self::assertFalse(TreeValidator::isSafeUrl('https:\\evil.com'));
+        self::assertFalse(TreeValidator::isSafeUrl('http:/evil.com'));
+        self::assertTrue(TreeValidator::isSafeUrl('https://example.com/ok'));
+        self::assertTrue(TreeValidator::isSafeUrl('?page=2'));
+
+        // 2. JsonFileMenuStorage exact case-sensitive identity checks (prevents Windows/macOS aliasing)
+        $serializer = new TreeSerializer();
+        $tmpDir = sys_get_temp_dir() . '/lmb_r20_' . bin2hex(random_bytes(4));
+        try {
+            $jsonStorage = new JsonFileMenuStorage($tmpDir, $serializer);
+            $jsonStorage->save(new MenuDefinition('main', 'Lower Main', locale: 'en'));
+
+            self::assertNull($jsonStorage->find('Main', 'en'));
+            self::assertNull($jsonStorage->find('main', 'EN'));
+            self::assertFalse($jsonStorage->hasCode('Main'));
+            $jsonStorage->delete('Main', 'en');
+            self::assertNotNull($jsonStorage->find('main', 'en'));
+        } finally {
+            foreach (glob($tmpDir . '/*.json') ?: [] as $f) {
+                @unlink($f);
+            }
+            @rmdir($tmpDir);
+        }
+
+        // 3. Empty menus do not emit empty <ul> tags in navbar, mega, or mobile_accordion templates
+        $storage = new InMemoryMenuStorage();
+        $manager = new MenuManager($storage, new TreeValidator(), $serializer, new ChainUrlResolver([]), new MenuSecurityChecker());
+        $loader = new FilesystemLoader();
+        $loader->addPath(\dirname(__DIR__, 3) . '/templates', 'LiveUXMenuBuilder');
+        $twig = new Environment($loader);
+        $twig->addExtension(new MenuBuilderExtension($manager, new RequestStack()));
+
+        foreach (['navbar', 'mega', 'mobile_accordion'] as $tpl) {
+            $html = $twig->render(sprintf('@LiveUXMenuBuilder/render/%s.html.twig', $tpl), [
+                'code' => 'empty_menu',
+                'items' => [],
+                'options' => [],
+            ]);
+            self::assertStringNotContainsString('<ul', $html, sprintf('Template %s must not render empty <ul>', $tpl));
+        }
+
+        // 4. DoctrineDbalMenuStorage runWithSchemaRetry inside an active transaction succeeds cleanly
+        $conn = DriverManager::getConnection(['driver' => 'pdo_sqlite', 'memory' => true]);
+        $dbal = new DoctrineDbalMenuStorage($conn, $serializer);
+        $conn->beginTransaction();
+        self::assertNull($dbal->find('missing_in_tx'));
+        $conn->commit();
+    }
+
+    public function testRound21BigIntBoundsWarmUpDedupAndEmptyConnectionFallback(): void
+    {
+        // 1. SourceEntityUrlResolver::warmUpForTree skips already-preloaded IDs on repeat calls
+        $batchCalls = [];
+        $batchSource = new class($batchCalls) implements BatchResolvableMenuSourceInterface {
+            /**
+             * @param list<list<string>> $batchCalls
+             */
+            public function __construct(private array &$batchCalls)
+            {
+            }
+
+            public function getKey(): string
+            {
+                return 'article';
+            }
+
+            public function getLabel(): string
+            {
+                return 'Articles';
+            }
+
+            public function getIcon(): string
+            {
+                return 'file-text';
+            }
+
+            public function getBadgeColor(): string
+            {
+                return '#6366f1';
+            }
+
+            public function isSearchable(): bool
+            {
+                return false;
+            }
+
+            public function search(string $query = '', int $page = 1, int $limit = 20, ?string $locale = null): MenuSourceResult
+            {
+                return new MenuSourceResult([], 0, $page, false);
+            }
+
+            public function resolveItem(string $entityId, ?string $locale = null): ?MenuSourceItem
+            {
+                return $entityId === 'missing'
+                    ? null
+                    : new MenuSourceItem($entityId, 'Article ' . $entityId, '/articles/' . $entityId);
+            }
+
+            public function resolveItems(array $entityIds, ?string $locale = null): array
+            {
+                $this->batchCalls[] = $entityIds;
+                $items = [];
+                foreach ($entityIds as $id) {
+                    if ($id !== 'missing') {
+                        $items[] = new MenuSourceItem($id, 'Article ' . $id, '/articles/' . $id);
+                    }
+                }
+
+                return $items;
+            }
+        };
+
+        $registry = new MenuSourceRegistry([$batchSource]);
+        $resolver = new SourceEntityUrlResolver($registry);
+
+        $firstMenu = [
+            new MenuItemNode(id: 'n1', type: 'article', label: 'A1', entityId: '1'),
+            new MenuItemNode(id: 'n2', type: 'article', label: 'Missing', entityId: 'missing'),
+        ];
+        $secondMenu = [
+            new MenuItemNode(id: 'n3', type: 'article', label: 'A1 again', entityId: '1'),
+            new MenuItemNode(id: 'n4', type: 'article', label: 'Missing again', entityId: 'missing'),
+            new MenuItemNode(id: 'n5', type: 'article', label: 'A2 new', entityId: '2'),
+        ];
+
+        $resolver->warmUpForTree($firstMenu);
+        $resolver->warmUpForTree($secondMenu);
+        $resolver->warmUpForTree($secondMenu);
+
+        self::assertSame([['1', 'missing'], ['2']], $batchCalls);
+        self::assertSame('/articles/1', $resolver->resolve($firstMenu[0]));
+        self::assertSame('/articles/2', $resolver->resolve($secondMenu[2]));
+        self::assertSame(SourceEntityUrlResolver::UNRESOLVED_SENTINEL, $resolver->resolve($firstMenu[1]));
+
+        // 2. AbstractDoctrineMenuSource signed 64-bit BIGINT bounds validation
+        $bigIntCheck = new \ReflectionMethod(AbstractDoctrineMenuSource::class, 'isValidSignedBigInt');
+        self::assertTrue((bool) $bigIntCheck->invoke(null, '0'));
+        self::assertTrue((bool) $bigIntCheck->invoke(null, '9223372036854775807'));
+        self::assertTrue((bool) $bigIntCheck->invoke(null, '-9223372036854775808'));
+        self::assertTrue((bool) $bigIntCheck->invoke(null, '0000000000000000042'));
+        self::assertFalse((bool) $bigIntCheck->invoke(null, '9223372036854775808'));
+        self::assertFalse((bool) $bigIntCheck->invoke(null, '-9223372036854775809'));
+        self::assertFalse((bool) $bigIntCheck->invoke(null, '9999999999999999999'));
+        self::assertFalse((bool) $bigIntCheck->invoke(null, '123abc'));
+
+        // 3. MenuBuilderBundle trims whitespace-only storage.connection and falls back to default Connection::class
+        $container = new ContainerBuilder();
+        $container->setParameter('kernel.bundles', ['DoctrineBundle' => 'Doctrine\\Bundle\\DoctrineBundle\\DoctrineBundle']);
+        $instanceof = [];
+        $loader = new PhpFileLoader($container, new FileLocator(\dirname(__DIR__, 3) . '/config'));
+        $configurator = new ContainerConfigurator($container, $loader, $instanceof, __FILE__, __FILE__);
+        $bundle = new MenuBuilderBundle();
+        $bundle->loadExtension([
+            'storage' => [
+                'driver' => 'doctrine_dbal',
+                'connection' => '   ',
+                'table_prefix' => 'liveux_mb_',
+                'auto_create_tables' => true,
+            ],
+            'cache' => ['enabled' => false],
+            'security' => ['role' => 'ROLE_ADMIN'],
+            'admin' => [
+                'route_prefix' => '/admin/menu-builder',
+                'max_depth' => 4,
+                'allow_menu_management' => true,
+            ],
+            'knp_menu' => ['enabled' => false],
+            'ux_icons' => ['enabled' => false],
+            'file_manager' => ['enabled' => false],
+            'menus' => [],
+            'extra_fields' => [],
+            'locales' => [],
+            'templates' => [],
+        ], $configurator, $container);
+
+        $storageDef = $container->getDefinition(DoctrineDbalMenuStorage::class);
+        $connArg = $storageDef->getArgument('$connection');
+        self::assertInstanceOf(Reference::class, $connArg);
+        self::assertSame(Connection::class, (string) $connArg);
+    }
+
+    public function testRound22SaveAuthZGuardMaxDepthPreservationAndTwigUrlParity(): void
+    {
+        $checker = new MenuSecurityChecker(null, '');
+        $manager = new MenuManager(
+            storage: new InMemoryMenuStorage(),
+            validator: new TreeValidator(),
+            serializer: new TreeSerializer(),
+            urlResolver: new ChainUrlResolver(),
+            securityChecker: $checker,
+        );
+
+        // Seed existing menu with custom maxDepth = 2
+        $manager->saveRawTree('footer', [
+            ['id' => 'f1', 'type' => 'custom', 'label' => 'Privacy', 'url' => '/privacy'],
+        ], name: 'Footer', maxDepth: 2);
+
+        // 1. With allowMenuManagement=false, POST /save must NOT mutate name or maxDepth
+        $lockedController = new MenuBuilderApiController(
+            menuManager: $manager,
+            sourceRegistry: new MenuSourceRegistry(),
+            securityChecker: $checker,
+            csrfTokenManager: null,
+            configuredMaxDepth: 4,
+            iconProvider: null,
+            allowMenuManagement: false,
+        );
+        $lockedReq = Request::create('/save', 'POST', content: json_encode([
+            'code' => 'footer',
+            'name' => 'Hijacked Title',
+            'maxDepth' => 4,
+            'items' => [
+                ['id' => 'f1', 'type' => 'custom', 'label' => 'Privacy Policy', 'url' => '/privacy'],
+            ],
+        ], \JSON_THROW_ON_ERROR));
+        $lockedReq->headers->set('Content-Type', 'application/json');
+        $lockedRes = $lockedController->save($lockedReq);
+        self::assertSame(Response::HTTP_OK, $lockedRes->getStatusCode());
+
+        $afterLocked = $manager->getMenu('footer');
+        self::assertNotNull($afterLocked);
+        self::assertSame('Footer', $afterLocked->name);
+        self::assertSame(2, $afterLocked->maxDepth);
+
+        // 2. With allowMenuManagement=true, omitting maxDepth in POST /save preserves existing maxDepth (2)
+        $openController = new MenuBuilderApiController(
+            menuManager: $manager,
+            sourceRegistry: new MenuSourceRegistry(),
+            securityChecker: $checker,
+            csrfTokenManager: null,
+            configuredMaxDepth: 4,
+            iconProvider: null,
+            allowMenuManagement: true,
+        );
+        $omittedDepthReq = Request::create('/save', 'POST', content: json_encode([
+            'code' => 'footer',
+            'items' => [
+                ['id' => 'f1', 'type' => 'custom', 'label' => 'Terms', 'url' => '/terms'],
+            ],
+        ], \JSON_THROW_ON_ERROR));
+        $omittedDepthReq->headers->set('Content-Type', 'application/json');
+        $omittedDepthRes = $openController->save($omittedDepthReq);
+        self::assertSame(Response::HTTP_OK, $omittedDepthRes->getStatusCode());
+
+        $afterOmitted = $manager->getMenu('footer');
+        self::assertNotNull($afterOmitted);
+        self::assertSame(2, $afterOmitted->maxDepth);
+
+        // 3. Twig _link.html.twig and mega.html.twig reject https://\evil.com
+        $twigLoader = new FilesystemLoader();
+        $twigLoader->addPath(\dirname(__DIR__, 3) . '/templates', 'LiveUXMenuBuilder');
+        $twig = new Environment($twigLoader);
+        $twig->addExtension(new MenuBuilderExtension($manager, new RequestStack(), null));
+
+        $maliciousNode = new MenuItemNode(
+            id: 'x1',
+            type: 'custom',
+            label: 'Backslash URL',
+            url: 'https://\\evil.com/phish',
+            extra: [
+                'bannerUrl' => 'https://\\evil.com/banner',
+                'bannerImage' => 'https://\\evil.com/img.png',
+                'bannerTitle' => 'Promo',
+            ],
+        );
+        $renderedMega = $twig->render('@LiveUXMenuBuilder/render/mega.html.twig', [
+            'menu' => new MenuDefinition('promo', 'Promo', [$maliciousNode]),
+            'items' => [$maliciousNode],
+            'options' => [],
+        ]);
+        self::assertStringNotContainsString('evil.com', $renderedMega);
+        self::assertStringContainsString('href="#"', $renderedMega);
+    }
+
+    public function testRound23ComponentMaxDepthEmptyLocaleNormalizationAndInvalidSaveCode422(): void
+    {
+        $checker = new MenuSecurityChecker(null, '');
+        $manager = new MenuManager(
+            storage: new InMemoryMenuStorage(),
+            validator: new TreeValidator(),
+            serializer: new TreeSerializer(),
+            urlResolver: new ChainUrlResolver(),
+            securityChecker: $checker,
+        );
+
+        // 1. MenuBuilderComponent::getEffectiveMaxDepth($menu) honors persisted $menu->maxDepth
+        $footerMenu = $manager->saveRawTree('footer', [], name: 'Footer', maxDepth: 2);
+        $component = new MenuBuilderComponent(
+            menuManager: $manager,
+            sourceRegistry: new MenuSourceRegistry(),
+            serializer: new TreeSerializer(),
+            urlGenerator: $this->createStub(UrlGeneratorInterface::class),
+            defaultSkin: 'modern',
+            defaultMaxDepth: 4,
+        );
+        $component->code = 'footer';
+        self::assertSame(2, $component->getEffectiveMaxDepth($footerMenu));
+
+        // 2. POST /save with invalid code and allowMenuManagement=false returns 422 (never uncaught 500)
+        $lockedController = new MenuBuilderApiController(
+            menuManager: $manager,
+            sourceRegistry: new MenuSourceRegistry(),
+            securityChecker: $checker,
+            csrfTokenManager: null,
+            configuredMaxDepth: 4,
+            iconProvider: null,
+            allowMenuManagement: false,
+        );
+        $badReq = Request::create('/save', 'POST', content: json_encode([
+            'code' => 'bad code!',
+            'items' => [],
+        ], \JSON_THROW_ON_ERROR));
+        $badReq->headers->set('Content-Type', 'application/json');
+        $badRes = $lockedController->save($badReq);
+        self::assertSame(Response::HTTP_UNPROCESSABLE_ENTITY, $badRes->getStatusCode());
+
+        // 3. Empty-string locale '' normalizes to null across MenuManager & InMemoryMenuStorage
+        $saved = $manager->saveRawTree('global_nav', [
+            ['id' => 'g1', 'type' => 'custom', 'label' => 'Home', 'url' => '/'],
+        ], locale: '');
+        self::assertNull($saved->locale);
+        self::assertTrue($manager->hasMenu('global_nav', null));
+        self::assertTrue($manager->hasMenu('global_nav', ''));
+        self::assertSame(
+            $manager->getMenuEtag('global_nav', null),
+            $manager->getMenuEtag('global_nav', ''),
+        );
+        self::assertNotNull($manager->getMenu('global_nav', null));
+        self::assertNotNull($manager->getMenu('global_nav', ''));
+    }
+
+    public function testRound24DirectSaveLocaleNormalizationTablePrefixRegexAndMaxDepthCeiling(): void
+    {
+        $checker = new MenuSecurityChecker(null, '');
+        $manager = new MenuManager(
+            storage: new InMemoryMenuStorage(),
+            validator: new TreeValidator(),
+            serializer: new TreeSerializer(),
+            urlResolver: new ChainUrlResolver(),
+            securityChecker: $checker,
+        );
+
+        // 1. Direct MenuManager::save() normalizes locale === '' to null
+        $directSaved = $manager->save(new MenuDefinition('direct_nav', 'Direct', [], 4, ''));
+        self::assertNull($directSaved->locale);
+        $reloaded = $manager->getMenu('direct_nav', null);
+        self::assertNotNull($reloaded);
+        self::assertSame($directSaved->getVersionHash(), $reloaded->getVersionHash());
+
+        // 2. Digit-leading table_prefix is rejected by DoctrineDbalMenuStorage
+        $conn = DriverManager::getConnection(['driver' => 'pdo_sqlite', 'memory' => true]);
+        $threwOnDigitPrefix = false;
+        try {
+            new DoctrineDbalMenuStorage($conn, new TreeSerializer(), '123_');
+        } catch (\InvalidArgumentException) {
+            $threwOnDigitPrefix = true;
+        }
+        self::assertTrue($threwOnDigitPrefix);
+
+        // 3. updateMenu preserves existing maxDepth when omitted, and save enforces lowered configuredMaxDepth ceiling
+        $manager->saveRawTree('deep_nav', [], name: 'Deep Nav', maxDepth: 6);
+        $controller = new MenuBuilderApiController(
+            menuManager: $manager,
+            sourceRegistry: new MenuSourceRegistry(),
+            securityChecker: $checker,
+            csrfTokenManager: null,
+            configuredMaxDepth: 3,
+            iconProvider: null,
+            allowMenuManagement: true,
+        );
+
+        // Saving a 4-level tree with maxDepth omitted must fail because configuredMaxDepth ceiling is 3
+        $deepReq = Request::create('/save', 'POST', content: json_encode([
+            'code' => 'deep_nav',
+            'items' => [
+                [
+                    'id' => 'd1', 'type' => 'custom', 'label' => 'L1', 'url' => '/1',
+                    'children' => [[
+                        'id' => 'd2', 'type' => 'custom', 'label' => 'L2', 'url' => '/2',
+                        'children' => [[
+                            'id' => 'd3', 'type' => 'custom', 'label' => 'L3', 'url' => '/3',
+                            'children' => [[
+                                'id' => 'd4', 'type' => 'custom', 'label' => 'L4', 'url' => '/4',
+                            ]],
+                        ]],
+                    ]],
+                ],
+            ],
+        ], \JSON_THROW_ON_ERROR));
+        $deepReq->headers->set('Content-Type', 'application/json');
+        self::assertSame(Response::HTTP_UNPROCESSABLE_ENTITY, $controller->save($deepReq)->getStatusCode());
+
+        // updateMenu omitting maxDepth preserves existing maxDepth (2) instead of resetting to configuredMaxDepth (3)
+        $manager->saveRawTree('shallow_nav', [], name: 'Shallow', maxDepth: 2);
+        $updReq = Request::create('/menu/update', 'POST', content: json_encode([
+            'code' => 'shallow_nav',
+            'name' => 'Shallow Renamed',
+        ], \JSON_THROW_ON_ERROR));
+        $updReq->headers->set('Content-Type', 'application/json');
+        self::assertSame(Response::HTTP_OK, $controller->updateMenu($updReq)->getStatusCode());
+        $afterUpd = $manager->getMenu('shallow_nav');
+        self::assertNotNull($afterUpd);
+        self::assertSame('Shallow Renamed', $afterUpd->name);
+        self::assertSame(2, $afterUpd->maxDepth);
     }
 
     private function makeFileManagerProfile(string $name, bool $allowView): ProfileConfig

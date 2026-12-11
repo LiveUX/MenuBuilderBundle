@@ -102,7 +102,7 @@ final readonly class MenuBuilderApiController
         }
 
         $rawParent = $this->readQueryString($request, 'parentId');
-        $parentId = $rawParent !== '' ? $rawParent : null;
+        $parentId = $rawParent !== '' ? mb_substr($rawParent, 0, 128) : null;
         $requestedDepth = $this->readQueryInt($request, 'maxDepth', $this->configuredMaxDepth);
         $safeMaxDepth = min($this->configuredMaxDepth, max(1, $requestedDepth));
         $nodes = $instance->resolveDynamicChildren($parentId, $safeMaxDepth);
@@ -136,9 +136,20 @@ final readonly class MenuBuilderApiController
             ? trim($payload['locale'])
             : null;
 
+        $expectedVersion = isset($payload['expectedVersion']) && is_string($payload['expectedVersion'])
+            ? trim($payload['expectedVersion'])
+            : null;
+        $forceOverwrite = ($payload['forceOverwrite'] ?? false) === true;
+
         if (($payload['discardDraft'] ?? false) === true) {
             try {
-                $discarded = $this->menuManager->discardDraft($code, $locale);
+                $discarded = $this->menuManager->discardDraft($code, $locale, $expectedVersion, $forceOverwrite);
+            } catch (MenuVersionConflictException $e) {
+                return $this->jsonNoStore([
+                    'error' => $e->getMessage(),
+                    'code' => 'version_conflict',
+                    'currentVersion' => $e->currentVersion,
+                ], Response::HTTP_CONFLICT);
             } catch (InvalidMenuTreeException $e) {
                 return $this->jsonNoStore(['error' => $e->getMessage()], Response::HTTP_UNPROCESSABLE_ENTITY);
             }
@@ -166,16 +177,15 @@ final readonly class MenuBuilderApiController
 
         $items = $payload['items'];
         $rawName = isset($payload['name']) && is_string($payload['name']) ? trim($payload['name']) : '';
-        $name = $rawName !== '' ? mb_substr($rawName, 0, 180) : null;
-        $expectedVersion = isset($payload['expectedVersion']) && is_string($payload['expectedVersion'])
-            ? trim($payload['expectedVersion'])
-            : null;
-        $forceOverwrite = ($payload['forceOverwrite'] ?? false) === true;
+        $name = $this->allowMenuManagement && $rawName !== '' ? mb_substr($rawName, 0, 180) : null;
         $asDraft = ($payload['asDraft'] ?? false) === true;
 
         // Enforce server-configured maxDepth ceiling (never allow client to exceed it).
-        $requestedDepth = isset($payload['maxDepth']) && is_int($payload['maxDepth']) ? $payload['maxDepth'] : $this->configuredMaxDepth;
-        $safeMaxDepth = min($this->configuredMaxDepth, max(1, $requestedDepth));
+        // Preserve existing menu maxDepth when management is disabled or maxDepth is omitted.
+        $safeMaxDepth = null;
+        if ($this->allowMenuManagement && isset($payload['maxDepth']) && is_int($payload['maxDepth'])) {
+            $safeMaxDepth = min($this->configuredMaxDepth, max(1, $payload['maxDepth']));
+        }
 
         try {
             $saved = $this->menuManager->saveRawTree(
@@ -187,6 +197,8 @@ final readonly class MenuBuilderApiController
                 expectedVersion: $expectedVersion,
                 forceOverwrite: $forceOverwrite,
                 asDraft: $asDraft,
+                defaultMaxDepth: $this->configuredMaxDepth,
+                maxDepthCeiling: $this->configuredMaxDepth,
             );
         } catch (MenuVersionConflictException $e) {
             return $this->jsonNoStore([
@@ -203,6 +215,7 @@ final readonly class MenuBuilderApiController
         $health = $this->menuManager->inspectNodes($warmNodes);
 
         $compactMenu = $saved->toArray();
+        $compactMenu['maxDepth'] = min($this->configuredMaxDepth, max(1, $saved->maxDepth));
         if (isset($compactMenu['metadata']) && is_array($compactMenu['metadata'])) {
             unset($compactMenu['metadata']['revisions'], $compactMenu['metadata']['draft']);
         }
@@ -396,10 +409,9 @@ final readonly class MenuBuilderApiController
             ? trim($payload['expectedVersion'])
             : null;
         $forceOverwrite = ($payload['forceOverwrite'] ?? false) === true;
-        $requestedDepth = isset($payload['maxDepth']) && is_int($payload['maxDepth'])
-            ? $payload['maxDepth']
-            : $this->configuredMaxDepth;
-        $safeMaxDepth = min($this->configuredMaxDepth, max(1, $requestedDepth));
+        $safeMaxDepth = isset($payload['maxDepth']) && is_int($payload['maxDepth'])
+            ? min($this->configuredMaxDepth, max(1, $payload['maxDepth']))
+            : null;
 
         try {
             $updated = $this->menuManager->updateMenuSettings(
@@ -409,6 +421,8 @@ final readonly class MenuBuilderApiController
                 locale: $locale,
                 expectedVersion: $expectedVersion,
                 forceOverwrite: $forceOverwrite,
+                defaultMaxDepth: $this->configuredMaxDepth,
+                maxDepthCeiling: $this->configuredMaxDepth,
             );
         } catch (MenuVersionConflictException $e) {
             return $this->jsonNoStore([

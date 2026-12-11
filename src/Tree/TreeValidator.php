@@ -82,7 +82,16 @@ final class TreeValidator
             return false;
         }
 
-        return in_array($scheme, self::ALLOWED_URL_SCHEMES, true);
+        if (!in_array($scheme, self::ALLOWED_URL_SCHEMES, true)) {
+            return false;
+        }
+
+        if ($scheme === 'http' || $scheme === 'https') {
+            return preg_match('/^https?:\/\/[^\\\\]/i', $trimmed) === 1
+                && str_starts_with(strtolower($normalized), $scheme . '://');
+        }
+
+        return true;
     }
 
     /**
@@ -274,6 +283,9 @@ final class TreeValidator
                 continue;
             }
             $value = trim($extra[$urlField]);
+            if (mb_strlen($value) > self::MAX_URL_LENGTH) {
+                throw new InvalidMenuTreeException(sprintf('URL in extra.%s on menu item "%s" exceeds %d characters.', $urlField, $nodeId, self::MAX_URL_LENGTH));
+            }
             if ($value !== '' && !self::isSafeUrl($value, $allowMailtoAndHash, $allowMailtoAndHash)) {
                 throw new InvalidMenuTreeException(sprintf('Disallowed URL in extra.%s on menu item "%s".', $urlField, $nodeId));
             }

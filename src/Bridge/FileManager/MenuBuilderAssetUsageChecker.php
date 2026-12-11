@@ -19,6 +19,7 @@ use LiveUX\MenuBuilderBundle\Model\MenuItemNode;
 final readonly class MenuBuilderAssetUsageChecker implements AssetUsageCheckerInterface
 {
     private const int MAX_DRAFT_DEPTH = 12;
+    private const int MAX_SCANNED_DRAFT_NODES = 2000;
 
     /**
      * @param array<string, array<string, mixed>> $extraFields
@@ -49,7 +50,8 @@ final readonly class MenuBuilderAssetUsageChecker implements AssetUsageCheckerIn
 
             $draft = $menu->metadata['draft'] ?? null;
             if (is_array($draft) && isset($draft['items']) && is_array($draft['items'])) {
-                $this->scanRawItems($draft['items'], $menu, $candidates, $isFolder, $mediaKeys, $seen, $refs, 1);
+                $scannedCount = 0;
+                $this->scanRawItems($draft['items'], $menu, $candidates, $isFolder, $mediaKeys, $seen, $refs, 1, $scannedCount);
             }
         }
 
@@ -99,15 +101,20 @@ final readonly class MenuBuilderAssetUsageChecker implements AssetUsageCheckerIn
         array &$seen,
         array &$refs,
         int $depth,
+        int &$scannedCount,
     ): void {
-        if ($depth > self::MAX_DRAFT_DEPTH) {
+        if ($depth > self::MAX_DRAFT_DEPTH || $scannedCount >= self::MAX_SCANNED_DRAFT_NODES) {
             return;
         }
 
         foreach ($rawItems as $raw) {
+            if ($scannedCount >= self::MAX_SCANNED_DRAFT_NODES) {
+                return;
+            }
             if (!is_array($raw)) {
                 continue;
             }
+            ++$scannedCount;
             $itemId = is_string($raw['id'] ?? null) ? $raw['id'] : 'draft';
             $itemLabel = is_string($raw['label'] ?? null) ? $raw['label'] : $itemId;
             $rawExtra = isset($raw['extra']) && is_array($raw['extra']) ? $raw['extra'] : [];
@@ -116,7 +123,7 @@ final readonly class MenuBuilderAssetUsageChecker implements AssetUsageCheckerIn
                 $this->appendReference($menu, 'draft', $itemId, $itemLabel, $seen, $refs);
             }
             if (isset($raw['children']) && is_array($raw['children'])) {
-                $this->scanRawItems($raw['children'], $menu, $candidates, $isFolder, $mediaKeys, $seen, $refs, $depth + 1);
+                $this->scanRawItems($raw['children'], $menu, $candidates, $isFolder, $mediaKeys, $seen, $refs, $depth + 1, $scannedCount);
             }
         }
     }
@@ -159,7 +166,7 @@ final readonly class MenuBuilderAssetUsageChecker implements AssetUsageCheckerIn
             if (!is_string($key) || !is_string($val)) {
                 continue;
             }
-            if (!isset($mediaKeys[$key]) && !str_contains($val, '/')) {
+            if ($key === 'bannerUrl' || !isset($mediaKeys[$key])) {
                 continue;
             }
             if ($this->valueMatchesCandidates($val, $candidates, $isFolder)) {
@@ -194,7 +201,7 @@ final readonly class MenuBuilderAssetUsageChecker implements AssetUsageCheckerIn
      */
     private function valueMatchesCandidates(string $rawValue, array $candidates, bool $isFolder): bool
     {
-        $clean = strtolower(trim(str_replace('\\', '/', $rawValue)));
+        $clean = trim(str_replace('\\', '/', $rawValue));
         if ($clean === '') {
             return false;
         }
@@ -208,13 +215,39 @@ final readonly class MenuBuilderAssetUsageChecker implements AssetUsageCheckerIn
             $clean = substr($clean, 0, $hPos);
         }
 
-        $normalizedVariants = [$clean, ltrim($clean, '/')];
-        $parsedPath = parse_url($clean, \PHP_URL_PATH);
-        if (is_string($parsedPath) && $parsedPath !== '') {
-            $normalizedVariants[] = $parsedPath;
-            $normalizedVariants[] = ltrim($parsedPath, '/');
+        $variantsMap = [];
+        $addVariant = static function (string $value) use (&$variantsMap, $isFolder): void {
+            $collapsed = preg_replace('#(?<!:)/+#', '/', $value) ?? $value;
+            $lower = mb_strtolower($collapsed, 'UTF-8');
+            if ($isFolder) {
+                $lower = rtrim($lower, '/');
+            }
+            if ($lower === '') {
+                return;
+            }
+            $variantsMap[$lower] = true;
+            $trimmed = ltrim($lower, '/');
+            if ($trimmed !== '') {
+                $variantsMap[$trimmed] = true;
+            }
+        };
+
+        $addVariant($clean);
+        $decoded = rawurldecode($clean);
+        if ($decoded !== $clean) {
+            $addVariant($decoded);
         }
 
+        $parsedPath = parse_url($clean, \PHP_URL_PATH);
+        if (is_string($parsedPath) && $parsedPath !== '') {
+            $addVariant($parsedPath);
+            $decodedPath = rawurldecode($parsedPath);
+            if ($decodedPath !== $parsedPath) {
+                $addVariant($decodedPath);
+            }
+        }
+
+        $normalizedVariants = array_keys($variantsMap);
         foreach ($candidates as $candidate) {
             foreach ($normalizedVariants as $variant) {
                 if (!$isFolder && $variant === $candidate) {
@@ -234,21 +267,30 @@ final readonly class MenuBuilderAssetUsageChecker implements AssetUsageCheckerIn
      */
     private function buildCandidates(VolumeConfig $volume, string $path): array
     {
-        $rel = strtolower(ltrim(trim(str_replace('\\', '/', $path)), '/'));
+        $normalized = preg_replace('#/+#', '/', str_replace('\\', '/', trim($path))) ?? trim($path);
+        $rel = mb_strtolower(trim($normalized, '/'), 'UTF-8');
         if ($rel === '') {
             return [];
         }
 
-        $candidates = [
-            $rel => true,
-            '/' . $rel => true,
-        ];
+        $candidates = [$rel => true];
+        $prefixRaw = rtrim(trim($volume->urlPrefix ?? ''), '/');
+        if ($prefixRaw === '') {
+            $candidates['/' . $rel] = true;
 
-        $prefix = strtolower(rtrim(trim($volume->urlPrefix ?? ''), '/'));
-        if ($prefix !== '') {
-            $full = $prefix . '/' . $rel;
-            $candidates[$full] = true;
-            $candidates[ltrim($full, '/')] = true;
+            return array_keys($candidates);
+        }
+
+        $prefixLower = mb_strtolower($prefixRaw, 'UTF-8');
+        $full = $prefixLower . '/' . $rel;
+        $candidates[$full] = true;
+        $candidates[ltrim($full, '/')] = true;
+
+        $prefixPath = parse_url($prefixRaw, \PHP_URL_PATH);
+        if (is_string($prefixPath) && $prefixPath !== '' && mb_strtolower($prefixPath, 'UTF-8') !== $prefixLower) {
+            $pathFull = mb_strtolower(rtrim($prefixPath, '/'), 'UTF-8') . '/' . $rel;
+            $candidates[$pathFull] = true;
+            $candidates[ltrim($pathFull, '/')] = true;
         }
 
         return array_keys($candidates);

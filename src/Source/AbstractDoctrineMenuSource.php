@@ -197,7 +197,7 @@ abstract class AbstractDoctrineMenuSource implements BatchResolvableMenuSourceIn
         if ($fieldType === 'bigint') {
             return array_values(array_filter(
                 $entityIds,
-                static fn (string $id): bool => preg_match('/^-?\d{1,19}\z/', $id) === 1,
+                self::isValidSignedBigInt(...),
             ));
         }
 
@@ -209,6 +209,21 @@ abstract class AbstractDoctrineMenuSource implements BatchResolvableMenuSourceIn
         }
 
         return $entityIds;
+    }
+
+    private static function isValidSignedBigInt(string $id): bool
+    {
+        if (preg_match('/^-?\d{1,19}\z/', $id) !== 1) {
+            return false;
+        }
+
+        $isNegative = str_starts_with($id, '-');
+        $digits = ltrim($isNegative ? substr($id, 1) : $id, '0');
+        if ($digits === '' || strlen($digits) < 19) {
+            return true;
+        }
+
+        return strcmp($digits, $isNegative ? '9223372036854775808' : '9223372036854775807') <= 0;
     }
 
     protected function createBaseQueryBuilder(string $alias): QueryBuilder

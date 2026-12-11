@@ -676,4 +676,150 @@ test('Round 10 live behavioral execution of Stimulus controller core logic in No
     assert.match(cssCode, /\.lmb-menu-popover\s*\{/);
     assert.match(cssCode, /@container lmb \(max-width:\s*420px\)/);
     assert.match(cssCode, /max-height:\s*86dvh/);
+
+    // 17. Round 18: Switcher clamp (>120), ARIA combobox, FM disconnect cleanup, FORBIDDEN_MAP_KEYS, RTL text-align, demo isSafeImageUrl
+    ctrl.menuSwitcherQuery = '';
+    ctrl.menuSwitcherHighlightIdx = 140;
+    ctrl.renderMenuBar();
+    assert.equal(ctrl.menuSwitcherHighlightIdx, 119);
+    assert.match(ctrl.menuBarTarget.innerHTML, /role="combobox"/);
+    assert.match(ctrl.menuBarTarget.innerHTML, /id="lmb-menu-opt-/);
+    assert.match(sourceCode, /this\.pendingFmCleanups/);
+    assert.match(sourceCode, /openFileManagerPicker[\s\S]*?FORBIDDEN_MAP_KEYS\.has/);
+    assert.match(sourceCode, /!this\.menuBarTarget\.querySelector\('\[data-menu-switcher\]'\)\?\.contains\(e\.target\)/);
+    assert.match(cssCode, /\.lmb-menu-switcher-btn[\s\S]*?text-align:\s*start;/);
+    assert.match(cssCode, /\.lmb-menu-option\s*\{[\s\S]*?text-align:\s*start;/);
+    assert.doesNotMatch(cssCode, /\.lmb-tree-header-meta/);
+    assert.match(demoHtml, /function\s+isSafeImageUrl\(/);
+    assert.match(demoHtml, /cleaned\.startsWith\('\\\\'\)/);
+
+    // 18. Round 19: discardServerDraft optimistic locking, auto-scroll bottom guard, maxDepth re-render, reduced motion
+    assert.match(sourceCode, /async\s+discardServerDraft\(forceOverwrite\s*=\s*false\)/);
+    assert.match(sourceCode, /discardDraft:\s*true,\s*expectedVersion:\s*this\.versionValue\s*\|\|\s*null,\s*forceOverwrite:\s*force/);
+    assert.match(sourceCode, /scrollY\s*<\s*maxScrollY\s*-\s*1/);
+    assert.match(sourceCode, /if\s*\(this\.maxDepthValue\s*!==\s*prevDepth\)\s*\{\s*this\.renderTree\(false\);/);
+    assert.match(cssCode, /@media\s*\(prefers-reduced-motion:\s*reduce\)/);
+
+    // 19. Round 20: JS/PHP isSafeUrl parity, 2048-char extra URL preservation, control-char/route sanitize, O(1) drop fast-path
+    assert.equal(ctrl.isSafeUrl('http:evil.com'), false);
+    assert.equal(ctrl.isSafeUrl('https:\\evil.com'), false);
+    assert.equal(ctrl.isSafeUrl('java script:alert(1)'), false);
+    assert.equal(ctrl.isSafeUrl('https://example.com/ok'), true);
+    assert.equal(ctrl.isSafeUrl('?page=2'), true);
+
+    const signedBanner = 'https://cdn.example.com/signed/' + 'a'.repeat(1450) + '.webp';
+    const r20Sanitized = ctrl.sanitizeImportedTree([{
+        id: 'r20-1',
+        type: 'custom',
+        label: "Clean\r\nLabel\x00",
+        url: '/ok',
+        route: 'invalid route!',
+        extra: { bannerImage: signedBanner },
+    }]);
+    assert.equal(r20Sanitized[0].extra.bannerImage, signedBanner);
+    assert.equal(r20Sanitized[0].label, 'CleanLabel');
+    assert.equal(r20Sanitized[0].route, null);
+
+    assert.match(sourceCode, /document\.elementFromPoint\(/);
+    assert.match(sourceCode, /const switched = await this\.switchMenu\(/);
+    assert.match(sourceCode, /searchInput\.removeAttribute\('aria-activedescendant'\)/);
+
+    // 20. Round 21: Multi-instance unique DOM IDs, memoized menu/locale bar renders, maxlength="2048" on URL/image inputs
+    assert.match(sourceCode, /let controllerInstanceSeq = 0;/);
+    assert.match(sourceCode, /this\.instanceUid = `i\$\{\+\+controllerInstanceSeq\}`;/);
+    assert.match(mediaHtml, /maxlength="2048"/);
+    assert.match(sourceCode, /data-field="url"[\s\S]*?maxlength="2048"|maxlength="2048"[\s\S]*?data-field="url"/);
+    assert.match(sourceCode, /data-extra-field="bannerUrl"[\s\S]*?maxlength="2048"|maxlength="2048"[\s\S]*?data-extra-field="bannerUrl"/);
+
+    // Verify renderMenuBar skips redundant innerHTML writes when signature is unchanged
+    ctrl.instanceUid = 'i77';
+    ctrl.lastMenuBarSig = null;
+    ctrl.menuSwitcherOpen = false;
+    ctrl.menuSwitcherQuery = '';
+    ctrl.menuSwitcherHighlightIdx = 0;
+    let menuBarWrites = 0;
+    let menuBarHtml = '';
+    ctrl.menuBarTarget = {
+        hidden: false,
+        get innerHTML() {
+            return menuBarHtml;
+        },
+        set innerHTML(val) {
+            menuBarWrites += 1;
+            menuBarHtml = String(val);
+        },
+        querySelector: () => null,
+        querySelectorAll: () => [],
+    };
+    ctrl.renderMenuBar();
+    ctrl.renderMenuBar();
+    assert.equal(menuBarWrites, 1, 'renderMenuBar should skip redundant DOM rewrites when state is unchanged');
+    assert.match(menuBarHtml, /id="lmb-menu-listbox-i77-/);
+    assert.match(menuBarHtml, /id="lmb-menu-opt-i77-/);
+
+    // 21. Round 22: Switcher sig sync, memoized refreshLoadedSources, deleteCurrentMenu race guard, mobile popover max-width & demo/docs parity
+    assert.match(sourceCode, /computeMenuBarSig\(uid,\s*activeEntry,\s*grouped\)/);
+    assert.match(sourceCode, /!this\.element\.isConnected \|\| this\.codeValue !== deletedCode \|\| this\.menuAbortController !== null/);
+    assert.match(cssCode, /@container lmb \(max-width:\s*580px\)[\s\S]*?\.lmb-menu-popover\s*\{[^}]*max-width:\s*100%;/);
+
+    let sourceRenderCalls = 0;
+    ctrl.lastInMenuSig = null;
+    ctrl.sourceState = { cat: { loaded: true } };
+    ctrl.items = [{ id: 's1', type: 'cat', entityId: '42', label: 'Cat 42', children: [] }];
+    const origRenderSourceList = ctrl.renderSourceList;
+    ctrl.renderSourceList = () => {
+        sourceRenderCalls += 1;
+    };
+    try {
+        ctrl.refreshLoadedSources();
+        ctrl.refreshLoadedSources();
+        assert.equal(sourceRenderCalls, 1, 'refreshLoadedSources should skip redundant source DOM rewrites when inMenuSet is unchanged');
+    } finally {
+        ctrl.renderSourceList = origRenderSourceList;
+    }
+
+    const docsHtml = fs.readFileSync(path.resolve(__dirname, '../../docs/index.html'), 'utf8');
+    assert.equal(demoHtml, docsHtml, 'demo/index.html and docs/index.html must remain byte-for-byte identical');
+    assert.match(demoHtml, /content:\s*'↳ Drop as child'/);
+    assert.match(demoHtml, /content:\s*'Maximum depth reached'/);
+    assert.match(demoHtml, /\^https\?:\\\/\\\/\[\^\\\\\]/);
+
+    // 22. Round 23: syncCurrentMenuInCatalog ignores stale treeIndex, pointercancel pointerId guard, modal focus body exclusion, disconnect guard after lockServerIcon
+    ctrl.codeValue = 'fresh_menu';
+    ctrl.localeValue = '';
+    ctrl.menuTitle = 'Fresh Menu';
+    ctrl.maxDepthValue = 3;
+    ctrl.availableMenus = [];
+    ctrl.treeIndex = { byId: new Map([['old1', {}], ['old2', {}], ['old3', {}]]) };
+    ctrl.items = [{ id: 'only1', type: 'custom', label: 'Only One', url: '/', children: [] }];
+    ctrl.syncCurrentMenuInCatalog();
+    assert.equal(ctrl.availableMenus[0].itemCount, 1, 'syncCurrentMenuInCatalog must count this.items instead of stale treeIndex');
+
+    assert.match(sourceCode, /this\.boundPointerCancel = \(e\) => \{[\s\S]*?e\.pointerId !== this\.dragState\.pointerId/);
+    assert.match(sourceCode, /active !== document\.body && active !== document\.documentElement/);
+    assert.match(sourceCode, /await this\.lockServerIcon\(picked\);\s*if \(!this\.element\.isConnected \|\| !this\.hasTreeRootTarget\)/);
+
+    // 23. Round 24: Stimulus target getter guards, scrollable context menu scroll ignore, dark-mode demo contrast
+    assert.doesNotMatch(sourceCode, /this\.treeRootTarget\?\./);
+    assert.doesNotMatch(sourceCode, /this\.contextMenuTarget\?\./);
+    assert.match(sourceCode, /e\.type === 'scroll' && this\.hasContextMenuTarget && this\.contextMenuTarget\.contains\(e\.target\)/);
+
+    let ctxClosed = false;
+    const origCloseCtx = ctrl.closeContextMenu;
+    ctrl.hasContextMenuTarget = true;
+    const innerEl = {};
+    ctrl.contextMenuTarget = { contains: (target) => target === innerEl };
+    ctrl.closeContextMenu = () => {
+        ctxClosed = true;
+    };
+    try {
+        ctrl.onContextDismiss({ type: 'scroll', target: innerEl });
+        assert.equal(ctxClosed, false, 'Scrolling inside the context menu itself must not dismiss it');
+        ctrl.onContextDismiss({ type: 'scroll', target: {} });
+        assert.equal(ctxClosed, true, 'Scrolling outside the context menu should dismiss it');
+    } finally {
+        ctrl.closeContextMenu = origCloseCtx;
+    }
+
+    assert.match(demoHtml, /\.lmb-icon-choice\.is-selected\s*\{[^}]*color:\s*var\(--lmb-on-primary,\s*#fff\);/);
 });

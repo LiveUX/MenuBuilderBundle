@@ -39,6 +39,9 @@ final class MenuBuilderComponent
 
     private ?string $instanceId = null;
 
+    /** @var array{key: string, profile: ?string}|null */
+    private ?array $fileManagerProfileCache = null;
+
     /** @var \WeakMap<MenuDefinition, list<MenuItemNode>> */
     private \WeakMap $editorItemsCache;
 
@@ -108,12 +111,18 @@ final class MenuBuilderComponent
         return $this->skin !== null && trim($this->skin) !== '' ? trim($this->skin) : $this->defaultSkin;
     }
 
-    public function getEffectiveMaxDepth(): int
+    public function getEffectiveMaxDepth(?MenuDefinition $menu = null): int
     {
-        $depth = $this->maxDepth ?? $this->defaultMaxDepth;
         $ceiling = $this->isFormMode() ? 10 : min(10, max(1, $this->defaultMaxDepth));
+        if ($this->maxDepth !== null) {
+            return min($ceiling, max(1, $this->maxDepth));
+        }
 
-        return min($ceiling, max(1, $depth));
+        if (!$this->isFormMode() && $menu !== null) {
+            return min($ceiling, max(1, $menu->maxDepth));
+        }
+
+        return min($ceiling, max(1, $this->defaultMaxDepth));
     }
 
     public function getMenu(): MenuDefinition
@@ -472,17 +481,16 @@ final class MenuBuilderComponent
 
     public function isFileManagerEnabled(): bool
     {
-        return $this->fileManagerBridge !== null && $this->fileManagerBridge->isAvailable($this->fileManagerProfile);
+        return $this->resolveAuthorizedFileManagerProfile() !== null;
     }
 
     public function getEffectiveFileManagerProfile(): string
     {
-        if ($this->fileManagerBridge === null) {
-            return 'default';
+        if (!$this->canEdit() || $this->fileManagerBridge === null) {
+            return '';
         }
 
-        return $this->fileManagerBridge->resolveAuthorizedProfile($this->fileManagerProfile)
-            ?? $this->fileManagerBridge->getDefaultProfile();
+        return $this->resolveAuthorizedFileManagerProfile() ?? '';
     }
 
     public function getFileManagerDialogUrl(): string
@@ -492,6 +500,23 @@ final class MenuBuilderComponent
         }
 
         return $this->fileManagerBridge->getDialogUrl();
+    }
+
+    private function resolveAuthorizedFileManagerProfile(): ?string
+    {
+        if (!$this->canEdit() || $this->fileManagerBridge === null) {
+            return null;
+        }
+
+        $cacheKey = $this->fileManagerProfile ?? '';
+        if ($this->fileManagerProfileCache !== null && $this->fileManagerProfileCache['key'] === $cacheKey) {
+            return $this->fileManagerProfileCache['profile'];
+        }
+
+        $resolved = $this->fileManagerBridge->resolveAuthorizedProfile($this->fileManagerProfile);
+        $this->fileManagerProfileCache = ['key' => $cacheKey, 'profile' => $resolved];
+
+        return $resolved;
     }
 
     /**

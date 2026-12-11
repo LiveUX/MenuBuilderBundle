@@ -27,5 +27,7 @@
 {% endmacro %}
 
 <nav class="lmb-nav {{ options.class|default('') }}" aria-label="{{ options.aria_label|default(code) }}">
-    {{ _self.render_items(items, 1) }}
+    {% if items is not empty %}
+        {{ _self.render_items(items, 1) }}
+    {% endif %}
 </nav>

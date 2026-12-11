@@ -68,7 +68,7 @@ final class DoctorCommand extends Command
         }
 
         $fileManagerStatus = 'Disabled';
-        if ($this->fileManagerBridge !== null && $this->fileManagerBridge->isAvailable()) {
+        if ($this->fileManagerBridge !== null && $this->fileManagerBridge->isConfigured()) {
             $fileManagerStatus = sprintf(
                 'Enabled (Profile: %s)',
                 OutputFormatter::escape($this->fileManagerBridge->getDefaultProfile()),

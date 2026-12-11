@@ -29,6 +29,7 @@
 {% endmacro %}
 
 <nav class="lmb-mega-nav {{ options.class|default('') }}" aria-label="{{ options.aria_label|default(code) }}">
+    {% if items is not empty %}
     <ul class="lmb-mega-root">
         {% for item in items %}
             {% set visClasses = (item.hideOnMobile ? ' lmb-hide-mobile' : '') ~ (item.hideOnDesktop ? ' lmb-hide-desktop' : '') %}
@@ -38,9 +39,9 @@
                 {% set isCurrent = liveux_menu_is_active(item, false) %}
                 {% set isAncestor = not isCurrent and liveux_menu_is_active(item, true) %}
                 {% set rawBannerUrl = (item.extra.bannerUrl|default('') ~ '')|trim %}
-                {% set safeBannerUrl = (rawBannerUrl is not empty and not (rawBannerUrl matches '/[\\x00-\\x1F\\x7F]/') and rawBannerUrl matches '/^(?:#|https?:\\/\\/|mailto:|tel:|\\/(?![\\/\\\\])|[^:\\/?#\\\\]+(?:[\\/?#]|\\z))/i') ? rawBannerUrl : '' %}
+                {% set safeBannerUrl = (rawBannerUrl is not empty and not (rawBannerUrl matches '/[\\x00-\\x1F\\x7F]/') and rawBannerUrl matches '/^(?:#|\\?|https?:\\/\\/[^\\\\]|mailto:|tel:|\\/(?![\\/\\\\])|[^:\\/?#\\\\]+(?:[\\/?#]|\\z))/i') ? rawBannerUrl : '' %}
                 {% set rawBannerImg = (item.extra.bannerImage|default('') ~ '')|trim %}
-                {% set safeBannerImg = (rawBannerImg is not empty and not (rawBannerImg matches '/[\\x00-\\x1F\\x7F]/') and rawBannerImg matches '/^(?:https?:\\/\\/|\\/(?![\\/\\\\])|[^:\\/?#\\\\]+(?:[\\/?#]|\\z))/i') ? rawBannerImg : '' %}
+                {% set safeBannerImg = (rawBannerImg is not empty and not (rawBannerImg matches '/[\\x00-\\x1F\\x7F]/') and rawBannerImg matches '/^(?:https?:\\/\\/[^\\\\]|\\/(?![\\/\\\\])|[^:\\/?#\\\\]+(?:[\\/?#]|\\z))/i') ? rawBannerImg : '' %}
                 {% set bannerTitle = (item.extra.bannerTitle|default('') ~ '')|trim %}
                 {% set bannerText = (item.extra.bannerText|default('') ~ '')|trim %}
                 {% set bannerCta = (item.extra.bannerCta|default('') ~ '')|trim %}
@@ -100,4 +101,5 @@
             {% endif %}
         {% endfor %}
     </ul>
+    {% endif %}
 </nav>

@@ -256,7 +256,7 @@
     data-liveux--menu-builder-code-value="{{ menu.code }}"
     data-liveux--menu-builder-locale-value="{{ menu.locale ?? '' }}"
     data-liveux--menu-builder-locales-value="{{ localeSummaries|json_encode(jsonFlags) }}"
-    data-liveux--menu-builder-max-depth-value="{{ this.effectiveMaxDepth }}"
+    data-liveux--menu-builder-max-depth-value="{{ this.effectiveMaxDepth(menu) }}"
     data-liveux--menu-builder-version-value="{{ menu.versionHash }}"
     data-liveux--menu-builder-has-draft-value="{{ hasServerDraft ? 'true' : 'false' }}"
     data-liveux--menu-builder-broken-ids-value="{{ brokenIds|json_encode(jsonFlags) }}"

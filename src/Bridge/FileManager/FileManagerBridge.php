@@ -38,24 +38,46 @@ final readonly class FileManagerBridge
         }
     }
 
+    public function isConfigured(?string $preferredProfile = null): bool
+    {
+        if ($this->getDialogUrl() === '') {
+            return false;
+        }
+
+        if ($this->configProvider === null) {
+            return true;
+        }
+
+        $explicit = $preferredProfile !== null && trim($preferredProfile) !== '';
+        $candidate = $explicit ? trim($preferredProfile) : $this->getDefaultProfile();
+        if ($this->configProvider->hasProfile($candidate)) {
+            return true;
+        }
+
+        return !$explicit && $this->configProvider->getProfileNames() !== [];
+    }
+
     public function resolveAuthorizedProfile(?string $preferredProfile = null): ?string
     {
         if ($this->getDialogUrl() === '') {
             return null;
         }
 
-        $candidate = ($preferredProfile !== null && trim($preferredProfile) !== '')
-            ? trim($preferredProfile)
-            : $this->getDefaultProfile();
+        $explicit = $preferredProfile !== null && trim($preferredProfile) !== '';
+        $candidate = $explicit ? trim($preferredProfile) : $this->getDefaultProfile();
 
         if ($this->configProvider === null) {
-            return $candidate;
+            return $this->authorizer === null ? $candidate : null;
         }
 
         if ($this->configProvider->hasProfile($candidate)) {
             if ($this->canViewProfile($this->configProvider->getProfile($candidate))) {
                 return $candidate;
             }
+        }
+
+        if ($explicit) {
+            return null;
         }
 
         foreach ($this->configProvider->getProfileNames() as $name) {
@@ -83,8 +105,12 @@ final readonly class FileManagerBridge
 
         $volumes = $profile->volumes !== [] ? $profile->volumes : [$profile->name];
         foreach ($volumes as $volumeName) {
-            if ($this->authorizer->isGranted($profile, FileManagerPermissions::VIEW, '', $volumeName)) {
-                return true;
+            try {
+                if ($this->authorizer->isGranted($profile, FileManagerPermissions::VIEW, '', $volumeName)) {
+                    return true;
+                }
+            } catch (\Throwable) {
+                continue;
             }
         }
 

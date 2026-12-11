@@ -96,7 +96,7 @@ final class TreeSerializer
             visible: isset($data['visible']) ? (bool) $data['visible'] : true,
             roles: $this->readStringList($data, 'roles'),
             attributes: $this->readStringMap($data, 'attributes'),
-            extra: $this->readScalarMap($data, 'extra', 30, 1024),
+            extra: $this->readScalarMap($data, 'extra', 30, 2048),
             children: $rawChildren !== [] ? $this->denormalizeLevel($rawChildren, $currentDepth + 1, $nodeCount) : [],
             visibleFrom: $this->readNullableString($data, 'visibleFrom'),
             visibleUntil: $this->readNullableString($data, 'visibleUntil'),

@@ -76,7 +76,7 @@ final class MenuManager implements ResetInterface
     public function getMenu(string $code, ?string $locale = null): ?MenuDefinition
     {
         $this->validator->assertValidCode($code);
-        $this->validator->assertValidLocale($locale);
+        $locale = $this->normalizeLocale($locale);
 
         return $this->storage->find($code, $locale);
     }
@@ -87,7 +87,7 @@ final class MenuManager implements ResetInterface
     public function hasMenu(string $code, ?string $locale = null): bool
     {
         $this->validator->assertValidCode($code);
-        $this->validator->assertValidLocale($locale);
+        $locale = $this->normalizeLocale($locale);
 
         $memKey = $code . "\0" . ($locale ?? '*');
         if (array_key_exists($memKey, $this->existenceMemoryCache)) {
@@ -119,7 +119,7 @@ final class MenuManager implements ResetInterface
     public function getOrCreateMenu(string $code, ?string $name = null, int $maxDepth = 4, ?string $locale = null): MenuDefinition
     {
         $this->validator->assertValidCode($code);
-        $this->validator->assertValidLocale($locale);
+        $locale = $this->normalizeLocale($locale);
 
         $existing = $this->storage->find($code, $locale);
         if ($existing !== null) {
@@ -142,16 +142,18 @@ final class MenuManager implements ResetInterface
         string $code,
         array $rawItems,
         ?string $name = null,
-        int $maxDepth = 4,
+        ?int $maxDepth = null,
         ?string $locale = null,
         ?string $expectedVersion = null,
         bool $forceOverwrite = false,
         bool $asDraft = false,
         ?string $savedBy = null,
         bool $preserveDraft = false,
+        int $defaultMaxDepth = 4,
+        ?int $maxDepthCeiling = null,
     ): MenuDefinition {
         $this->validator->assertValidCode($code);
-        $this->validator->assertValidLocale($locale);
+        $locale = $this->normalizeLocale($locale);
 
         $existing = $this->storage->find($code, $locale);
         if (
@@ -164,11 +166,17 @@ final class MenuManager implements ResetInterface
             throw new MenuVersionConflictException($existing->getVersionHash());
         }
 
+        $cleanName = $name !== null && trim($name) !== '' ? $this->sanitizeMenuName($name, $code) : null;
+        $effectiveMaxDepth = $maxDepth ?? ($existing !== null ? $existing->maxDepth : $defaultMaxDepth);
+        if ($maxDepthCeiling !== null) {
+            $effectiveMaxDepth = min($maxDepthCeiling, max(1, $effectiveMaxDepth));
+        }
+
         $base = $existing ?? new MenuDefinition(
             code: $code,
-            name: $name ?? ucfirst(str_replace(['-', '_'], ' ', $code)),
+            name: $cleanName ?? ucfirst(str_replace(['-', '_'], ' ', $code)),
             items: [],
-            maxDepth: $maxDepth,
+            maxDepth: $effectiveMaxDepth,
             locale: $locale,
         );
 
@@ -178,14 +186,14 @@ final class MenuManager implements ResetInterface
 
         $nodes = $this->serializer->denormalizeItems($rawItems);
         if ($asDraft) {
-            return $this->saveDraftTree($base, $nodes, $maxDepth, $actor, $existing === null);
+            return $this->saveDraftTree($base, $nodes, $effectiveMaxDepth, $actor, $existing === null);
         }
 
         $candidate = new MenuDefinition(
             code: $base->code,
-            name: $name ?? $base->name,
+            name: $cleanName ?? $base->name,
             items: $nodes,
-            maxDepth: $maxDepth,
+            maxDepth: $effectiveMaxDepth,
             locale: $locale ?? $base->locale,
             metadata: $base->metadata,
             updatedAt: new \DateTimeImmutable(),
@@ -203,13 +211,30 @@ final class MenuManager implements ResetInterface
         return $this->save($candidate->withMetadata($metadata));
     }
 
-    public function discardDraft(string $code, ?string $locale = null): ?MenuDefinition
-    {
+    public function discardDraft(
+        string $code,
+        ?string $locale = null,
+        ?string $expectedVersion = null,
+        bool $forceOverwrite = false,
+    ): ?MenuDefinition {
         $this->validator->assertValidCode($code);
-        $this->validator->assertValidLocale($locale);
+        $locale = $this->normalizeLocale($locale);
 
         $menu = $this->storage->find($code, $locale);
-        if ($menu === null || !array_key_exists('draft', $menu->metadata)) {
+        if ($menu === null) {
+            return null;
+        }
+
+        if (
+            $expectedVersion !== null
+            && $expectedVersion !== ''
+            && !$forceOverwrite
+            && $menu->getVersionHash() !== $expectedVersion
+        ) {
+            throw new MenuVersionConflictException($menu->getVersionHash());
+        }
+
+        if (!array_key_exists('draft', $menu->metadata)) {
             return $menu;
         }
 
@@ -263,7 +288,7 @@ final class MenuManager implements ResetInterface
     public function getRevisions(string $code, ?string $locale = null): array
     {
         $this->validator->assertValidCode($code);
-        $this->validator->assertValidLocale($locale);
+        $locale = $this->normalizeLocale($locale);
 
         $menu = $this->storage->find($code, $locale);
         if ($menu === null) {
@@ -357,9 +382,9 @@ final class MenuManager implements ResetInterface
         ?string $name = null,
     ): MenuDefinition {
         $this->validator->assertValidCode($fromCode);
-        $this->validator->assertValidLocale($fromLocale);
+        $fromLocale = $this->normalizeLocale($fromLocale);
         $this->validator->assertValidCode($toCode);
-        $this->validator->assertValidLocale($toLocale);
+        $toLocale = $this->normalizeLocale($toLocale);
 
         $source = $this->storage->find($fromCode, $fromLocale);
         if ($source === null && $fromLocale !== null) {
@@ -391,7 +416,7 @@ final class MenuManager implements ResetInterface
     public function getClonedNodes(string $fromCode, ?string $fromLocale = null): array
     {
         $this->validator->assertValidCode($fromCode);
-        $this->validator->assertValidLocale($fromLocale);
+        $fromLocale = $this->normalizeLocale($fromLocale);
 
         $source = $this->storage->find($fromCode, $fromLocale);
         if ($source === null && $fromLocale !== null) {
@@ -433,25 +458,52 @@ final class MenuManager implements ResetInterface
         if (\strlen($code) > 64) {
             throw new InvalidMenuTreeException('Menu code cannot exceed 64 characters.');
         }
-        $this->validator->assertValidLocale($locale);
+        $locale = $this->normalizeLocale($locale);
 
         if ($this->hasAnyStoredMenuWithCode($code)) {
             throw new MenuAlreadyExistsException($code);
         }
 
         $cleanName = $this->sanitizeMenuName($name, $code);
-        $rawItems = ($fromCode !== null && trim($fromCode) !== '')
-            ? $this->getClonedRawItems(trim($fromCode), $fromLocale)
+        $nodes = ($fromCode !== null && trim($fromCode) !== '')
+            ? $this->getClonedNodes(trim($fromCode), $fromLocale)
             : [];
-
-        return $this->saveRawTree(
+        $actor = $this->securityChecker->getCurrentUserIdentifier();
+        $metadata = $actor !== null ? ['lastSavedBy' => $actor] : [];
+        $candidate = new MenuDefinition(
             code: $code,
-            rawItems: $rawItems,
             name: $cleanName,
+            items: $nodes,
             maxDepth: $maxDepth,
             locale: $locale,
-            forceOverwrite: true,
+            metadata: $metadata,
+            updatedAt: new \DateTimeImmutable(),
         );
+
+        if ($this->storage instanceof DoctrineDbalMenuStorage || $this->storage instanceof JsonFileMenuStorage) {
+            $this->assertValidMenu($candidate);
+            $beforeEvent = new MenuBeforeSaveEvent($candidate);
+            $this->eventDispatcher?->dispatch($beforeEvent);
+            $finalMenu = $beforeEvent->getMenu();
+            if ($finalMenu !== $candidate) {
+                $finalMenu = $this->normalizeMenuLocale($finalMenu);
+                $this->assertValidMenu($finalMenu);
+                if (\strlen($finalMenu->code) > 64) {
+                    throw new InvalidMenuTreeException('Menu code cannot exceed 64 characters.');
+                }
+            }
+
+            if (!$this->storage->insertIfAbsent($finalMenu)) {
+                throw new MenuAlreadyExistsException($finalMenu->code);
+            }
+
+            $this->invalidateCache($finalMenu->code, $finalMenu->locale);
+            $this->eventDispatcher?->dispatch(new MenuSavedEvent($finalMenu));
+
+            return $finalMenu;
+        }
+
+        return $this->save($candidate);
     }
 
     /**
@@ -460,13 +512,15 @@ final class MenuManager implements ResetInterface
     public function updateMenuSettings(
         string $code,
         string $name,
-        int $maxDepth = 4,
+        ?int $maxDepth = null,
         ?string $locale = null,
         ?string $expectedVersion = null,
         bool $forceOverwrite = false,
+        int $defaultMaxDepth = 4,
+        ?int $maxDepthCeiling = null,
     ): MenuDefinition {
         $this->validator->assertValidCode($code);
-        $this->validator->assertValidLocale($locale);
+        $locale = $this->normalizeLocale($locale);
 
         $cleanName = $this->sanitizeMenuName($name, null);
         if ($cleanName === '') {
@@ -484,13 +538,18 @@ final class MenuManager implements ResetInterface
             throw new MenuVersionConflictException($existing->getVersionHash());
         }
 
+        $effectiveMaxDepth = $maxDepth ?? ($existing !== null ? $existing->maxDepth : $defaultMaxDepth);
+        if ($maxDepthCeiling !== null) {
+            $effectiveMaxDepth = min($maxDepthCeiling, max(1, $effectiveMaxDepth));
+        }
+
         $liveItems = $existing !== null ? $existing->items : [];
-        $this->validator->validate($liveItems, $maxDepth);
+        $this->validator->validate($liveItems, $effectiveMaxDepth);
 
         if ($existing !== null) {
             $draftItems = $this->getDraftItems($existing);
             if ($draftItems !== null) {
-                $this->validator->validate($draftItems, $maxDepth);
+                $this->validator->validate($draftItems, $effectiveMaxDepth);
             }
         }
 
@@ -508,7 +567,7 @@ final class MenuManager implements ResetInterface
             code: $code,
             name: $cleanName,
             items: $liveItems,
-            maxDepth: $maxDepth,
+            maxDepth: $effectiveMaxDepth,
             locale: $locale,
             metadata: $metadata,
             updatedAt: new \DateTimeImmutable(),
@@ -661,7 +720,7 @@ final class MenuManager implements ResetInterface
     public function pruneBrokenNodes(string $code, ?string $locale = null, ?array $precomputedBrokenIds = null): int
     {
         $this->validator->assertValidCode($code);
-        $this->validator->assertValidLocale($locale);
+        $locale = $this->normalizeLocale($locale);
 
         $menu = $this->storage->find($code, $locale);
         if ($menu === null || $menu->items === []) {
@@ -693,6 +752,7 @@ final class MenuManager implements ResetInterface
 
     public function save(MenuDefinition $menu): MenuDefinition
     {
+        $menu = $this->normalizeMenuLocale($menu);
         $this->assertValidMenu($menu);
 
         if ($this->eventDispatcher !== null) {
@@ -700,6 +760,7 @@ final class MenuManager implements ResetInterface
             $this->eventDispatcher->dispatch($beforeEvent);
             $mutated = $beforeEvent->getMenu();
             if ($mutated !== $menu) {
+                $mutated = $this->normalizeMenuLocale($mutated);
                 $this->assertValidMenu($mutated);
                 $menu = $mutated;
             }
@@ -718,7 +779,7 @@ final class MenuManager implements ResetInterface
     public function deleteMenu(string $code, ?string $locale = null): void
     {
         $this->validator->assertValidCode($code);
-        $this->validator->assertValidLocale($locale);
+        $locale = $this->normalizeLocale($locale);
 
         $this->storage->delete($code, $locale);
         $this->invalidateCache($code, $locale);
@@ -764,7 +825,7 @@ final class MenuManager implements ResetInterface
     public function getRenderableItems(string $code, ?string $locale = null): array
     {
         $this->validator->assertValidCode($code);
-        $this->validator->assertValidLocale($locale);
+        $locale = $this->normalizeLocale($locale);
 
         $startedAt = hrtime(true);
         $cacheHit = true;
@@ -786,7 +847,7 @@ final class MenuManager implements ResetInterface
     public function invalidateCache(string $code, ?string $locale = null): void
     {
         $this->validator->assertValidCode($code);
-        $this->validator->assertValidLocale($locale);
+        $locale = $this->normalizeLocale($locale);
 
         $prefix = $code . "\0";
         foreach (array_keys($this->resolvedTreeMemoryCache) as $memKey) {
@@ -855,7 +916,7 @@ final class MenuManager implements ResetInterface
     public function getMenuEtag(string $code, ?string $locale = null): string
     {
         $this->validator->assertValidCode($code);
-        $this->validator->assertValidLocale($locale);
+        $locale = $this->normalizeLocale($locale);
 
         if ($this->cache !== null && $this->cacheTtl > 0) {
             $token = $this->getMenuCacheVersion($code);
@@ -865,6 +926,35 @@ final class MenuManager implements ResetInterface
         }
 
         return 'lmb-' . substr(hash('sha256', $code . "\0" . ($locale ?? '*') . "\0" . $token), 0, 16);
+    }
+
+    private function normalizeLocale(?string $locale): ?string
+    {
+        $this->validator->assertValidLocale($locale);
+
+        return $locale !== null && trim($locale) !== '' ? trim($locale) : null;
+    }
+
+    private function normalizeMenuLocale(MenuDefinition $menu): MenuDefinition
+    {
+        if ($menu->locale === null) {
+            return $menu;
+        }
+
+        $trimmed = trim($menu->locale);
+        if ($trimmed === $menu->locale && $trimmed !== '') {
+            return $menu;
+        }
+
+        return new MenuDefinition(
+            code: $menu->code,
+            name: $menu->name,
+            items: $menu->items,
+            maxDepth: $menu->maxDepth,
+            locale: $trimmed !== '' ? $trimmed : null,
+            metadata: $menu->metadata,
+            updatedAt: $menu->updatedAt,
+        );
     }
 
     private function assertValidMenu(MenuDefinition $menu): void
@@ -1093,7 +1183,7 @@ final class MenuManager implements ResetInterface
                 $source = $this->sourceRegistry->get($node->type);
                 if ($source instanceof DynamicMenuSourceInterface) {
                     try {
-                        $rawDynamic = $this->pruneHidden($source->resolveDynamicChildren($node->entityId, $remainingDepth));
+                        $rawDynamic = $source->resolveDynamicChildren($node->entityId, $remainingDepth);
                     } catch (\Throwable) {
                         $rawDynamic = [];
                     }
@@ -1126,6 +1216,9 @@ final class MenuManager implements ResetInterface
 
         $clamped = [];
         foreach ($nodes as $node) {
+            if (!$node->visible) {
+                continue;
+            }
             if ($remainingBudget <= 0) {
                 break;
             }

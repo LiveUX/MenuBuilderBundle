@@ -17,7 +17,7 @@
     {% set isCurrent = liveux_menu_is_active(item, false) %}
     {% set safeTarget = item.target in ['_self', '_blank', '_parent', '_top'] ? item.target : '_self' %}
     {% set rawHref = (item.url|default('') ~ '')|trim %}
-    {% set safeHref = (rawHref is not empty and not (rawHref matches '/[\\x00-\\x1F\\x7F]/') and rawHref matches '/^(?:#|https?:\\/\\/|mailto:|tel:|\\/(?![\\/\\\\])|[^:\\/?#\\\\]+(?:[\\/?#]|\\z))/i') ? rawHref : '#' %}
+    {% set safeHref = (rawHref is not empty and not (rawHref matches '/[\\x00-\\x1F\\x7F]/') and rawHref matches '/^(?:#|\\?|https?:\\/\\/[^\\\\]|mailto:|tel:|\\/(?![\\/\\\\])|[^:\\/?#\\\\]+(?:[\\/?#]|\\z))/i') ? rawHref : '#' %}
     {% set rawRel = '' %}
     {% for k, v in item.attributes %}
         {% if k|lower == 'rel' %}

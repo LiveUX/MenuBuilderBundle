@@ -151,10 +151,8 @@
       --lmb-primary: #e4e4e7;
       --lmb-primary-hover: #ffffff;
       --lmb-primary-soft: rgba(228, 228, 231, 0.12);
+      --lmb-on-primary: #09090b;
     }
-    [data-theme="dark"][data-skin="minimal"] .lmb-btn-primary,
-    [data-theme="dark"][data-skin="linear"] .lmb-btn-primary,
-    [data-theme="dark"][data-skin="notion"] .lmb-btn-primary { color: #09090b; }
 
     * { box-sizing: border-box; }
     body {
@@ -214,8 +212,7 @@
     .lmb-btn:disabled { opacity: 0.45; cursor: not-allowed; }
     .lmb-btn-sm { height: 28px; padding: 0 9px; font-size: 12px; }
     .lmb-btn-icon { width: 30px; height: 30px; padding: 0; }
-    .lmb-btn-primary { background: var(--lmb-primary); border-color: var(--lmb-primary); color: #fff; }
-    [data-theme="dark"][data-skin="minimal"] .lmb-btn-primary { color: #09090b; }
+    .lmb-btn-primary { background: var(--lmb-primary); border-color: var(--lmb-primary); color: var(--lmb-on-primary, #fff); }
     .lmb-btn-primary:hover:not(:disabled) { background: var(--lmb-primary-hover); border-color: var(--lmb-primary-hover); }
     .lmb-btn-danger-ghost { border-color: transparent; background: transparent; color: var(--lmb-text-muted); }
     .lmb-btn-danger-ghost:hover { background: var(--lmb-danger-soft); color: var(--lmb-danger); }
@@ -387,13 +384,13 @@
       box-shadow: 0 0 0 2px var(--lmb-primary-ring);
     }
     .lmb-node-card.drop-inside::after {
-      content: '↳ Alt menü olarak bırak'; position: absolute; right: 12px; bottom: -10px;
+      content: '↳ Drop as child'; position: absolute; right: 12px; bottom: -10px;
       font-size: 10px; font-weight: 600; padding: 1px 7px; border-radius: 999px;
-      background: var(--lmb-primary); color: #fff; z-index: 16; pointer-events: none;
+      background: var(--lmb-primary); color: var(--lmb-on-primary, #fff); z-index: 16; pointer-events: none;
     }
     .lmb-node-card.drop-forbidden { border-color: var(--lmb-danger); background: var(--lmb-danger-soft); }
     .lmb-node-card.drop-forbidden::after {
-      content: 'Maksimum derinlik sınırı'; position: absolute; right: 12px; bottom: -10px;
+      content: 'Maximum depth reached'; position: absolute; right: 12px; bottom: -10px;
       font-size: 10px; font-weight: 600; padding: 1px 7px; border-radius: 999px;
       background: var(--lmb-danger); color: #fff; z-index: 16; pointer-events: none;
     }
@@ -472,7 +469,7 @@
       display: grid; place-items: center; cursor: pointer; transition: all 0.12s;
     }
     .lmb-icon-choice:hover { border-color: var(--lmb-primary); color: var(--lmb-primary); }
-    .lmb-icon-choice.is-selected { background: var(--lmb-primary); border-color: var(--lmb-primary); color: #fff; }
+    .lmb-icon-choice.is-selected { background: var(--lmb-primary); border-color: var(--lmb-primary); color: var(--lmb-on-primary, #fff); }
 
     .lmb-drag-ghost {
       position: fixed; z-index: 9999; pointer-events: none;
@@ -697,15 +694,15 @@
           <div class="lmb-source-body">
             <form id="customLinkForm">
               <div style="margin-bottom:10px;">
-                <label class="lmb-label">Label</label>
+                <label class="lmb-label" for="customLabel">Label</label>
                 <input id="customLabel" class="lmb-input" type="text" placeholder="e.g. Summer Deals" required />
               </div>
               <div style="margin-bottom:10px;">
-                <label class="lmb-label">URL or Symfony Route</label>
+                <label class="lmb-label" for="customUrl">URL or Symfony Route</label>
                 <input id="customUrl" class="lmb-input" type="text" placeholder="/deals or https://..." value="/" required />
               </div>
               <div style="margin-bottom:12px;">
-                <label class="lmb-label">Target</label>
+                <label class="lmb-label" for="customTarget">Target</label>
                 <select id="customTarget" class="lmb-select">
                   <option value="_self">Same Window (_self)</option>
                   <option value="_blank">New Tab (_blank)</option>
@@ -767,7 +764,7 @@
   </main>
 
   <!-- Live Preview Modal -->
-  <div id="previewModal" class="lmb-modal-backdrop" role="dialog" aria-modal="true">
+  <div id="previewModal" class="lmb-modal-backdrop" role="dialog" aria-modal="true" aria-label="Live Frontend Preview">
     <div class="lmb-modal">
       <div class="lmb-modal-header">
         <strong>Live Frontend Preview (Navbar)</strong>
@@ -789,7 +786,7 @@
   </div>
 
   <!-- JSON Modal -->
-  <div id="jsonModal" class="lmb-modal-backdrop" role="dialog" aria-modal="true">
+  <div id="jsonModal" class="lmb-modal-backdrop" role="dialog" aria-modal="true" aria-label="Normalized Menu Tree JSON">
     <div class="lmb-modal">
       <div class="lmb-modal-header">
         <strong>Normalized Menu Tree (JSON Payload)</strong>
@@ -805,7 +802,7 @@
   </div>
 
   <!-- Mock LiveUX FileManager Picker Modal -->
-  <div id="fileManagerModal" class="lmb-modal-backdrop" role="dialog" aria-modal="true">
+  <div id="fileManagerModal" class="lmb-modal-backdrop" role="dialog" aria-modal="true" aria-label="LiveUX FileManager Picker">
     <div class="lmb-modal">
       <div class="lmb-modal-header">
         <strong>LiveUX FileManager Bridge (Mock Picker)</strong>
@@ -1332,7 +1329,7 @@
     }
 
     function renderInlineEditorHTML(item) {
-      const hasThumb = Boolean(item.bannerImage);
+      const safeBanner = isSafeImageUrl(item.bannerImage) ? String(item.bannerImage || '').trim() : '';
       return `
         <div class="lmb-node-editor" data-editor-for="${item.id}">
           <div class="lmb-editor-grid">
@@ -1374,8 +1371,8 @@
             <div>
               <label class="lmb-label">Mega Menu Promo Image (FileManager Bridge)</label>
               <div class="lmb-media-field">
-                <span class="lmb-media-thumb">${hasThumb ? `<img src="${escapeAttr(item.bannerImage)}" alt="" />` : '🖼'}</span>
-                <input class="lmb-input" data-field="bannerImage" placeholder="https://... or Pick Image" value="${escapeAttr(item.bannerImage || '')}" />
+                <span class="lmb-media-thumb">${safeBanner ? `<img src="${escapeAttr(safeBanner)}" alt="" />` : '🖼'}</span>
+                <input class="lmb-input" data-field="bannerImage" placeholder="https://... or Pick Image" value="${escapeAttr(safeBanner)}" />
                 <button class="lmb-btn lmb-btn-sm" type="button" data-open-fm="${item.id}">Pick Image</button>
               </div>
             </div>
@@ -1418,7 +1415,7 @@
             if (!ctx) return;
             pushHistory();
             ctx.list.splice(ctx.index, 1);
-            if (state.openEditorId === id) state.openEditorId = null;
+            if (state.openEditorId && !findNodeContext(state.openEditorId)) state.openEditorId = null;
             renderTree();
             showToast(`Deleted "${ctx.node.label}"`);
           } else if (action === 'duplicate') {
@@ -1454,6 +1451,10 @@
                 showToast('Unsafe URL blocked');
                 return;
               }
+              if (field === 'bannerImage' && String(input.value || '').trim() !== '' && !isSafeImageUrl(input.value)) {
+                showToast('Unsafe image URL blocked');
+                return;
+              }
               if (eventName === 'change' || lastHistoryField !== field) {
                 pushHistory();
                 lastHistoryField = eventName === 'change' ? null : field;
@@ -1461,6 +1462,22 @@
                 state.dirty = true;
               }
               ctx.node[field] = input.type === 'checkbox' ? input.checked : input.value;
+              if (field === 'bannerImage') {
+                const thumbEl = editor.querySelector('.lmb-media-thumb');
+                if (thumbEl) {
+                  const cleanImg = String(input.value || '').trim();
+                  if (cleanImg && isSafeImageUrl(cleanImg)) {
+                    thumbEl.innerHTML = '';
+                    const img = document.createElement('img');
+                    img.src = cleanImg;
+                    img.alt = '';
+                    img.onerror = () => { thumbEl.textContent = '🖼'; };
+                    thumbEl.appendChild(img);
+                  } else {
+                    thumbEl.textContent = '🖼';
+                  }
+                }
+              }
               const card = root.querySelector(`[data-card-id="${id}"]`);
               if (card) {
                 const titleEl = card.querySelector('.lmb-node-title');
@@ -1661,6 +1678,7 @@
         const isNoOp = srcCtx && preTargetCtx && (
           (dragState.position === 'before' && srcCtx.list === preTargetCtx.list && srcCtx.index === preTargetCtx.index - 1)
           || (dragState.position === 'after' && srcCtx.list === preTargetCtx.list && srcCtx.index === preTargetCtx.index + 1)
+          || (dragState.position === 'inside' && srcCtx.parent?.id === preTargetCtx.node.id && srcCtx.index === srcCtx.list.length - 1)
         );
         if (srcCtx && preTargetCtx && !isNoOp) {
           pushHistory();
@@ -1683,6 +1701,8 @@
 
     /* -------------------- Toolbar, Menu Switcher & Modals -------------------- */
     function renderMenuSwitcher() {
+      const currentStored = MENUS_STORE.get(state.activeMenuCode);
+      if (currentStored) currentStored.items = state.items;
       const all = Array.from(MENUS_STORE.values());
       const active = MENUS_STORE.get(state.activeMenuCode) || all[0];
       document.getElementById('totalMenusBadge').textContent = String(all.length);
@@ -1698,7 +1718,7 @@
       const listEl = document.getElementById('menuPopoverList');
       listEl.innerHTML = visible.length
         ? visible.map(m => `
-            <button type="button" class="lmb-menu-option ${m.code === state.activeMenuCode ? 'is-active' : ''}" data-switch-menu="${escapeAttr(m.code)}">
+            <button type="button" role="option" aria-selected="${m.code === state.activeMenuCode ? 'true' : 'false'}" class="lmb-menu-option ${m.code === state.activeMenuCode ? 'is-active' : ''}" data-switch-menu="${escapeAttr(m.code)}">
               <span class="lmb-menu-option-name">${escapeHtml(m.name)}</span>
               <code class="lmb-menu-code-pill">${escapeHtml(m.code)}</code>
               <span class="lmb-badge-count">${countNodes(m.items)}</span>
@@ -1714,9 +1734,11 @@
           state.activeMenuCode = next.code;
           state.items = next.items;
           state.openEditorId = null;
+          state.collapsedIds.clear();
           state.history = [];
           state.future = [];
           state.dirty = false;
+          pendingMediaNodeId = null;
           closeMenuSwitcher();
           renderMenuSwitcher();
           renderTree();
@@ -1725,11 +1747,13 @@
       });
     }
 
-    function closeMenuSwitcher() {
+    function closeMenuSwitcher(restoreFocus = false) {
       state.menuSwitcherOpen = false;
       document.getElementById('menuPopover').hidden = true;
-      document.getElementById('menuSwitcherBtn').classList.remove('is-open');
-      document.getElementById('menuSwitcherBtn').setAttribute('aria-expanded', 'false');
+      const btn = document.getElementById('menuSwitcherBtn');
+      btn.classList.remove('is-open');
+      btn.setAttribute('aria-expanded', 'false');
+      if (restoreFocus) btn.focus();
     }
 
     function openFileManagerModal() {
@@ -1799,14 +1823,31 @@
     }
     const escapeAttr = escapeHtml;
 
-    function isSafeUrl(raw) {
-      const cleaned = String(raw || '').replace(/[\x00-\x1F\x7F]+/g, '').trim();
-      if (cleaned === '' || cleaned.startsWith('#')) return true;
-      if (cleaned.startsWith('//') || cleaned.startsWith('\\\\') || cleaned.startsWith('/\\') || cleaned.startsWith('\\/')) return false;
-      if (cleaned.startsWith('/') || cleaned.startsWith('?')) return true;
-      const m = cleaned.match(/^([a-z][a-z0-9+.-]*):/i);
-      if (m) return ['http', 'https', 'mailto', 'tel'].includes(m[1].toLowerCase());
-      return true;
+    function isSafeUrl(raw, { allowMailtoTel = true, allowFragmentOnly = true } = {}) {
+      const trimmed = String(raw || '').trim();
+      if (trimmed === '') return true;
+      if (/[\x00-\x1F\x7F]/.test(trimmed)) return false;
+      const cleaned = trimmed.replace(/[\x00-\x20\x7F]+/g, '');
+      if (cleaned.startsWith('#')) return allowFragmentOnly;
+      if (cleaned.startsWith('?')) return true;
+      if (cleaned.startsWith('//') || cleaned.startsWith('\\') || cleaned.startsWith('/\\') || cleaned.startsWith('\\/')) return false;
+      if (cleaned.startsWith('/')) return true;
+      const firstDelim = cleaned.search(/[:/?#\\]/);
+      if (firstDelim !== -1 && cleaned[firstDelim] === ':') {
+        const scheme = cleaned.slice(0, firstDelim).toLowerCase();
+        if (scheme === 'http' || scheme === 'https') {
+          return /^https?:\/\/[^\\]/i.test(cleaned);
+        }
+        return allowMailtoTel && (scheme === 'mailto' || scheme === 'tel');
+      }
+      return !cleaned.includes('\\');
+    }
+
+    function isSafeImageUrl(raw) {
+      const trimmed = String(raw || '').trim();
+      if (trimmed === '') return true;
+      if (MOCK_MEDIA_ASSETS.some(a => a.url === trimmed)) return true;
+      return isSafeUrl(trimmed, { allowMailtoTel: false, allowFragmentOnly: false });
     }
 
     /* -------------------- Init Listeners -------------------- */
@@ -1831,6 +1872,23 @@
       renderMenuSwitcher();
     });
 
+    document.getElementById('menuSwitcherSearch').addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        closeMenuSwitcher(true);
+        return;
+      }
+      const opts = Array.from(document.querySelectorAll('#menuPopoverList [data-switch-menu]'));
+      if (!opts.length) return;
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        (opts.find(o => o.classList.contains('is-active')) || opts[0]).click();
+      } else if (e.key === 'ArrowDown') {
+        e.preventDefault();
+        opts[0].focus();
+      }
+    });
+
     document.addEventListener('click', (e) => {
       if (state.menuSwitcherOpen && !document.getElementById('menuSwitcher').contains(e.target)) {
         closeMenuSwitcher();
@@ -1846,7 +1904,11 @@
       state.activeMenuCode = code;
       state.items = MENUS_STORE.get(code).items;
       state.openEditorId = null;
+      state.collapsedIds.clear();
+      state.history = [];
+      state.future = [];
       state.dirty = false;
+      pendingMediaNodeId = null;
       renderMenuSwitcher();
       renderTree();
       showToast(`Created "${name}" (${code})`);
@@ -1872,6 +1934,7 @@
       if (!state.history.length) return;
       state.future.push(cloneTree(state.items));
       state.items = state.history.pop();
+      if (state.openEditorId && !findNodeContext(state.openEditorId)) state.openEditorId = null;
       state.dirty = true;
       renderTree();
     });
@@ -1880,6 +1943,7 @@
       if (!state.future.length) return;
       state.history.push(cloneTree(state.items));
       state.items = state.future.pop();
+      if (state.openEditorId && !findNodeContext(state.openEditorId)) state.openEditorId = null;
       state.dirty = true;
       renderTree();
     });
@@ -1899,6 +1963,7 @@
         if (openModal) {
           e.preventDefault();
           openModal.classList.remove('is-open');
+          if (openModal.id === 'fileManagerModal') pendingMediaNodeId = null;
           return;
         }
       }
@@ -1967,10 +2032,18 @@
     });
 
     document.querySelectorAll('[data-close-modal]').forEach(btn => {
-      btn.addEventListener('click', () => document.getElementById(btn.dataset.closeModal).classList.remove('is-open'));
+      btn.addEventListener('click', () => {
+        if (btn.dataset.closeModal === 'fileManagerModal') pendingMediaNodeId = null;
+        document.getElementById(btn.dataset.closeModal).classList.remove('is-open');
+      });
     });
     document.querySelectorAll('.lmb-modal-backdrop').forEach(bg => {
-      bg.addEventListener('click', (e) => { if (e.target === bg) bg.classList.remove('is-open'); });
+      bg.addEventListener('click', (e) => {
+        if (e.target === bg) {
+          if (bg.id === 'fileManagerModal') pendingMediaNodeId = null;
+          bg.classList.remove('is-open');
+        }
+      });
     });
 
     document.getElementById('themeToggle').addEventListener('click', (e) => {

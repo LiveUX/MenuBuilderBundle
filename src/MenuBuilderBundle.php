@@ -49,7 +49,7 @@ use function Symfony\Component\DependencyInjection\Loader\Configurator\service;
 
 final class MenuBuilderBundle extends AbstractBundle
 {
-    public const string VERSION = '0.1.2';
+    public const string VERSION = '0.1.3';
 
     protected string $extensionAlias = Configuration::ALIAS;
 
@@ -447,7 +447,9 @@ final class MenuBuilderBundle extends AbstractBundle
             return;
         }
 
-        $connectionName = is_string($storageConfig['connection'] ?? null) ? $storageConfig['connection'] : 'default';
+        $connectionName = is_string($storageConfig['connection'] ?? null) && trim($storageConfig['connection']) !== ''
+            ? trim($storageConfig['connection'])
+            : 'default';
         $connectionService = $connectionName === 'default'
             ? Connection::class
             : 'doctrine.dbal.' . $connectionName . '_connection';
