@@ -39,9 +39,8 @@ final class ClearMenuCacheCommand extends Command
         }
 
         $rawCode = $input->getArgument('code');
-        $code = is_string($rawCode) && trim($rawCode) !== '' ? trim($rawCode) : null;
-
-        if ($code !== null) {
+        if (is_string($rawCode)) {
+            $code = trim($rawCode);
             try {
                 $this->menuManager->invalidateCache($code);
             } catch (InvalidMenuTreeException|\InvalidArgumentException $e) {

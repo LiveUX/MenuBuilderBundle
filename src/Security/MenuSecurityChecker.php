@@ -42,7 +42,24 @@ final readonly class MenuSecurityChecker
             return 'anon';
         }
 
-        return spl_object_id($token) . '|' . $token->getUserIdentifier() . '|' . implode(',', $token->getRoleNames());
+        return $token::class . "\0" . spl_object_id($token) . "\0" . $token->getUserIdentifier() . "\0" . implode("\0", $token->getRoleNames());
+    }
+
+    /**
+     * Returns a cross-request stable fingerprint of the current authentication token (without
+     * per-instance spl_object_id) suitable for HTTP ETag and ESI fragment caching.
+     */
+    public function getStableCacheContextKey(): string
+    {
+        $token = $this->tokenStorage?->getToken();
+        if ($token === null) {
+            return 'anon';
+        }
+
+        $roles = $token->getRoleNames();
+        sort($roles);
+
+        return $token::class . "\0" . $token->getUserIdentifier() . "\0" . implode("\0", $roles);
     }
 
     public function isExpressionLanguageAvailable(): bool
@@ -141,6 +158,11 @@ final readonly class MenuSecurityChecker
         } catch (AuthenticationCredentialsNotFoundException) {
             return false;
         }
+    }
+
+    public function isNodeWithinSchedule(MenuItemNode $node, ?\DateTimeImmutable $now = null): bool
+    {
+        return $this->isWithinSchedule($node, $now ?? new \DateTimeImmutable());
     }
 
     private function isWithinSchedule(MenuItemNode $node, \DateTimeImmutable $now): bool

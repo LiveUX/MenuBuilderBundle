@@ -396,7 +396,7 @@ final class ProFeaturesTest extends TestCase
         self::assertStringContainsString('lmb-mega-cols-4', $html);
         self::assertStringContainsString('--lmb-mega-cols:4;', $html);
         self::assertStringContainsString('background:#7c3aed;color:#ffffff;', $html);
-        self::assertStringContainsString('<aside class="lmb-mega-banner">', $html);
+        self::assertStringContainsString('<aside class="lmb-mega-banner" aria-label="Bahar Kampanyası">', $html);
         self::assertStringContainsString('src="/images/promo-spring.jpg"', $html);
         self::assertStringContainsString('Bahar Kampanyası', $html);
         self::assertStringContainsString('href="/kampanya/bahar"', $html);

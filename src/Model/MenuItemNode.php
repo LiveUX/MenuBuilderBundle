@@ -4,7 +4,7 @@ declare(strict_types=1);
 
 namespace LiveUX\MenuBuilderBundle\Model;
 
-final readonly class MenuItemNode
+final readonly class MenuItemNode implements \JsonSerializable
 {
     /**
      * @param array<string, mixed>  $routeParams
@@ -180,12 +180,42 @@ final readonly class MenuItemNode
     public function toArray(): array
     {
         return [
+            ...$this->baseFields(),
+            'routeParams' => $this->routeParams,
+            'attributes' => $this->attributes,
+            'extra' => $this->extra,
+            'children' => array_map(static fn (self $child): array => $child->toArray(), $this->children),
+        ];
+    }
+
+    /**
+     * Ensures associative map fields always serialize as JSON objects (`{}`), even when empty
+     * or containing sequential numeric keys such as `'0'`, without O(N*D) redundant array recursion.
+     *
+     * @return array<string, mixed>
+     */
+    public function jsonSerialize(): array
+    {
+        return [
+            ...$this->baseFields(),
+            'routeParams' => (object) $this->routeParams,
+            'attributes' => (object) $this->attributes,
+            'extra' => (object) $this->extra,
+            'children' => $this->children,
+        ];
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    private function baseFields(): array
+    {
+        return [
             'id' => $this->id,
             'type' => $this->type,
             'label' => $this->label,
             'url' => $this->url,
             'route' => $this->route,
-            'routeParams' => $this->routeParams,
             'entityId' => $this->entityId,
             'target' => $this->target,
             'icon' => $this->icon,
@@ -203,9 +233,6 @@ final readonly class MenuItemNode
             'dynamic' => $this->dynamic,
             'visibilityExpression' => $this->visibilityExpression,
             'roles' => $this->roles,
-            'attributes' => $this->attributes,
-            'extra' => $this->extra,
-            'children' => array_map(static fn (self $child): array => $child->toArray(), $this->children),
         ];
     }
 }

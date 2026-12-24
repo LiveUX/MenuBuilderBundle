@@ -8,13 +8,28 @@ use Doctrine\DBAL\Connection;
 use Doctrine\DBAL\Exception\TableExistsException;
 use Doctrine\DBAL\Exception\TableNotFoundException;
 use Doctrine\DBAL\Exception\UniqueConstraintViolationException;
+use Doctrine\DBAL\Platforms\AbstractMySQLPlatform;
+use Doctrine\DBAL\Platforms\AbstractPlatform;
+use Doctrine\DBAL\Platforms\OraclePlatform;
+use Doctrine\DBAL\Platforms\SQLServerPlatform;
+use Doctrine\DBAL\Schema\Column;
+use Doctrine\DBAL\Schema\ColumnEditor;
+use Doctrine\DBAL\Schema\Index;
+use Doctrine\DBAL\Schema\Index\IndexType;
+use Doctrine\DBAL\Schema\IndexEditor;
+use Doctrine\DBAL\Schema\PrimaryKeyConstraint;
+use Doctrine\DBAL\Schema\PrimaryKeyConstraintEditor;
 use Doctrine\DBAL\Schema\Schema;
+use Doctrine\DBAL\Schema\Table;
+use Doctrine\DBAL\Schema\TableEditor;
+use Doctrine\DBAL\Types\Types;
 use LiveUX\MenuBuilderBundle\Contract\MenuStorageInterface;
 use LiveUX\MenuBuilderBundle\Exception\InvalidMenuTreeException;
 use LiveUX\MenuBuilderBundle\Model\MenuDefinition;
 use LiveUX\MenuBuilderBundle\Tree\TreeSerializer;
+use Symfony\Contracts\Service\ResetInterface;
 
-final class DoctrineDbalMenuStorage implements MenuStorageInterface
+final class DoctrineDbalMenuStorage implements MenuStorageInterface, ResetInterface
 {
     private bool $schemaEnsured = false;
 
@@ -29,16 +44,22 @@ final class DoctrineDbalMenuStorage implements MenuStorageInterface
         }
     }
 
+    public function reset(): void
+    {
+        $this->schemaEnsured = false;
+    }
+
     public function find(string $code, ?string $locale = null): ?MenuDefinition
     {
+        $expectedLocale = $locale ?? '';
         $row = $this->runWithSchemaRetry(
             fn (): array|false => $this->connection->fetchAssociative(
                 sprintf('SELECT * FROM %s WHERE code = :code AND locale = :locale', $this->tableName()),
-                ['code' => $code, 'locale' => $locale ?? ''],
+                ['code' => $code, 'locale' => $expectedLocale],
             ),
         );
 
-        if ($row === false) {
+        if ($row === false || ($row['code'] ?? null) !== $code || $this->normalizeRowLocale($row) !== $expectedLocale) {
             return null;
         }
 
@@ -54,10 +75,15 @@ final class DoctrineDbalMenuStorage implements MenuStorageInterface
                 );
             }
 
-            return $this->connection->fetchAllAssociative(
+            $fetched = $this->connection->fetchAllAssociative(
                 sprintf('SELECT * FROM %s WHERE locale = :locale ORDER BY name ASC', $this->tableName()),
                 ['locale' => $locale],
             );
+
+            return array_values(array_filter(
+                $fetched,
+                fn (array $row): bool => $this->normalizeRowLocale($row) === $locale,
+            ));
         });
 
         return array_map(fn (array $row): MenuDefinition => $this->hydrateRow($row), $rows);
@@ -96,8 +122,13 @@ final class DoctrineDbalMenuStorage implements MenuStorageInterface
             ),
         );
 
+        $allowedLocales = array_fill_keys($uniqueLocales, true);
         $menus = [];
         foreach ($rows as $row) {
+            $rowLocale = $this->normalizeRowLocale($row);
+            if (($row['code'] ?? null) !== $code || !isset($allowedLocales[$rowLocale])) {
+                continue;
+            }
             $definition = $this->hydrateRow($row);
             $menus[$definition->locale ?? ''] = $definition;
         }
@@ -109,8 +140,9 @@ final class DoctrineDbalMenuStorage implements MenuStorageInterface
     {
         $now = ($menu->updatedAt ?? new \DateTimeImmutable())->format(\DateTimeInterface::ATOM);
         $localeKey = $menu->locale ?? '';
-        $itemsJson = json_encode($this->serializer->normalizeItems($menu->items), \JSON_UNESCAPED_UNICODE | \JSON_THROW_ON_ERROR);
-        $metaJson = json_encode($menu->metadata, \JSON_UNESCAPED_UNICODE | \JSON_THROW_ON_ERROR);
+        $jsonFlags = $this->jsonEncodeFlags();
+        $itemsJson = json_encode($this->serializer->normalizeItems($menu->items), $jsonFlags);
+        $metaJson = json_encode($menu->metadata, $jsonFlags);
 
         $rowPayload = [
             'name' => mb_substr($menu->name, 0, 180, 'UTF-8'),
@@ -132,8 +164,9 @@ final class DoctrineDbalMenuStorage implements MenuStorageInterface
     {
         $now = ($menu->updatedAt ?? new \DateTimeImmutable())->format(\DateTimeInterface::ATOM);
         $localeKey = $menu->locale ?? '';
-        $itemsJson = json_encode($this->serializer->normalizeItems($menu->items), \JSON_UNESCAPED_UNICODE | \JSON_THROW_ON_ERROR);
-        $metaJson = json_encode($menu->metadata, \JSON_UNESCAPED_UNICODE | \JSON_THROW_ON_ERROR);
+        $jsonFlags = $this->jsonEncodeFlags();
+        $itemsJson = json_encode($this->serializer->normalizeItems($menu->items), $jsonFlags);
+        $metaJson = json_encode($menu->metadata, $jsonFlags);
 
         $rowPayload = [
             'name' => mb_substr($menu->name, 0, 180, 'UTF-8'),
@@ -158,19 +191,20 @@ final class DoctrineDbalMenuStorage implements MenuStorageInterface
                 ], $rowPayload));
 
                 if ($useSavepoint) {
-                    $this->connection->releaseSavepoint($savepoint);
+                    $this->releaseSavepointSafely($savepoint);
                 }
 
                 return true;
             } catch (UniqueConstraintViolationException) {
                 if ($useSavepoint && $this->connection->isTransactionActive()) {
-                    $this->connection->rollbackSavepoint($savepoint);
+                    $this->rollbackAndReleaseSavepoint($savepoint);
                 }
+                $this->findExactRowIdOrRejectCaseCollision($menu->code, $localeKey, lockingRead: true);
 
                 return false;
             } catch (\Throwable $e) {
                 if ($useSavepoint && $this->connection->isTransactionActive()) {
-                    $this->connection->rollbackSavepoint($savepoint);
+                    $this->rollbackAndReleaseSavepoint($savepoint);
                 }
 
                 throw $e;
@@ -180,40 +214,69 @@ final class DoctrineDbalMenuStorage implements MenuStorageInterface
 
     public function delete(string $code, ?string $locale = null): void
     {
-        $this->runWithSchemaRetry(function () use ($code, $locale): void {
-            $this->connection->delete($this->tableName(), [
-                'code' => $code,
-                'locale' => $locale ?? '',
-            ]);
+        $expectedLocale = $locale ?? '';
+        $this->runWithSchemaRetry(function () use ($code, $expectedLocale): void {
+            $rows = $this->connection->fetchAllAssociative(
+                sprintf('SELECT id, code, locale FROM %s WHERE code = :code AND locale = :locale', $this->tableName()),
+                ['code' => $code, 'locale' => $expectedLocale],
+            );
+            foreach ($rows as $row) {
+                if (($row['code'] ?? null) === $code && $this->normalizeRowLocale($row) === $expectedLocale && (is_int($row['id'] ?? null) || is_string($row['id'] ?? null))) {
+                    $this->connection->delete($this->tableName(), ['id' => $row['id']]);
+                }
+            }
         });
     }
 
+    /**
+     * @return non-empty-string
+     */
     public function tableName(): string
     {
         return $this->tablePrefix . 'menus';
     }
 
     /**
-     * Lightweight distinct code listing (zero JSON decoding / object hydration) for cache invalidation.
-     *
-     * @return list<string>
+     * Lightweight published-menu check (checking localized + global fallback without fetching items_json).
      */
-    public function findAllCodes(): array
+    public function hasPublishedMenu(string $code, ?string $locale = null): bool
     {
-        $rows = $this->runWithSchemaRetry(
-            fn (): array => $this->connection->fetchFirstColumn(
-                sprintf('SELECT DISTINCT code FROM %s', $this->tableName()),
-            ),
-        );
+        $locales = $locale !== null && $locale !== '' ? [$locale, ''] : [''];
+        $rows = $this->runWithSchemaRetry(function () use ($code, $locales): array {
+            if (count($locales) === 1) {
+                return $this->connection->fetchAllAssociative(
+                    sprintf(
+                        'SELECT code, locale, CASE WHEN metadata_json LIKE :never_published THEN metadata_json ELSE NULL END AS metadata_json FROM %s WHERE code = :code AND locale = :locale',
+                        $this->tableName(),
+                    ),
+                    ['code' => $code, 'locale' => $locales[0], 'never_published' => '%"neverPublished"%'],
+                );
+            }
 
-        $codes = [];
-        foreach ($rows as $code) {
-            if (is_string($code) && $code !== '') {
-                $codes[] = $code;
+            return $this->connection->fetchAllAssociative(
+                sprintf(
+                    'SELECT code, locale, CASE WHEN metadata_json LIKE :never_published THEN metadata_json ELSE NULL END AS metadata_json FROM %s WHERE code = :code AND locale IN (:loc_0, :loc_1)',
+                    $this->tableName(),
+                ),
+                ['code' => $code, 'loc_0' => $locales[0], 'loc_1' => $locales[1], 'never_published' => '%"neverPublished"%'],
+            );
+        });
+
+        foreach ($rows as $row) {
+            if (($row['code'] ?? null) !== $code || !in_array($this->normalizeRowLocale($row), $locales, true)) {
+                continue;
+            }
+            $metaRaw = $row['metadata_json'] ?? null;
+            if (!is_string($metaRaw) || !str_contains($metaRaw, '"neverPublished"')) {
+                return true;
+            }
+            $decoded = json_decode($metaRaw, true, 32);
+            if (!is_array($decoded) || ($decoded['neverPublished'] ?? false) !== true) {
+                return true;
             }
         }
 
-        return $codes;
+        return false;
     }
 
     /**
@@ -221,14 +284,14 @@ final class DoctrineDbalMenuStorage implements MenuStorageInterface
      */
     public function hasCode(string $code): bool
     {
-        $found = $this->runWithSchemaRetry(
-            fn (): mixed => $this->connection->fetchOne(
-                sprintf('SELECT 1 FROM %s WHERE code = :code LIMIT 1', $this->tableName()),
+        $rows = $this->runWithSchemaRetry(
+            fn (): array => $this->connection->fetchFirstColumn(
+                sprintf('SELECT code FROM %s WHERE code = :code', $this->tableName()),
                 ['code' => $code],
             ),
         );
 
-        return $found !== false && $found !== null;
+        return in_array($code, $rows, true);
     }
 
     /**
@@ -236,9 +299,21 @@ final class DoctrineDbalMenuStorage implements MenuStorageInterface
      */
     public function deleteByCode(string $code): int
     {
-        return $this->runWithSchemaRetry(
-            fn (): int => (int) $this->connection->delete($this->tableName(), ['code' => $code]),
-        );
+        return $this->runWithSchemaRetry(function () use ($code): int {
+            $rows = $this->connection->fetchAllAssociative(
+                sprintf('SELECT id, code FROM %s WHERE code = :code', $this->tableName()),
+                ['code' => $code],
+            );
+            $deleted = 0;
+            foreach ($rows as $row) {
+                if (($row['code'] ?? null) !== $code || !isset($row['id'])) {
+                    continue;
+                }
+                $deleted += (int) $this->connection->delete($this->tableName(), ['id' => $row['id']]);
+            }
+
+            return $deleted;
+        });
     }
 
     /**
@@ -251,7 +326,11 @@ final class DoctrineDbalMenuStorage implements MenuStorageInterface
     {
         $rows = $this->runWithSchemaRetry(
             fn (): array => $this->connection->fetchAllAssociative(
-                sprintf('SELECT code, locale, name, max_depth, items_json, metadata_json FROM %s ORDER BY code ASC, locale ASC', $this->tableName()),
+                sprintf(
+                    'SELECT code, locale, name, max_depth, items_json, CASE WHEN metadata_json LIKE :draft_needle THEN metadata_json ELSE NULL END AS metadata_json FROM %s ORDER BY code ASC, locale ASC',
+                    $this->tableName(),
+                ),
+                ['draft_needle' => '%"draft"%'],
             ),
         );
 
@@ -361,7 +440,7 @@ final class DoctrineDbalMenuStorage implements MenuStorageInterface
             $result = $operation();
         } catch (TableNotFoundException) {
             if ($useSavepoint && $this->connection->isTransactionActive()) {
-                $this->connection->rollbackSavepoint($savepoint);
+                $this->rollbackAndReleaseSavepoint($savepoint);
             }
 
             $this->ensureSchema();
@@ -369,16 +448,18 @@ final class DoctrineDbalMenuStorage implements MenuStorageInterface
             return $operation();
         } catch (\Throwable $e) {
             if ($useSavepoint && $this->connection->isTransactionActive()) {
-                $this->connection->rollbackSavepoint($savepoint);
+                $this->rollbackAndReleaseSavepoint($savepoint);
             }
 
             throw $e;
         }
 
         if ($useSavepoint) {
-            $this->connection->releaseSavepoint($savepoint);
+            $this->releaseSavepointSafely($savepoint);
         }
-        $this->schemaEnsured = true;
+        if (!$this->connection->isTransactionActive()) {
+            $this->schemaEnsured = true;
+        }
 
         return $result;
     }
@@ -391,13 +472,101 @@ final class DoctrineDbalMenuStorage implements MenuStorageInterface
 
         $schemaManager = $this->connection->createSchemaManager();
         if ($schemaManager->tablesExist([$this->tableName()])) {
-            $this->schemaEnsured = true;
+            if (!$this->connection->isTransactionActive()) {
+                $this->schemaEnsured = true;
+            }
 
             return;
         }
 
+        $platform = $this->connection->getDatabasePlatform();
+        $ddlStatements = $this->buildCreateTableSql($platform);
+
+        // MySQL/MariaDB and Oracle implicitly commit on DDL, destroying savepoints while DBAL still tracks an active transaction.
+        $supportsTransactionalDdl = !($platform instanceof AbstractMySQLPlatform || $platform instanceof OraclePlatform);
+        $inTransactionalDdl = $supportsTransactionalDdl && $this->connection->isTransactionActive();
+        $useSavepoint = $inTransactionalDdl && $platform->supportsSavepoints();
+        $savepoint = 'liveux_mb_ddl_' . bin2hex(random_bytes(4));
+        if ($useSavepoint) {
+            $this->connection->createSavepoint($savepoint);
+        }
+
+        try {
+            foreach ($ddlStatements as $sql) {
+                $this->connection->executeStatement($sql);
+            }
+            if ($useSavepoint) {
+                $this->releaseSavepointSafely($savepoint);
+            }
+        } catch (TableExistsException) {
+            if ($useSavepoint && $this->connection->isTransactionActive()) {
+                $this->rollbackAndReleaseSavepoint($savepoint);
+            }
+            // Another concurrent request created the table first.
+        } catch (\Throwable $e) {
+            if ($useSavepoint && $this->connection->isTransactionActive()) {
+                $this->rollbackAndReleaseSavepoint($savepoint);
+            }
+
+            throw $e;
+        }
+
+        // Only cache schemaEnsured when DDL cannot be rolled back by an outer transaction.
+        if (!$inTransactionalDdl) {
+            $this->schemaEnsured = true;
+        }
+    }
+
+    /**
+     * Uses DBAL 4.3+/4.5+ TableEditor APIs when available to avoid runtime deprecations,
+     * falling back to Schema::createTable() on DBAL 3.9–4.2.
+     *
+     * @return list<string>
+     */
+    private function buildCreateTableSql(AbstractPlatform $platform): array
+    {
+        $tableName = $this->tableName();
+        $uniqueName = 'uniq_' . $tableName . '_code_locale';
+
+        if (
+            class_exists(TableEditor::class)
+            && class_exists(IndexType::class)
+            // @phpstan-ignore function.alreadyNarrowedType
+            && method_exists(ColumnEditor::class, 'setTypeName')
+            // @phpstan-ignore function.alreadyNarrowedType
+            && method_exists(IndexEditor::class, 'setUnquotedColumnNames')
+            // @phpstan-ignore function.alreadyNarrowedType
+            && method_exists(PrimaryKeyConstraintEditor::class, 'setUnquotedColumnNames')
+        ) {
+            $table = Table::editor()
+                ->setUnquotedName($tableName)
+                ->setColumns(
+                    Column::editor()->setUnquotedName('id')->setTypeName(Types::INTEGER)->setAutoincrement(true)->create(),
+                    Column::editor()->setUnquotedName('code')->setTypeName(Types::STRING)->setLength(120)->create(),
+                    Column::editor()->setUnquotedName('locale')->setTypeName(Types::STRING)->setLength(16)->setDefaultValue('')->create(),
+                    Column::editor()->setUnquotedName('name')->setTypeName(Types::STRING)->setLength(180)->create(),
+                    Column::editor()->setUnquotedName('max_depth')->setTypeName(Types::INTEGER)->setDefaultValue(4)->create(),
+                    Column::editor()->setUnquotedName('items_json')->setTypeName(Types::TEXT)->setLength(16777215)->create(),
+                    Column::editor()->setUnquotedName('metadata_json')->setTypeName(Types::TEXT)->setLength(16777215)->setNotNull(false)->create(),
+                    Column::editor()->setUnquotedName('updated_at')->setTypeName(Types::STRING)->setLength(32)->create(),
+                )
+                ->setPrimaryKeyConstraint(
+                    PrimaryKeyConstraint::editor()->setUnquotedColumnNames('id')->create(),
+                )
+                ->addIndex(
+                    Index::editor()
+                        ->setUnquotedName($uniqueName)
+                        ->setUnquotedColumnNames('code', 'locale')
+                        ->setType(IndexType::UNIQUE)
+                        ->create(),
+                )
+                ->create();
+
+            return $platform->getCreateTableSQL($table);
+        }
+
         $schema = new Schema();
-        $table = $schema->createTable($this->tableName());
+        $table = $schema->createTable($tableName);
         $table->addColumn('id', 'integer', ['autoincrement' => true]);
         $table->addColumn('code', 'string', ['length' => 120]);
         $table->addColumn('locale', 'string', ['length' => 16, 'default' => '']);
@@ -407,62 +576,21 @@ final class DoctrineDbalMenuStorage implements MenuStorageInterface
         $table->addColumn('metadata_json', 'text', ['length' => 16777215, 'notnull' => false]);
         $table->addColumn('updated_at', 'string', ['length' => 32]);
         $table->setPrimaryKey(['id']);
-        $table->addUniqueIndex(['code', 'locale'], 'uniq_' . $this->tableName() . '_code_locale');
+        $table->addUniqueIndex(['code', 'locale'], $uniqueName);
 
-        $useSavepoint = $this->connection->isTransactionActive()
-            && $this->connection->getDatabasePlatform()->supportsSavepoints();
-        $savepoint = 'liveux_mb_ddl_' . bin2hex(random_bytes(4));
-        if ($useSavepoint) {
-            $this->connection->createSavepoint($savepoint);
-        }
-
-        try {
-            foreach ($schema->toSql($this->connection->getDatabasePlatform()) as $sql) {
-                $this->connection->executeStatement($sql);
-            }
-            if ($useSavepoint) {
-                $this->connection->releaseSavepoint($savepoint);
-            }
-        } catch (TableExistsException) {
-            if ($useSavepoint && $this->connection->isTransactionActive()) {
-                $this->connection->rollbackSavepoint($savepoint);
-            }
-            // Another concurrent request created the table first.
-        } catch (\Throwable $e) {
-            if ($useSavepoint && $this->connection->isTransactionActive()) {
-                $this->connection->rollbackSavepoint($savepoint);
-            }
-
-            throw $e;
-        }
-
-        $this->schemaEnsured = true;
+        return $schema->toSql($platform);
     }
 
     /**
-     * UPDATE-first upsert that avoids aborted-transaction (PostgreSQL 25P02) crashes:
-     * uses 1 SQL query on existing rows, checks existence when 0 rows affected (MySQL identical values),
+     * Case-sensitive upsert that avoids aborted-transaction (PostgreSQL 25P02) crashes,
+     * prevents silent cross-case overwrites on case-insensitive MySQL/SQL Server collations,
      * and protects concurrent INSERT races inside active transactions with a SAVEPOINT.
      *
      * @param array<string, mixed> $rowPayload
      */
     private function upsertRow(string $code, string $localeKey, array $rowPayload): void
     {
-        $updated = $this->connection->update($this->tableName(), $rowPayload, [
-            'code' => $code,
-            'locale' => $localeKey,
-        ]);
-
-        if ((int) $updated > 0) {
-            return;
-        }
-
-        $existing = $this->connection->fetchOne(
-            sprintf('SELECT id FROM %s WHERE code = :code AND locale = :locale', $this->tableName()),
-            ['code' => $code, 'locale' => $localeKey],
-        );
-
-        if ($existing !== false) {
+        if ($this->tryUpdateExistingRow($code, $localeKey, $rowPayload, false)) {
             return;
         }
 
@@ -480,24 +608,156 @@ final class DoctrineDbalMenuStorage implements MenuStorageInterface
             ], $rowPayload));
 
             if ($useSavepoint) {
-                $this->connection->releaseSavepoint($savepoint);
+                $this->releaseSavepointSafely($savepoint);
             }
         } catch (UniqueConstraintViolationException) {
             if ($useSavepoint && $this->connection->isTransactionActive()) {
-                $this->connection->rollbackSavepoint($savepoint);
+                $this->rollbackAndReleaseSavepoint($savepoint);
             }
 
-            $this->connection->update($this->tableName(), $rowPayload, [
-                'code' => $code,
-                'locale' => $localeKey,
-            ]);
+            if ($this->tryUpdateExistingRow($code, $localeKey, $rowPayload, true)) {
+                return;
+            }
+
+            // Rival transaction rolled back or deleted the row before our UPDATE; retry once under a savepoint.
+            $retrySavepoint = 'liveux_mb_ins2_' . bin2hex(random_bytes(4));
+            $createdRetrySavepoint = $useSavepoint && $this->connection->isTransactionActive();
+            if ($createdRetrySavepoint) {
+                $this->connection->createSavepoint($retrySavepoint);
+            }
+            try {
+                $this->connection->insert($this->tableName(), array_merge([
+                    'code' => $code,
+                    'locale' => $localeKey,
+                ], $rowPayload));
+                if ($createdRetrySavepoint) {
+                    $this->releaseSavepointSafely($retrySavepoint);
+                }
+            } catch (UniqueConstraintViolationException $retryConflict) {
+                if ($createdRetrySavepoint && $this->connection->isTransactionActive()) {
+                    $this->rollbackAndReleaseSavepoint($retrySavepoint);
+                }
+                if (!$this->tryUpdateExistingRow($code, $localeKey, $rowPayload, true)) {
+                    throw $retryConflict;
+                }
+            } catch (\Throwable $retryError) {
+                if ($createdRetrySavepoint && $this->connection->isTransactionActive()) {
+                    $this->rollbackAndReleaseSavepoint($retrySavepoint);
+                }
+
+                throw $retryError;
+            }
         } catch (\Throwable $e) {
             if ($useSavepoint && $this->connection->isTransactionActive()) {
-                $this->connection->rollbackSavepoint($savepoint);
+                $this->rollbackAndReleaseSavepoint($savepoint);
             }
 
             throw $e;
         }
+    }
+
+    /**
+     * Attempts to update an existing exact-case row by primary key, re-verifying with a locking read
+     * if 0 rows were affected so neither InnoDB REPEATABLE READ stale snapshots nor concurrent
+     * delete+re-insert ID replacements can silently drop a write.
+     *
+     * @param array<string, mixed> $rowPayload
+     */
+    private function tryUpdateExistingRow(string $code, string $localeKey, array $rowPayload, bool $initialLockingRead = false): bool
+    {
+        $targetId = $this->findExactRowIdOrRejectCaseCollision($code, $localeKey, lockingRead: $initialLockingRead);
+        for ($attempt = 0; $attempt < 3 && $targetId !== null; ++$attempt) {
+            $updated = (int) $this->connection->update($this->tableName(), $rowPayload, ['id' => $targetId]);
+            if ($updated > 0) {
+                return true;
+            }
+            $recheckId = $this->findExactRowIdOrRejectCaseCollision($code, $localeKey, lockingRead: true);
+            if ($recheckId !== null && (string) $recheckId === (string) $targetId) {
+                return true;
+            }
+            $targetId = $recheckId;
+        }
+
+        return false;
+    }
+
+    /**
+     * Resolves the primary key for an exact case-sensitive (code, locale) row, or throws
+     * InvalidMenuTreeException if a case-insensitive SQL collation matched a different-case menu.
+     *
+     * When $lockingRead is true inside a MySQL/MariaDB transaction, appends FOR UPDATE so InnoDB
+     * performs a current read instead of a stale REPEATABLE READ MVCC snapshot read.
+     */
+    private function findExactRowIdOrRejectCaseCollision(string $code, string $localeKey, bool $lockingRead = false): int|string|null
+    {
+        $sql = sprintf('SELECT id, code, locale FROM %s WHERE code = :code AND locale = :locale', $this->tableName());
+        if (
+            $lockingRead
+            && $this->connection->isTransactionActive()
+            && $this->connection->getDatabasePlatform() instanceof AbstractMySQLPlatform
+        ) {
+            $sql .= ' FOR UPDATE';
+        }
+
+        $rows = $this->connection->fetchAllAssociative(
+            $sql,
+            ['code' => $code, 'locale' => $localeKey],
+        );
+
+        foreach ($rows as $row) {
+            if (($row['code'] ?? null) === $code && $this->normalizeRowLocale($row) === $localeKey && (is_int($row['id'] ?? null) || is_string($row['id'] ?? null))) {
+                return $row['id'];
+            }
+        }
+
+        if ($rows !== []) {
+            throw new InvalidMenuTreeException(sprintf('Menu "%s" collides with an existing record that differs only by letter case in this database collation.', $code));
+        }
+
+        return null;
+    }
+
+    /**
+     * Normalizes nullable DB locale values so Oracle (which treats '' as NULL) matches global menus safely.
+     *
+     * @param array<string, mixed> $row
+     */
+    private function normalizeRowLocale(array $row): string
+    {
+        $raw = $row['locale'] ?? null;
+
+        return is_string($raw) ? $raw : '';
+    }
+
+    private function jsonEncodeFlags(): int
+    {
+        // SQL Server maps Types::TEXT to non-Unicode VARCHAR(MAX); use lossless ASCII \uXXXX escapes there.
+        if ($this->connection->getDatabasePlatform() instanceof SQLServerPlatform) {
+            return \JSON_THROW_ON_ERROR;
+        }
+
+        return \JSON_UNESCAPED_UNICODE | \JSON_THROW_ON_ERROR;
+    }
+
+    private function releaseSavepointSafely(string $savepoint): void
+    {
+        try {
+            $this->connection->releaseSavepoint($savepoint);
+        } catch (\Throwable) {
+            // Non-transactional DDL platforms (MySQL/MariaDB, Oracle) may have implicitly committed
+            // the outer transaction earlier, invalidating savepoints while DBAL still tracks nesting.
+        }
+    }
+
+    private function rollbackAndReleaseSavepoint(string $savepoint): void
+    {
+        try {
+            $this->connection->rollbackSavepoint($savepoint);
+        } catch (\Throwable) {
+            return;
+        }
+
+        $this->releaseSavepointSafely($savepoint);
     }
 
     /**

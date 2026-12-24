@@ -16,6 +16,7 @@ use Symfony\Component\Form\Extension\Core\Type\HiddenType;
 use Symfony\Component\Form\FormBuilderInterface;
 use Symfony\Component\Form\FormInterface;
 use Symfony\Component\Form\FormView;
+use Symfony\Component\OptionsResolver\Options;
 use Symfony\Component\OptionsResolver\OptionsResolver;
 
 final class MenuBuilderType extends AbstractType
@@ -62,6 +63,13 @@ final class MenuBuilderType extends AbstractType
         $resolver->setAllowedTypes('max_depth', 'int');
         $resolver->setAllowedTypes('skin', 'string');
         $resolver->setAllowedValues('return_type', ['json', 'array', 'nodes']);
+        $resolver->setNormalizer('disabled', function (Options $options, bool $value): bool {
+            if ($value) {
+                return true;
+            }
+
+            return $this->securityChecker !== null && !$this->securityChecker->canEdit();
+        });
     }
 
     public function buildView(FormView $view, FormInterface $form, array $options): void
@@ -89,13 +97,10 @@ final class MenuBuilderType extends AbstractType
         }
 
         if (is_array($modelData)) {
-            $normalized = [];
-            foreach ($modelData as $entry) {
-                $normalized[] = $entry instanceof MenuItemNode ? $entry->toArray() : $entry;
-            }
-
+            $items = array_values($modelData);
             try {
-                return json_encode($normalized, \JSON_UNESCAPED_UNICODE | \JSON_THROW_ON_ERROR);
+                // Keep MenuItemNode instances intact so jsonSerialize() preserves empty/numeric-key maps as JSON objects.
+                return json_encode($items, \JSON_UNESCAPED_UNICODE | \JSON_THROW_ON_ERROR);
             } catch (\JsonException $e) {
                 throw new TransformationFailedException('Unable to encode menu data to JSON.', 0, $e);
             }
@@ -131,13 +136,12 @@ final class MenuBuilderType extends AbstractType
             return $nodes;
         }
 
-        $normalized = $this->serializer->normalizeItems($nodes);
         if ($returnType === 'array') {
-            return $normalized;
+            return $this->serializer->normalizeItems($nodes);
         }
 
         try {
-            return json_encode($normalized, \JSON_UNESCAPED_UNICODE | \JSON_THROW_ON_ERROR);
+            return json_encode($nodes, \JSON_UNESCAPED_UNICODE | \JSON_THROW_ON_ERROR);
         } catch (\JsonException $e) {
             throw new TransformationFailedException('Unable to serialize validated menu JSON.', 0, $e);
         }

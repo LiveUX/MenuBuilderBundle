@@ -36,6 +36,13 @@ final class MenuSourcePass implements CompilerPassInterface
                 }
 
                 $rawPriority = $attributes['priority'] ?? null;
+                if (is_string($rawPriority) && str_contains($rawPriority, '%')) {
+                    try {
+                        $rawPriority = $container->getParameterBag()->resolveValue($rawPriority);
+                    } catch (\Throwable) {
+                        // Keep unresolved placeholder untouched if parameter is dynamic/env.
+                    }
+                }
                 $parsedPriority = null;
                 if (is_int($rawPriority)) {
                     $parsedPriority = $rawPriority;

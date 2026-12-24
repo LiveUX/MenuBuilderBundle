@@ -62,8 +62,11 @@ final class ExportMenuCommand extends Command
         }
 
         $payload = $menu->toArray();
+        $payload['items'] = $menu->items;
         if (!$includeMetadata) {
             unset($payload['metadata']);
+        } elseif (isset($payload['metadata']) && is_array($payload['metadata'])) {
+            $payload['metadata'] = (object) $payload['metadata'];
         }
 
         $json = json_encode($payload, \JSON_PRETTY_PRINT | \JSON_UNESCAPED_UNICODE | \JSON_THROW_ON_ERROR);
@@ -85,13 +88,14 @@ final class ExportMenuCommand extends Command
         bool $restrictPermissions,
         OutputInterface $output,
     ): int {
-        if (str_contains($outputFile, '://')) {
-            $output->writeln('<error>Stream wrappers are not allowed in --output path.</error>');
+        if (str_contains($outputFile, "\0") || str_contains($outputFile, '://')) {
+            $output->writeln('<error>Invalid --output path (stream wrappers and NUL bytes are not allowed).</error>');
 
             return Command::FAILURE;
         }
 
-        if (is_link($outputFile)) {
+        $normalizedOutput = rtrim($outputFile, '/\\');
+        if ($normalizedOutput === '' || is_link($normalizedOutput)) {
             $output->writeln(sprintf('<error>Refusing to write to symlink "%s".</error>', OutputFormatter::escape($outputFile)));
 
             return Command::FAILURE;
@@ -136,7 +140,14 @@ final class ExportMenuCommand extends Command
             return Command::FAILURE;
         }
 
-        if (!@rename($tmpPath, $outputFile)) {
+        $renamed = @rename($tmpPath, $outputFile);
+        if (!$renamed && \DIRECTORY_SEPARATOR === '\\') {
+            for ($attempt = 0; $attempt < 5 && !$renamed; ++$attempt) {
+                usleep(10_000);
+                $renamed = @rename($tmpPath, $outputFile);
+            }
+        }
+        if (!$renamed) {
             @unlink($tmpPath);
             $output->writeln(sprintf('<error>Failed to atomically save "%s".</error>', OutputFormatter::escape($outputFile)));
 
@@ -151,7 +162,9 @@ final class ExportMenuCommand extends Command
     private function writeTempFile(string $tmpPath, string $content, bool $restrictPermissions): bool
     {
         if (!$restrictPermissions) {
-            return @file_put_contents($tmpPath, $content, \LOCK_EX) !== false;
+            $written = @file_put_contents($tmpPath, $content, \LOCK_EX);
+
+            return $written !== false && $written === \strlen($content);
         }
 
         $previousUmask = umask(0077);
@@ -170,11 +183,19 @@ final class ExportMenuCommand extends Command
             if (!flock($handle, \LOCK_EX)) {
                 return false;
             }
-            $written = fwrite($handle, $content);
+            $total = \strlen($content);
+            $offset = 0;
+            while ($offset < $total) {
+                $chunk = fwrite($handle, substr($content, $offset));
+                if ($chunk === false || $chunk === 0) {
+                    return false;
+                }
+                $offset += $chunk;
+            }
             fflush($handle);
             flock($handle, \LOCK_UN);
 
-            return $written !== false && $written === strlen($content);
+            return true;
         } finally {
             fclose($handle);
         }

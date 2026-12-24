@@ -14,12 +14,14 @@ use Symfony\UX\Icons\IconFinderInterface;
  */
 final readonly class MenuIconFinder implements IconFinderInterface
 {
-    private const string PREFIXED_ICON_PATTERN = '/^[a-z0-9][a-z0-9_-]{0,39}(?::[a-z0-9][a-z0-9_-]{0,79})+\z/';
+    private const string PREFIXED_ICON_PATTERN = '/^[a-z0-9][a-z0-9_-]{0,39}(?::[a-z0-9][a-z0-9_-]{0,79})+\z/i';
+    private const string LOCKABLE_ICON_PATTERN = '/^[a-z0-9][a-z0-9-]{0,39}:[a-z0-9][a-z0-9-]{0,79}\z/i';
     private const string LOCAL_ICON_PATTERN = '/^[a-z0-9][a-z0-9_-]{0,79}\z/i';
     private const int MAX_RAW_DEPTH = 12;
 
     public function __construct(
         private MenuStorageInterface $storage,
+        private ?string $iconDir = null,
     ) {
     }
 
@@ -44,12 +46,12 @@ final readonly class MenuIconFinder implements IconFinderInterface
             }
         }
 
-        return array_keys($found);
+        return array_values($found);
     }
 
     /**
-     * @param list<MenuItemNode>  $nodes
-     * @param array<string, bool> $found
+     * @param list<MenuItemNode>        $nodes
+     * @param array<int|string, string> $found
      */
     private function collectFromNodes(array $nodes, array &$found): void
     {
@@ -62,30 +64,34 @@ final readonly class MenuIconFinder implements IconFinderInterface
     }
 
     /**
-     * @param array<mixed, mixed> $rawItems
-     * @param array<string, bool> $found
+     * @param array<mixed, mixed>       $rawItems
+     * @param array<int|string, string> $found
      */
-    private function collectFromRaw(array $rawItems, array &$found, int $depth): void
+    private function collectFromRaw(array $rawItems, array &$found, int $depth, int &$scanned = 0): void
     {
-        if ($depth > self::MAX_RAW_DEPTH) {
+        if ($depth > self::MAX_RAW_DEPTH || $scanned >= 2000) {
             return;
         }
 
         foreach ($rawItems as $raw) {
+            if ($scanned >= 2000) {
+                return;
+            }
             if (!is_array($raw)) {
                 continue;
             }
+            ++$scanned;
             if (isset($raw['icon']) && is_string($raw['icon'])) {
                 $this->registerIfValid($raw['icon'], $found);
             }
             if (isset($raw['children']) && is_array($raw['children'])) {
-                $this->collectFromRaw($raw['children'], $found, $depth + 1);
+                $this->collectFromRaw($raw['children'], $found, $depth + 1, $scanned);
             }
         }
     }
 
     /**
-     * @param array<string, bool> $found
+     * @param array<int|string, string> $found
      */
     private function registerIfValid(?string $icon, array &$found): void
     {
@@ -99,9 +105,24 @@ final readonly class MenuIconFinder implements IconFinderInterface
         }
 
         if (str_contains($trimmed, ':')) {
-            $normalized = strtolower($trimmed);
-            if (preg_match(self::PREFIXED_ICON_PATTERN, $normalized) === 1) {
-                $found[$normalized] = true;
+            if (preg_match(self::PREFIXED_ICON_PATTERN, $trimmed) === 1) {
+                foreach (explode(':', $trimmed) as $seg) {
+                    if (preg_match('/^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])\z/i', $seg) === 1) {
+                        return;
+                    }
+                }
+                $canonical = $trimmed;
+                $lower = strtolower($trimmed);
+                if (
+                    $lower !== $trimmed
+                    && preg_match(self::LOCKABLE_ICON_PATTERN, $trimmed) === 1
+                    && !$this->hasExactLocalSvgFile($trimmed)
+                ) {
+                    // Normalize mixed-case remote Iconify names (e.g. Lucide:Home -> lucide:home)
+                    // so `bin/console ux:icons:lock` & `ux:icons:warm-cache` match Iconify sets.
+                    $canonical = $lower;
+                }
+                $found[$canonical] = $canonical;
             }
 
             return;
@@ -112,8 +133,51 @@ final readonly class MenuIconFinder implements IconFinderInterface
             return;
         }
 
-        if (preg_match(self::LOCAL_ICON_PATTERN, $trimmed) === 1) {
-            $found[$trimmed] = true;
+        if (
+            preg_match(self::LOCAL_ICON_PATTERN, $trimmed) === 1
+            && preg_match('/^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])\z/i', $trimmed) !== 1
+        ) {
+            $found[$trimmed] = $trimmed;
         }
+    }
+
+    private function hasExactLocalSvgFile(string $prefixedIcon): bool
+    {
+        if ($this->iconDir === null || trim($this->iconDir) === '') {
+            return false;
+        }
+
+        $normalizedIconDir = rtrim($this->iconDir, '/\\');
+        $normalizedIconDir = $normalizedIconDir !== '' ? $normalizedIconDir : $this->iconDir;
+        if (is_link($normalizedIconDir) || !is_dir($normalizedIconDir)) {
+            return false;
+        }
+
+        $segments = explode(':', $prefixedIcon);
+        $cursor = $normalizedIconDir;
+        $lastIndex = \count($segments) - 1;
+        foreach ($segments as $index => $segment) {
+            $cursor .= '/' . ($index === $lastIndex ? $segment . '.svg' : $segment);
+            if (is_link($cursor)) {
+                return false;
+            }
+        }
+
+        if (!is_file($cursor)) {
+            return false;
+        }
+
+        $realBase = realpath($normalizedIconDir);
+        $realFile = realpath($cursor);
+        if ($realBase === false || $realFile === false) {
+            return false;
+        }
+
+        $normalizedBase = rtrim(str_replace('\\', '/', $realBase), '/');
+        $normalizedFile = str_replace('\\', '/', $realFile);
+        $expectedRelative = implode('/', $segments) . '.svg';
+
+        return str_starts_with($normalizedFile, $normalizedBase . '/')
+            && substr($normalizedFile, \strlen($normalizedBase) + 1) === $expectedRelative;
     }
 }

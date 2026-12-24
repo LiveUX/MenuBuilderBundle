@@ -11,7 +11,7 @@ Welcome! This documentation is written so you can go from **zero to a production
 3. **[Menu Sources & Dynamic Trees](03-menu-sources.md)**
    How to connect your own Symfony entities (Categories, Pages, Products, Blog Posts) so editors can pick them with live search, import whole subtrees, or auto-sync dynamic nodes.
 4. **[Rendering Menus & Templates](04-rendering-and-templates.md)**
-   Display your menus anywhere with `liveux_menu()` using 5 built-in presets (`navbar`, `mega`, `footer`, `sidebar`, `mobile`), breadcrumbs with Schema.org JSON-LD, HTTP ETag caching, and custom Twig templates.
+   Display your menus anywhere with `liveux_menu()` using 5 built-in presets (`navbar`, `mega`, `footer`, `mobile_accordion`, `sitemap`), breadcrumbs with Schema.org JSON-LD, HTTP ETag caching, and custom Twig templates.
 5. **[Editor Features & Workflows](05-editor-features-and-workflows.md)**
    Managing 100+ menus with the searchable switcher, drag-and-drop nesting, multi-language editing, Draft/Publish & Revision Diffs, Live Preview simulator, conditional visibility, and Symfony Form integration.
 6. **[Optional Bridges & CLI Commands](06-bridges-and-cli.md)**

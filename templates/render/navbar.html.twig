@@ -6,7 +6,8 @@
             {% if item.type == 'divider' %}
                 <li class="lmb-nav-divider {{ item.cssClass }}{{ visClasses }}" role="separator"></li>
             {% elseif item.type == 'heading' %}
-                <li class="lmb-nav-heading {{ item.cssClass }}{{ visClasses }} {{ item.children is not empty ? 'has-children' : '' }}">
+                {% set isAncestor = item.children is not empty and liveux_menu_is_active(item, true) %}
+                <li class="lmb-nav-heading {{ item.cssClass }}{{ visClasses }} {{ isAncestor ? 'is-active-ancestor' : '' }} {{ item.children is not empty ? 'has-children' : '' }}">
                     <span class="lmb-nav-heading-label">{{ lmb.icon(item) }}{{ item.label }}{{ lmb.badge(item) }}</span>
                     {% if item.children is not empty %}
                         {{ _self.render_items(item.children, level + 1) }}

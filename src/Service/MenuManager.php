@@ -23,6 +23,7 @@ use LiveUX\MenuBuilderBundle\Tree\TreeSerializer;
 use LiveUX\MenuBuilderBundle\Tree\TreeValidator;
 use LiveUX\MenuBuilderBundle\Url\ChainUrlResolver;
 use LiveUX\MenuBuilderBundle\Url\SourceEntityUrlResolver;
+use Psr\Cache\CacheItemPoolInterface;
 use Symfony\Contracts\Cache\CacheInterface;
 use Symfony\Contracts\Cache\ItemInterface;
 use Symfony\Contracts\Cache\TagAwareCacheInterface;
@@ -33,12 +34,18 @@ final class MenuManager implements ResetInterface
 {
     private const int MAX_REVISIONS = 10;
     private const int MAX_DYNAMIC_NODES = 500;
+    private const string GLOBAL_VERSION_KEY = 'liveux_mb_ver_global';
 
     /** @var array<string, list<MenuItemNode>> */
     private array $resolvedTreeMemoryCache = [];
 
     /** @var array<string, bool> */
     private array $existenceMemoryCache = [];
+
+    private ?string $globalVersionMemoryCache = null;
+
+    /** @var array<string, string> */
+    private array $menuVersionMemoryCache = [];
 
     private int $runtimeVersion = 0;
 
@@ -60,6 +67,8 @@ final class MenuManager implements ResetInterface
     {
         $this->resolvedTreeMemoryCache = [];
         $this->existenceMemoryCache = [];
+        $this->globalVersionMemoryCache = null;
+        $this->menuVersionMemoryCache = [];
         ++$this->runtimeVersion;
     }
 
@@ -71,6 +80,11 @@ final class MenuManager implements ResetInterface
     public function getSecurityCacheContextKey(): string
     {
         return $this->securityChecker->getCacheContextKey();
+    }
+
+    public function getUrlCacheContextKey(): string
+    {
+        return $this->urlResolver->getCacheContextState()['key'];
     }
 
     public function getMenu(string $code, ?string $locale = null): ?MenuDefinition
@@ -93,8 +107,14 @@ final class MenuManager implements ResetInterface
         if (array_key_exists($memKey, $this->existenceMemoryCache)) {
             return $this->existenceMemoryCache[$memKey];
         }
+        $resolvedMemKey = $memKey . "\0" . $this->urlResolver->getCacheContextState()['key'];
+        if (isset($this->resolvedTreeMemoryCache[$resolvedMemKey]) && $this->resolvedTreeMemoryCache[$resolvedMemKey] !== []) {
+            return $this->existenceMemoryCache[$memKey] = true;
+        }
 
-        $loader = fn (): bool => $this->findPublishedMenu($code, $locale) !== null;
+        $loader = fn (): bool => $this->storage instanceof DoctrineDbalMenuStorage
+            ? $this->storage->hasPublishedMenu($code, $locale)
+            : $this->findPublishedMenu($code, $locale) !== null;
 
         if ($this->cache === null || $this->cacheTtl <= 0) {
             return $this->existenceMemoryCache[$memKey] = $loader();
@@ -126,13 +146,55 @@ final class MenuManager implements ResetInterface
             return $existing;
         }
 
+        $inheritedName = $name;
+        $inheritedMaxDepth = $maxDepth;
+        $sibling = $this->findSiblingLocaleDefaults($code, $locale !== null);
+        if ($sibling !== null) {
+            $inheritedName ??= $sibling['name'];
+            $inheritedMaxDepth = min($maxDepth, max(1, $sibling['maxDepth']));
+        }
+
         return new MenuDefinition(
             code: $code,
-            name: $name ?? ucfirst(str_replace(['-', '_'], ' ', $code)),
+            name: $inheritedName ?? ucfirst(str_replace(['-', '_'], ' ', $code)),
             items: [],
-            maxDepth: $maxDepth,
+            maxDepth: $inheritedMaxDepth,
             locale: $locale,
         );
+    }
+
+    /**
+     * Resolves display name and maxDepth from an existing sibling variant of the same menu code
+     * (preferring the global variant, then any persisted locale variant).
+     *
+     * @return array{name: string, maxDepth: int}|null
+     */
+    private function findSiblingLocaleDefaults(string $code, bool $checkGlobal): ?array
+    {
+        if ($checkGlobal) {
+            $global = $this->storage->find($code, null);
+            if ($global !== null) {
+                return ['name' => $global->name, 'maxDepth' => $global->maxDepth];
+            }
+        }
+
+        if ($this->storage instanceof DoctrineDbalMenuStorage || $this->storage instanceof JsonFileMenuStorage) {
+            foreach ($this->storage->listSummaries() as $summary) {
+                if ($summary['code'] === $code) {
+                    return ['name' => $summary['name'], 'maxDepth' => $summary['maxDepth']];
+                }
+            }
+
+            return null;
+        }
+
+        foreach ($this->storage->findAll() as $menu) {
+            if ($menu->code === $code) {
+                return ['name' => $menu->name, 'maxDepth' => $menu->maxDepth];
+            }
+        }
+
+        return null;
     }
 
     /**
@@ -166,7 +228,8 @@ final class MenuManager implements ResetInterface
             throw new MenuVersionConflictException($existing->getVersionHash());
         }
 
-        $cleanName = $name !== null && trim($name) !== '' ? $this->sanitizeMenuName($name, $code) : null;
+        $sanitizedName = $name !== null && trim($name) !== '' ? $this->sanitizeMenuName($name, null) : '';
+        $cleanName = $sanitizedName !== '' ? $sanitizedName : null;
         $effectiveMaxDepth = $maxDepth ?? ($existing !== null ? $existing->maxDepth : $defaultMaxDepth);
         if ($maxDepthCeiling !== null) {
             $effectiveMaxDepth = min($maxDepthCeiling, max(1, $effectiveMaxDepth));
@@ -194,18 +257,20 @@ final class MenuManager implements ResetInterface
             name: $cleanName ?? $base->name,
             items: $nodes,
             maxDepth: $effectiveMaxDepth,
-            locale: $locale ?? $base->locale,
+            locale: $locale,
             metadata: $base->metadata,
             updatedAt: new \DateTimeImmutable(),
         );
 
-        $metadata = $this->appendRevisionSnapshot($base, $candidate, $actor);
+        $metadata = $this->appendRevisionSnapshot($base, $candidate);
         unset($metadata['neverPublished']);
         if (!$preserveDraft) {
             unset($metadata['draft']);
         }
         if ($actor !== null) {
             $metadata['lastSavedBy'] = $actor;
+        } else {
+            unset($metadata['lastSavedBy']);
         }
 
         return $this->save($candidate->withMetadata($metadata));
@@ -332,8 +397,8 @@ final class MenuManager implements ResetInterface
             return ['brokenIds' => [], 'staleLabels' => []];
         }
 
-        $this->urlResolver->warmUpForTree($nodes);
         try {
+            $this->urlResolver->warmUpForTree($nodes);
             $broken = [];
             $stale = [];
             $this->collectNodeHealth($nodes, $broken, $stale);
@@ -480,30 +545,34 @@ final class MenuManager implements ResetInterface
             updatedAt: new \DateTimeImmutable(),
         );
 
-        if ($this->storage instanceof DoctrineDbalMenuStorage || $this->storage instanceof JsonFileMenuStorage) {
-            $this->assertValidMenu($candidate);
-            $beforeEvent = new MenuBeforeSaveEvent($candidate);
-            $this->eventDispatcher?->dispatch($beforeEvent);
-            $finalMenu = $beforeEvent->getMenu();
-            if ($finalMenu !== $candidate) {
-                $finalMenu = $this->normalizeMenuLocale($finalMenu);
-                $this->assertValidMenu($finalMenu);
-                if (\strlen($finalMenu->code) > 64) {
-                    throw new InvalidMenuTreeException('Menu code cannot exceed 64 characters.');
-                }
+        $this->assertValidMenu($candidate);
+        $beforeEvent = new MenuBeforeSaveEvent($candidate);
+        $this->eventDispatcher?->dispatch($beforeEvent);
+        $finalMenu = $beforeEvent->getMenu();
+        if ($finalMenu !== $candidate) {
+            $finalMenu = $this->normalizeMenuLocale($finalMenu);
+            $this->assertValidMenu($finalMenu);
+            if (\strlen($finalMenu->code) > 64) {
+                throw new InvalidMenuTreeException('Menu code cannot exceed 64 characters.');
             }
+        }
 
+        if ($finalMenu->code !== $code && $this->hasAnyStoredMenuWithCode($finalMenu->code)) {
+            throw new MenuAlreadyExistsException($finalMenu->code);
+        }
+
+        if ($this->storage instanceof DoctrineDbalMenuStorage || $this->storage instanceof JsonFileMenuStorage) {
             if (!$this->storage->insertIfAbsent($finalMenu)) {
                 throw new MenuAlreadyExistsException($finalMenu->code);
             }
-
-            $this->invalidateCache($finalMenu->code, $finalMenu->locale);
-            $this->eventDispatcher?->dispatch(new MenuSavedEvent($finalMenu));
-
-            return $finalMenu;
+        } else {
+            $this->storage->save($finalMenu);
         }
 
-        return $this->save($candidate);
+        $this->invalidateCache($finalMenu->code, $finalMenu->locale);
+        $this->eventDispatcher?->dispatch(new MenuSavedEvent($finalMenu));
+
+        return $finalMenu;
     }
 
     /**
@@ -561,6 +630,8 @@ final class MenuManager implements ResetInterface
         $actor = $this->securityChecker->getCurrentUserIdentifier();
         if ($actor !== null) {
             $metadata['lastSavedBy'] = $actor;
+        } else {
+            unset($metadata['lastSavedBy']);
         }
 
         $updated = new MenuDefinition(
@@ -678,6 +749,46 @@ final class MenuManager implements ResetInterface
     }
 
     /**
+     * Derives locale summaries for a menu code from an already-fetched `listMenus()` array
+     * to avoid duplicate storage queries and full tree hydrations.
+     *
+     * @param list<string>                                                                                            $locales
+     * @param list<array{code: string, name: string, locale: ?string, maxDepth: int, itemCount: int, hasDraft: bool}> $menuList
+     *
+     * @return list<array{locale: string, itemCount: int, hasDraft: bool}>
+     */
+    public function deriveLocaleSummaries(string $code, array $locales, array $menuList): array
+    {
+        $this->validator->assertValidCode($code);
+
+        $byLocale = [];
+        foreach ($menuList as $entry) {
+            if ($entry['code'] === $code && is_string($entry['locale']) && $entry['locale'] !== '') {
+                $byLocale[$entry['locale']] = $entry;
+            }
+        }
+
+        $summaries = [];
+        $seen = [];
+        foreach ($locales as $locale) {
+            $trimmed = trim($locale);
+            if ($trimmed === '' || isset($seen[$trimmed])) {
+                continue;
+            }
+            $this->validator->assertValidLocale($trimmed);
+            $seen[$trimmed] = true;
+            $matched = $byLocale[$trimmed] ?? null;
+            $summaries[] = [
+                'locale' => $trimmed,
+                'itemCount' => $matched !== null ? $matched['itemCount'] : 0,
+                'hasDraft' => $matched !== null && $matched['hasDraft'],
+            ];
+        }
+
+        return $summaries;
+    }
+
+    /**
      * Scans all stored menus and returns detailed reports for menus containing broken entity links.
      *
      * @return list<array{code: string, locale: ?string, brokenItems: list<array{id: string, type: string, entityId: string, label: string}>}>
@@ -685,26 +796,36 @@ final class MenuManager implements ResetInterface
     public function checkAllMenusForBrokenLinks(): array
     {
         $reports = [];
-        foreach ($this->storage->findAll() as $menu) {
-            if ($menu->items === []) {
-                continue;
+        try {
+            $menus = $this->storage->findAll();
+            $allNodes = [];
+            foreach ($menus as $menu) {
+                foreach ($menu->items as $node) {
+                    $allNodes[] = $node;
+                }
+            }
+            if ($allNodes !== []) {
+                $this->urlResolver->warmUpForTree($allNodes);
             }
 
-            $this->urlResolver->warmUpForTree($menu->items);
-            try {
+            foreach ($menus as $menu) {
+                if ($menu->items === []) {
+                    continue;
+                }
+
                 $brokenItems = [];
                 $this->collectBrokenItems($menu->items, $brokenItems);
-            } finally {
-                $this->urlResolver->reset();
-            }
 
-            if ($brokenItems !== []) {
-                $reports[] = [
-                    'code' => $menu->code,
-                    'locale' => $menu->locale,
-                    'brokenItems' => $brokenItems,
-                ];
+                if ($brokenItems !== []) {
+                    $reports[] = [
+                        'code' => $menu->code,
+                        'locale' => $menu->locale,
+                        'brokenItems' => $brokenItems,
+                    ];
+                }
             }
+        } finally {
+            $this->urlResolver->reset();
         }
 
         return $reports;
@@ -827,7 +948,7 @@ final class MenuManager implements ResetInterface
         $this->validator->assertValidCode($code);
         $locale = $this->normalizeLocale($locale);
 
-        $startedAt = hrtime(true);
+        $startedAt = $this->profilerRecorder !== null ? hrtime(true) : 0;
         $cacheHit = true;
         $resolvedTree = $this->getResolvedTree($code, $locale, $cacheHit);
         $filtered = $this->filterForCurrentUser($resolvedTree, new \DateTimeImmutable());
@@ -847,7 +968,7 @@ final class MenuManager implements ResetInterface
     public function invalidateCache(string $code, ?string $locale = null): void
     {
         $this->validator->assertValidCode($code);
-        $locale = $this->normalizeLocale($locale);
+        $this->normalizeLocale($locale);
 
         $prefix = $code . "\0";
         foreach (array_keys($this->resolvedTreeMemoryCache) as $memKey) {
@@ -856,22 +977,26 @@ final class MenuManager implements ResetInterface
             }
         }
         $this->clearExistenceMemoryCache($code);
+        unset($this->menuVersionMemoryCache[$code]);
         ++$this->runtimeVersion;
 
         if ($this->cache === null) {
             return;
         }
 
-        $this->cache->delete($this->versionCacheKey($code));
         if ($this->cache instanceof TagAwareCacheInterface) {
             $this->cache->invalidateTags([$this->menuCacheTag($code)]);
+        }
+
+        $rotated = $this->rotateVersionKey($this->versionCacheKey($code));
+        if ($rotated !== null) {
+            $this->menuVersionMemoryCache[$code] = $rotated;
         }
     }
 
     /**
-     * Invalidates cache entries for every stored menu (used by Doctrine entity listeners).
-     * Uses O(1) tag invalidation (0 SQL queries) when TagAwareCacheInterface is configured,
-     * and lightweight SELECT DISTINCT code on Doctrine DBAL otherwise.
+     * Invalidates cache entries for every stored menu in O(1) (0 SQL queries, 0 disk reads),
+     * including negative existence caches and deleted menu entries.
      */
     public function invalidateAllCaches(): void
     {
@@ -883,25 +1008,11 @@ final class MenuManager implements ResetInterface
 
         if ($this->cache instanceof TagAwareCacheInterface) {
             $this->cache->invalidateTags(['liveux_menu']);
-
-            return;
         }
 
-        if ($this->storage instanceof DoctrineDbalMenuStorage) {
-            foreach ($this->storage->findAllCodes() as $code) {
-                $this->cache->delete($this->versionCacheKey($code));
-            }
-
-            return;
-        }
-
-        $seen = [];
-        foreach ($this->storage->findAll() as $menu) {
-            if (isset($seen[$menu->code])) {
-                continue;
-            }
-            $seen[$menu->code] = true;
-            $this->cache->delete($this->versionCacheKey($menu->code));
+        $rotated = $this->rotateVersionKey(self::GLOBAL_VERSION_KEY);
+        if ($rotated !== null) {
+            $this->globalVersionMemoryCache = $rotated;
         }
     }
 
@@ -911,28 +1022,44 @@ final class MenuManager implements ResetInterface
     }
 
     /**
-     * Returns a compact, cache-aware ETag token for HTTP caching / ESI fragment keys.
+     * Returns a compact, security- and schedule-aware ETag token for HTTP caching / ESI fragment keys.
      */
-    public function getMenuEtag(string $code, ?string $locale = null): string
+    public function getMenuEtag(string $code, ?string $locale = null, bool $varyBySecurity = true): string
     {
         $this->validator->assertValidCode($code);
         $locale = $this->normalizeLocale($locale);
 
-        if ($this->cache !== null && $this->cacheTtl > 0) {
-            $token = $this->getMenuCacheVersion($code);
-        } else {
-            $menu = $this->findPublishedMenu($code, $locale);
-            $token = $menu !== null ? $menu->getItemsHash() : 'empty';
-        }
+        $cacheHit = true;
+        $resolvedTree = $this->getResolvedTree($code, $locale, $cacheHit);
+        $now = new \DateTimeImmutable();
+        $effectiveItems = $varyBySecurity
+            ? $this->filterForCurrentUser($resolvedTree, $now)
+            : $this->filterBySchedule($resolvedTree, $now);
 
-        return 'lmb-' . substr(hash('sha256', $code . "\0" . ($locale ?? '*') . "\0" . $token), 0, 16);
+        $versionToken = ($this->cache !== null && $this->cacheTtl > 0) ? $this->getMenuCacheVersion($code) : '';
+        $securityContext = $varyBySecurity ? $this->securityChecker->getStableCacheContextKey() : 'public';
+        $payload = json_encode(
+            array_map(static fn (MenuItemNode $node): array => $node->toArray(), $effectiveItems),
+            \JSON_UNESCAPED_UNICODE | \JSON_INVALID_UTF8_SUBSTITUTE | \JSON_THROW_ON_ERROR,
+        );
+
+        return 'lmb-' . substr(hash('sha256', $code . "\0" . ($locale ?? '*') . "\0" . $versionToken . "\0" . $securityContext . "\0" . $payload), 0, 16);
     }
 
     private function normalizeLocale(?string $locale): ?string
     {
-        $this->validator->assertValidLocale($locale);
+        if ($locale === null) {
+            return null;
+        }
 
-        return $locale !== null && trim($locale) !== '' ? trim($locale) : null;
+        $trimmed = trim($locale);
+        if ($trimmed === '') {
+            return null;
+        }
+
+        $this->validator->assertValidLocale($trimmed);
+
+        return $trimmed;
     }
 
     private function normalizeMenuLocale(MenuDefinition $menu): MenuDefinition
@@ -1062,7 +1189,8 @@ final class MenuManager implements ResetInterface
      */
     private function getResolvedTree(string $code, ?string $locale, bool &$cacheHit): array
     {
-        $memKey = $code . "\0" . ($locale ?? '*');
+        $ctxState = $this->urlResolver->getCacheContextState();
+        $memKey = $code . "\0" . ($locale ?? '*') . "\0" . $ctxState['key'];
         if (array_key_exists($memKey, $this->resolvedTreeMemoryCache)) {
             $cacheHit = true;
 
@@ -1081,21 +1209,24 @@ final class MenuManager implements ResetInterface
                 return [];
             }
 
-            $expandedItems = $this->expandDynamicNodes($visibleItems, $menu->maxDepth);
-            $this->urlResolver->warmUpForTree($expandedItems);
+            // Resolve static items first so deleted dynamic parents are pruned before querying dynamic children,
+            // and keep expandDynamicNodes inside the finally reset block so any route/entity lookups are cleared.
             try {
-                return $this->resolveUrls($expandedItems);
+                $this->urlResolver->warmUpForTree($visibleItems);
+                $resolvedStatic = $this->resolveUrls($visibleItems);
+
+                return $this->expandDynamicNodes($resolvedStatic, $menu->maxDepth);
             } finally {
                 $this->urlResolver->reset();
             }
         };
 
-        if ($this->cache === null || $this->cacheTtl <= 0) {
+        if ($this->cache === null || $this->cacheTtl <= 0 || !$ctxState['cacheable']) {
             return $this->resolvedTreeMemoryCache[$memKey] = $loader();
         }
 
         $version = $this->getMenuCacheVersion($code);
-        $cacheKey = $this->resolvedCacheKey($code, $locale, $version);
+        $cacheKey = $this->resolvedCacheKey($code, $locale, $version, $ctxState['key']);
 
         /** @var list<MenuItemNode> $result */
         $result = $this->cache->get($cacheKey, function (ItemInterface $item) use ($loader, $code): array {
@@ -1116,17 +1247,58 @@ final class MenuManager implements ResetInterface
             return 'v0';
         }
 
-        /** @var string $version */
-        $version = $this->cache->get($this->versionCacheKey($code), function (ItemInterface $item) use ($code): string {
-            $item->expiresAfter($this->cacheTtl > 0 ? $this->cacheTtl * 24 : 86400);
-            if ($this->cache instanceof TagAwareCacheInterface) {
-                $item->tag(['liveux_menu', $this->menuCacheTag($code)]);
+        $versionTtl = $this->versionTtl();
+        if ($this->globalVersionMemoryCache === null) {
+            /** @var string $globalVersion */
+            $globalVersion = $this->cache->get(self::GLOBAL_VERSION_KEY, static function (ItemInterface $item) use ($versionTtl): string {
+                $item->expiresAfter($versionTtl);
+
+                return bin2hex(random_bytes(6));
+            }, 0.0);
+            $this->globalVersionMemoryCache = $globalVersion;
+        }
+
+        if (!isset($this->menuVersionMemoryCache[$code])) {
+            /** @var string $version */
+            $version = $this->cache->get($this->versionCacheKey($code), static function (ItemInterface $item) use ($versionTtl): string {
+                $item->expiresAfter($versionTtl);
+
+                return bin2hex(random_bytes(6));
+            }, 0.0);
+            $this->menuVersionMemoryCache[$code] = $version;
+        }
+
+        return $this->globalVersionMemoryCache . ':' . $this->menuVersionMemoryCache[$code];
+    }
+
+    private function versionTtl(): int
+    {
+        if ($this->cacheTtl <= 0) {
+            return 86400;
+        }
+
+        return min(86400 * 30, $this->cacheTtl > 108000 ? 86400 * 30 : $this->cacheTtl * 24);
+    }
+
+    /**
+     * Atomically replaces a version key when backed by PSR-6 so concurrent workers immediately
+     * converge on one fresh token instead of racing on a deleted key; falls back to delete().
+     */
+    private function rotateVersionKey(string $key): ?string
+    {
+        if ($this->cache instanceof CacheItemPoolInterface) {
+            $newToken = bin2hex(random_bytes(6));
+            $item = $this->cache->getItem($key);
+            $item->set($newToken);
+            $item->expiresAfter($this->versionTtl());
+            if ($this->cache->save($item)) {
+                return $newToken;
             }
+        }
 
-            return bin2hex(random_bytes(6));
-        });
+        $this->cache?->delete($key);
 
-        return $version;
+        return null;
     }
 
     /**
@@ -1143,7 +1315,7 @@ final class MenuManager implements ResetInterface
             }
 
             $children = $node->children !== [] ? $this->pruneHidden($node->children) : [];
-            $visible[] = $node->withChildren($children);
+            $visible[] = $children === $node->children ? $node : $node->withChildren($children);
         }
 
         return $visible;
@@ -1161,8 +1333,9 @@ final class MenuManager implements ResetInterface
         }
 
         $remainingBudget = self::MAX_DYNAMIC_NODES;
+        $scanBudget = self::MAX_DYNAMIC_NODES * 2;
 
-        return $this->expandDynamicLevel($nodes, $maxDepth, 1, $remainingBudget);
+        return $this->expandDynamicLevel($nodes, $maxDepth, 1, $remainingBudget, $scanBudget);
     }
 
     /**
@@ -1170,16 +1343,16 @@ final class MenuManager implements ResetInterface
      *
      * @return list<MenuItemNode>
      */
-    private function expandDynamicLevel(array $nodes, int $maxDepth, int $currentDepth, int &$remainingBudget): array
+    private function expandDynamicLevel(array $nodes, int $maxDepth, int $currentDepth, int &$remainingBudget, int &$scanBudget): array
     {
         $expanded = [];
         foreach ($nodes as $node) {
             $manualChildren = $node->children !== []
-                ? $this->expandDynamicLevel($node->children, $maxDepth, $currentDepth + 1, $remainingBudget)
+                ? $this->expandDynamicLevel($node->children, $maxDepth, $currentDepth + 1, $remainingBudget, $scanBudget)
                 : [];
 
             $remainingDepth = $maxDepth - $currentDepth;
-            if ($remainingDepth > 0 && $remainingBudget > 0 && $node->dynamic && $this->sourceRegistry !== null && $this->sourceRegistry->has($node->type)) {
+            if ($remainingDepth > 0 && $remainingBudget > 0 && $scanBudget > 0 && $node->dynamic && $this->sourceRegistry !== null && $this->sourceRegistry->has($node->type)) {
                 $source = $this->sourceRegistry->get($node->type);
                 if ($source instanceof DynamicMenuSourceInterface) {
                     try {
@@ -1187,34 +1360,45 @@ final class MenuManager implements ResetInterface
                     } catch (\Throwable) {
                         $rawDynamic = [];
                     }
-                    $dynamicChildren = $this->clampNodesDepth($rawDynamic, $remainingDepth, $remainingBudget);
+                    $nodesToWarm = [];
+                    $warmedNodeIds = [];
+                    $warmBudget = $scanBudget;
+                    $this->collectDynamicNodesNeedingResolution($rawDynamic, $remainingDepth, $warmBudget, $nodesToWarm, $warmedNodeIds);
+                    if ($nodesToWarm !== []) {
+                        $this->urlResolver->warmUpForTree($nodesToWarm);
+                    }
+                    $dynamicChildren = $this->clampNodesDepth($rawDynamic, $remainingDepth, $remainingBudget, $scanBudget, $warmedNodeIds);
                     $mergedChildren = array_merge($dynamicChildren, $manualChildren);
-                    $expanded[] = $node->withChildren($mergedChildren);
+                    $expanded[] = $mergedChildren === $node->children ? $node : $node->withChildren($mergedChildren);
                     continue;
                 }
             }
 
-            $expanded[] = $node->withChildren($manualChildren);
+            $expanded[] = $manualChildren === $node->children ? $node : $node->withChildren($manualChildren);
         }
 
         return $expanded;
     }
 
     /**
-     * Enforces both depth ceiling and total dynamic node budget so a misbehaving source
-     * can never violate maxDepth or exhaust memory/cache with unbounded dynamic trees.
+     * Collects dynamic nodes that lack an explicit URL and reference an entity ID so they can
+     * be batch-warmed in one query instead of triggering per-node N+1 queries.
      *
      * @param list<MenuItemNode> $nodes
-     *
-     * @return list<MenuItemNode>
+     * @param list<MenuItemNode> $collector
+     * @param array<int, true>   $warmedNodeIds
      */
-    private function clampNodesDepth(array $nodes, int $maxLevels, int &$remainingBudget): array
-    {
+    private function collectDynamicNodesNeedingResolution(
+        array $nodes,
+        int $maxLevels,
+        int &$remainingBudget,
+        array &$collector,
+        array &$warmedNodeIds,
+    ): void {
         if ($maxLevels <= 0 || $remainingBudget <= 0) {
-            return [];
+            return;
         }
 
-        $clamped = [];
         foreach ($nodes as $node) {
             if (!$node->visible) {
                 continue;
@@ -1223,10 +1407,127 @@ final class MenuManager implements ResetInterface
                 break;
             }
             --$remainingBudget;
-            $children = ($maxLevels > 1 && $remainingBudget > 0 && $node->children !== [])
-                ? $this->clampNodesDepth($node->children, $maxLevels - 1, $remainingBudget)
+            if ($this->needsEntityWarmup($node)) {
+                $warmedNodeIds[spl_object_id($node)] = true;
+                $collector[] = $node->children === [] ? $node : $node->withChildren([]);
+            }
+            if ($maxLevels > 1 && $remainingBudget > 0 && $node->children !== []) {
+                $this->collectDynamicNodesNeedingResolution($node->children, $maxLevels - 1, $remainingBudget, $collector, $warmedNodeIds);
+            }
+        }
+    }
+
+    private function needsEntityWarmup(MenuItemNode $node): bool
+    {
+        return $node->type !== 'divider'
+            && $node->type !== 'heading'
+            && $node->url === ''
+            && $node->entityId !== null
+            && $node->entityId !== '';
+    }
+
+    /**
+     * Batch-warms remaining visible sibling nodes at the current level up to $scanBudget
+     * whenever pre-order warmup stopped early due to skipped unresolved subtrees.
+     *
+     * @param list<MenuItemNode> $nodes
+     * @param array<int, true>   $warmedNodeIds
+     */
+    private function warmRemainingLevelSlice(array $nodes, int $startIndex, int $scanBudget, array &$warmedNodeIds): void
+    {
+        if ($scanBudget <= 0) {
+            return;
+        }
+
+        $sliceToWarm = [];
+        $limit = $scanBudget;
+        $count = \count($nodes);
+        for ($i = $startIndex; $i < $count && $limit > 0; ++$i) {
+            $candidate = $nodes[$i];
+            if (!$candidate->visible) {
+                continue;
+            }
+            --$limit;
+            $oid = spl_object_id($candidate);
+            if (!isset($warmedNodeIds[$oid]) && $this->needsEntityWarmup($candidate)) {
+                $warmedNodeIds[$oid] = true;
+                $sliceToWarm[] = $candidate->children === [] ? $candidate : $candidate->withChildren([]);
+            }
+        }
+
+        if ($sliceToWarm !== []) {
+            $this->urlResolver->warmUpForTree($sliceToWarm);
+        }
+    }
+
+    /**
+     * Enforces depth ceiling, emitted dynamic node budget, and total candidate scan budget so a
+     * misbehaving source can never trigger N+1 SQL queries or exhaust memory/CPU with unresolved trees.
+     *
+     * @param list<MenuItemNode> $nodes
+     * @param array<int, true>   $warmedNodeIds
+     *
+     * @return list<MenuItemNode>
+     */
+    private function clampNodesDepth(
+        array $nodes,
+        int $maxLevels,
+        int &$remainingBudget,
+        int &$scanBudget,
+        array &$warmedNodeIds,
+    ): array {
+        if ($maxLevels <= 0 || $remainingBudget <= 0 || $scanBudget <= 0) {
+            return [];
+        }
+
+        $clamped = [];
+        foreach ($nodes as $index => $node) {
+            if (!$node->visible) {
+                continue;
+            }
+            if ($remainingBudget <= 0 || $scanBudget <= 0) {
+                break;
+            }
+
+            if ($this->needsEntityWarmup($node) && !isset($warmedNodeIds[spl_object_id($node)])) {
+                $this->warmRemainingLevelSlice($nodes, $index, $scanBudget, $warmedNodeIds);
+            }
+            --$scanBudget;
+
+            if ($node->type === 'divider' || $node->type === 'heading') {
+                $sanitizedUrl = '';
+                $resolvedViaResolver = false;
+            } else {
+                $resolvedViaResolver = $node->url === '';
+                $rawUrl = $resolvedViaResolver ? $this->urlResolver->resolve($node) : $node->url;
+                if ($rawUrl === SourceEntityUrlResolver::UNRESOLVED_SENTINEL) {
+                    continue;
+                }
+                $sanitizedUrl = $this->sanitizeResolvedUrl($rawUrl);
+            }
+
+            --$remainingBudget;
+            $children = ($maxLevels > 1 && $remainingBudget > 0 && $scanBudget > 0 && $node->children !== [])
+                ? $this->clampNodesDepth($node->children, $maxLevels - 1, $remainingBudget, $scanBudget, $warmedNodeIds)
                 : [];
-            $clamped[] = $node->withChildren($children);
+            $resolvedNode = $sanitizedUrl === $node->url ? $node : $node->withResolvedUrl($sanitizedUrl);
+            if ($children !== $resolvedNode->children) {
+                $resolvedNode = $resolvedNode->withChildren($children);
+            }
+            if ($resolvedViaResolver && $node->syncLabel) {
+                $freshLabel = $this->urlResolver->resolveFreshLabel($node);
+                if ($freshLabel !== null && $freshLabel !== '' && $freshLabel !== $resolvedNode->label) {
+                    $resolvedNode = $resolvedNode->withLabel($freshLabel);
+                }
+            }
+            if ($resolvedViaResolver && $node->syncBadge && $this->urlResolver->isEntityBacked($node)) {
+                $freshBadge = $this->urlResolver->resolveFreshBadge($node);
+                $nextBadge = $freshBadge !== null && $freshBadge !== '' ? $freshBadge : null;
+                if ($nextBadge !== $resolvedNode->badge) {
+                    $resolvedNode = $resolvedNode->withBadge($nextBadge);
+                }
+            }
+            $clamped[] = $resolvedNode;
         }
 
         return $clamped;
@@ -1243,7 +1544,11 @@ final class MenuManager implements ResetInterface
         foreach ($nodes as $node) {
             if ($node->type === 'divider' || $node->type === 'heading') {
                 $children = $node->children !== [] ? $this->resolveUrls($node->children) : [];
-                $resolved[] = $node->withResolvedUrl('')->withChildren($children);
+                $resolvedNode = $node->url === '' ? $node : $node->withResolvedUrl('');
+                if ($children !== $resolvedNode->children) {
+                    $resolvedNode = $resolvedNode->withChildren($children);
+                }
+                $resolved[] = $resolvedNode;
                 continue;
             }
 
@@ -1255,18 +1560,24 @@ final class MenuManager implements ResetInterface
 
             $url = $this->sanitizeResolvedUrl($rawUrl);
             $children = $node->children !== [] ? $this->resolveUrls($node->children) : [];
-            $resolvedNode = $node->withResolvedUrl($url)->withChildren($children);
+            $resolvedNode = $url === $node->url ? $node : $node->withResolvedUrl($url);
+            if ($children !== $resolvedNode->children) {
+                $resolvedNode = $resolvedNode->withChildren($children);
+            }
 
             if ($node->syncLabel) {
                 $freshLabel = $this->urlResolver->resolveFreshLabel($node);
-                if ($freshLabel !== null && $freshLabel !== '') {
+                if ($freshLabel !== null && $freshLabel !== '' && $freshLabel !== $resolvedNode->label) {
                     $resolvedNode = $resolvedNode->withLabel($freshLabel);
                 }
             }
 
             if ($node->syncBadge && $this->urlResolver->isEntityBacked($node)) {
                 $freshBadge = $this->urlResolver->resolveFreshBadge($node);
-                $resolvedNode = $resolvedNode->withBadge($freshBadge !== null && $freshBadge !== '' ? $freshBadge : null);
+                $nextBadge = $freshBadge !== null && $freshBadge !== '' ? $freshBadge : null;
+                if ($nextBadge !== $resolvedNode->badge) {
+                    $resolvedNode = $resolvedNode->withBadge($nextBadge);
+                }
             }
 
             $resolved[] = $resolvedNode;
@@ -1278,11 +1589,30 @@ final class MenuManager implements ResetInterface
     private function sanitizeResolvedUrl(string $url): string
     {
         $trimmed = trim($url);
-        if ($trimmed === '' || !TreeValidator::isSafeUrl($trimmed)) {
+        if ($trimmed === '' || $trimmed === SourceEntityUrlResolver::UNRESOLVED_SENTINEL || !TreeValidator::isSafeUrl($trimmed)) {
             return '#';
         }
 
         return $trimmed;
+    }
+
+    /**
+     * @param list<MenuItemNode> $nodes
+     *
+     * @return list<MenuItemNode>
+     */
+    private function filterBySchedule(array $nodes, \DateTimeImmutable $now): array
+    {
+        $visible = [];
+        foreach ($nodes as $node) {
+            if (!$this->securityChecker->isNodeWithinSchedule($node, $now)) {
+                continue;
+            }
+            $children = $node->children !== [] ? $this->filterBySchedule($node->children, $now) : [];
+            $visible[] = $children === $node->children ? $node : $node->withChildren($children);
+        }
+
+        return $visible;
     }
 
     /**
@@ -1299,7 +1629,7 @@ final class MenuManager implements ResetInterface
             }
 
             $children = $node->children !== [] ? $this->filterForCurrentUser($node->children, $now) : [];
-            $visible[] = $node->withChildren($children);
+            $visible[] = $children === $node->children ? $node : $node->withChildren($children);
         }
 
         return $visible;
@@ -1317,9 +1647,9 @@ final class MenuManager implements ResetInterface
         return 'liveux_menu_' . (is_string($safe) && $safe !== '' ? $safe : 'default');
     }
 
-    private function resolvedCacheKey(string $code, ?string $locale, string $version): string
+    private function resolvedCacheKey(string $code, ?string $locale, string $version, string $contextKey = ''): string
     {
-        $hash = substr(hash('sha256', $code . "\0" . ($locale ?? '*') . "\0" . $version), 0, 32);
+        $hash = substr(hash('sha256', $code . "\0" . ($locale ?? '*') . "\0" . $version . "\0" . $contextKey), 0, 32);
 
         return 'liveux_mb_tree_' . $hash;
     }
@@ -1327,10 +1657,14 @@ final class MenuManager implements ResetInterface
     /**
      * @return array<string, mixed>
      */
-    private function appendRevisionSnapshot(MenuDefinition $previous, MenuDefinition $next, ?string $savedBy = null): array
+    private function appendRevisionSnapshot(MenuDefinition $previous, MenuDefinition $next): array
     {
         $metadata = $previous->metadata;
-        if ($previous->items === [] || $previous->getItemsHash() === $next->getItemsHash()) {
+        if ($previous->items === []) {
+            return $metadata;
+        }
+        $previousHash = $previous->getItemsHash();
+        if ($previousHash === $next->getItemsHash()) {
             return $metadata;
         }
 
@@ -1349,9 +1683,9 @@ final class MenuManager implements ResetInterface
         array_unshift($revisions, [
             'id' => 'rev_' . bin2hex(random_bytes(5)),
             'savedAt' => ($previous->updatedAt ?? new \DateTimeImmutable())->format(\DateTimeInterface::ATOM),
-            'savedBy' => $prevAuthor ?? $savedBy,
+            'savedBy' => $prevAuthor,
             'itemCount' => $this->countTreeNodes($previous->items),
-            'version' => $previous->getItemsHash(),
+            'version' => $previousHash,
             'items' => $this->serializer->normalizeItems($previous->items),
         ]);
 
@@ -1368,7 +1702,7 @@ final class MenuManager implements ResetInterface
     private function collectNodeHealth(array $nodes, array &$broken, array &$stale): void
     {
         foreach ($nodes as $node) {
-            if ($node->entityId !== null && $node->entityId !== '') {
+            if ($this->urlResolver->isEntityBacked($node)) {
                 $resolved = $this->urlResolver->resolve($node);
                 if ($resolved === SourceEntityUrlResolver::UNRESOLVED_SENTINEL) {
                     $broken[] = $node->id;
@@ -1396,7 +1730,7 @@ final class MenuManager implements ResetInterface
     private function collectBrokenItems(array $nodes, array &$brokenItems): void
     {
         foreach ($nodes as $node) {
-            if ($node->entityId !== null && $node->entityId !== '') {
+            if ($node->entityId !== null && $node->entityId !== '' && $this->urlResolver->isEntityBacked($node)) {
                 $resolved = $this->urlResolver->resolve($node);
                 if ($resolved === SourceEntityUrlResolver::UNRESOLVED_SENTINEL) {
                     $brokenItems[] = [
@@ -1474,7 +1808,7 @@ final class MenuManager implements ResetInterface
             $children = $node->children !== []
                 ? $this->removeNodesByIds($node->children, $idsToRemove, $removedCount)
                 : [];
-            $kept[] = $node->withChildren($children);
+            $kept[] = $children === $node->children ? $node : $node->withChildren($children);
         }
 
         return $kept;

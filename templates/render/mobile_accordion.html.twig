@@ -1,4 +1,4 @@
-{% macro render_mobile_items(items, level) %}
+{% macro render_mobile_items(items, level, toggleLabel) %}
     {% import '@LiveUXMenuBuilder/render/_link.html.twig' as lmb %}
     <ul class="lmb-mobile-list lmb-mobile-level-{{ level }}">
         {% for item in items %}
@@ -14,14 +14,14 @@
                             <summary class="lmb-mobile-summary">
                                 <span class="lmb-mobile-heading">{{ lmb.icon(item) }}{{ item.label }}{{ lmb.badge(item) }}</span>
                             </summary>
-                            {{ _self.render_mobile_items(item.children, level + 1) }}
+                            {{ _self.render_mobile_items(item.children, level + 1, toggleLabel) }}
                         </details>
                     {% else %}
                         <div class="lmb-mobile-group-row">
                             {{ lmb.link(item, 'lmb-mobile-link') }}
                             <details class="lmb-mobile-group" {% if isCurrent or isAncestor %}open{% endif %}>
-                                <summary class="lmb-mobile-summary lmb-mobile-toggle" aria-label="{{ item.label }}"><span class="lmb-mobile-chevron" aria-hidden="true">▾</span></summary>
-                                {{ _self.render_mobile_items(item.children, level + 1) }}
+                                <summary class="lmb-mobile-summary lmb-mobile-toggle" aria-label="{{ item.label }} — {{ toggleLabel }}"><span class="lmb-mobile-chevron" aria-hidden="true">▾</span></summary>
+                                {{ _self.render_mobile_items(item.children, level + 1, toggleLabel) }}
                             </details>
                         </div>
                     {% endif %}
@@ -42,6 +42,6 @@
 
 <nav class="lmb-mobile-nav {{ options.class|default('') }}" aria-label="{{ options.aria_label|default(code) }}">
     {% if items is not empty %}
-        {{ _self.render_mobile_items(items, 1) }}
+        {{ _self.render_mobile_items(items, 1, options.toggle_label|default('submenu')) }}
     {% endif %}
 </nav>

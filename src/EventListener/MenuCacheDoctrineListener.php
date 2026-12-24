@@ -4,13 +4,16 @@ declare(strict_types=1);
 
 namespace LiveUX\MenuBuilderBundle\EventListener;
 
+use Doctrine\ORM\EntityManagerInterface;
+use Doctrine\ORM\Event\OnClearEventArgs;
+use Doctrine\ORM\Event\OnFlushEventArgs;
 use Doctrine\ORM\Event\PostFlushEventArgs;
 use Doctrine\ORM\Event\PostPersistEventArgs;
 use Doctrine\ORM\Event\PostRemoveEventArgs;
 use Doctrine\ORM\Event\PostUpdateEventArgs;
+use Doctrine\Persistence\ObjectManager;
 use Doctrine\Persistence\Proxy;
 use LiveUX\MenuBuilderBundle\Attribute\InvalidatesMenuCache;
-use LiveUX\MenuBuilderBundle\Exception\InvalidMenuTreeException;
 use LiveUX\MenuBuilderBundle\Service\MenuManager;
 use Symfony\Contracts\Service\ResetInterface;
 
@@ -21,45 +24,91 @@ final class MenuCacheDoctrineListener implements ResetInterface
      */
     private array $attributeCache = [];
 
-    private bool $pendingInvalidateAll = false;
+    /**
+     * Pending invalidations weakly keyed by ObjectManager instance so reset/discarded
+     * managers are garbage-collected cleanly and never suffer spl_object_id() reuse.
+     *
+     * @var \WeakMap<ObjectManager, array{all: bool, codes: array<int|string, string>}>
+     */
+    private \WeakMap $pendingByManager;
 
     /**
-     * @var array<string, bool>
+     * Pending invalidations for direct/unscoped calls (e.g. handleEntity()).
+     *
+     * @var array{all: bool, codes: array<int|string, string>}|null
      */
-    private array $pendingCodes = [];
+    private ?array $unscopedPending = null;
+
+    /**
+     * @var array<string, list<string>>
+     */
+    private readonly array $configuredEntities;
 
     /**
      * @param array<string, list<string>> $configuredEntities Map of entity FQCN => menu codes ([] = all)
      */
     public function __construct(
         private readonly MenuManager $menuManager,
-        private readonly array $configuredEntities = [],
+        array $configuredEntities = [],
     ) {
+        $this->pendingByManager = new \WeakMap();
+
+        $normalized = [];
+        foreach ($configuredEntities as $entityClass => $codes) {
+            $cleanClass = ltrim(trim($entityClass), '\\');
+            if ($cleanClass !== '') {
+                $normalized[$cleanClass] = $codes;
+            }
+        }
+        $this->configuredEntities = $normalized;
+    }
+
+    public function onFlush(?OnFlushEventArgs $args = null): void
+    {
+        if ($args === null) {
+            $this->reset();
+
+            return;
+        }
+
+        $manager = $args->getObjectManager();
+        if (!$manager->isOpen()) {
+            unset($this->pendingByManager[$manager]);
+        }
     }
 
     public function postPersist(PostPersistEventArgs $args): void
     {
-        $this->queueEntity($args->getObject());
+        $this->queueEntity($args->getObject(), $args->getObjectManager());
     }
 
     public function postUpdate(PostUpdateEventArgs $args): void
     {
-        $this->queueEntity($args->getObject());
+        $this->queueEntity($args->getObject(), $args->getObjectManager());
     }
 
     public function postRemove(PostRemoveEventArgs $args): void
     {
-        $this->queueEntity($args->getObject());
+        $this->queueEntity($args->getObject(), $args->getObjectManager());
     }
 
-    public function postFlush(PostFlushEventArgs $args): void
+    public function postFlush(?PostFlushEventArgs $args = null): void
     {
-        $this->flushPendingInvalidations();
+        $this->flushPendingInvalidations($args?->getObjectManager());
     }
 
-    public function onClear(): void
+    public function onClear(?OnClearEventArgs $args = null): void
     {
-        $this->reset();
+        if ($args === null) {
+            $this->reset();
+
+            return;
+        }
+
+        $manager = $args->getObjectManager();
+        if (!$manager->isOpen()) {
+            unset($this->pendingByManager[$manager]);
+        }
     }
 
     /**
@@ -67,23 +116,88 @@ final class MenuCacheDoctrineListener implements ResetInterface
      */
     public function handleEntity(object $entity): void
     {
-        $this->queueEntity($entity);
-        $this->flushPendingInvalidations();
+        $this->queueEntity($entity, null);
+        $this->flushUnscopedInvalidations();
     }
 
-    public function flushPendingInvalidations(): void
+    public function flushPendingInvalidations(?ObjectManager $manager = null): void
     {
-        if (!$this->pendingInvalidateAll && $this->pendingCodes === []) {
+        if ($manager !== null) {
+            $bucket = $this->pendingByManager[$manager] ?? null;
+            unset($this->pendingByManager[$manager]);
+            if ($bucket === null || ($manager instanceof EntityManagerInterface && !$manager->isOpen())) {
+                return;
+            }
+
+            $this->dispatchInvalidations($bucket['all'], array_values($bucket['codes']));
+
             return;
         }
 
-        $invalidateAll = $this->pendingInvalidateAll;
-        $codes = array_keys($this->pendingCodes);
-        $this->pendingInvalidateAll = false;
-        $this->pendingCodes = [];
+        if ($this->unscopedPending === null && count($this->pendingByManager) === 0) {
+            return;
+        }
 
+        $invalidateAll = false;
+        $codes = [];
+        $buckets = [];
+        if ($this->unscopedPending !== null) {
+            $buckets[] = $this->unscopedPending;
+            $this->unscopedPending = null;
+        }
+        foreach ($this->pendingByManager as $pendingManager => $bucket) {
+            if ($pendingManager instanceof EntityManagerInterface && !$pendingManager->isOpen()) {
+                continue;
+            }
+            $buckets[] = $bucket;
+        }
+        $this->pendingByManager = new \WeakMap();
+
+        if ($buckets === []) {
+            return;
+        }
+
+        foreach ($buckets as $bucket) {
+            if ($bucket['all']) {
+                $invalidateAll = true;
+                break;
+            }
+            foreach ($bucket['codes'] as $code) {
+                $codes[$code] = $code;
+            }
+        }
+
+        $this->dispatchInvalidations($invalidateAll, array_values($codes));
+    }
+
+    public function reset(): void
+    {
+        $this->pendingByManager = new \WeakMap();
+        $this->unscopedPending = null;
+    }
+
+    private function flushUnscopedInvalidations(): void
+    {
+        $bucket = $this->unscopedPending;
+        $this->unscopedPending = null;
+        if ($bucket === null) {
+            return;
+        }
+
+        $this->dispatchInvalidations($bucket['all'], array_values($bucket['codes']));
+    }
+
+    /**
+     * @param list<string> $codes
+     */
+    private function dispatchInvalidations(bool $invalidateAll, array $codes): void
+    {
         if ($invalidateAll) {
-            $this->menuManager->invalidateAllCaches();
+            try {
+                $this->menuManager->invalidateAllCaches();
+            } catch (\Throwable) {
+                // Never abort an unrelated business entity flush on transient cache/storage failures.
+            }
 
             return;
         }
@@ -91,22 +205,26 @@ final class MenuCacheDoctrineListener implements ResetInterface
         foreach ($codes as $code) {
             try {
                 $this->menuManager->invalidateCache($code);
-            } catch (InvalidMenuTreeException|\InvalidArgumentException) {
-                // Never abort an unrelated business entity flush if an attribute contains a misconfigured menu code.
+            } catch (\Throwable) {
+                // Never abort an unrelated business entity flush on misconfigured codes or transient cache failures.
                 continue;
             }
         }
     }
 
-    public function reset(): void
+    private function queueEntity(object $entity, ?ObjectManager $manager = null): void
     {
-        $this->pendingInvalidateAll = false;
-        $this->pendingCodes = [];
-    }
+        if ($manager instanceof EntityManagerInterface && !$manager->isOpen()) {
+            unset($this->pendingByManager[$manager]);
 
-    private function queueEntity(object $entity): void
-    {
-        if ($this->pendingInvalidateAll) {
+            return;
+        }
+
+        $bucket = $manager !== null
+            ? ($this->pendingByManager[$manager] ?? null)
+            : $this->unscopedPending;
+
+        if (($bucket['all'] ?? false) === true) {
             return;
         }
 
@@ -117,14 +235,18 @@ final class MenuCacheDoctrineListener implements ResetInterface
         }
 
         if ($codes === []) {
-            $this->pendingInvalidateAll = true;
-            $this->pendingCodes = [];
-
-            return;
+            $nextBucket = ['all' => true, 'codes' => []];
+        } else {
+            $nextBucket = $bucket ?? ['all' => false, 'codes' => []];
+            foreach ($codes as $code) {
+                $nextBucket['codes'][$code] = $code;
+            }
         }
 
-        foreach ($codes as $code) {
-            $this->pendingCodes[$code] = true;
+        if ($manager !== null) {
+            $this->pendingByManager[$manager] = $nextBucket;
+        } else {
+            $this->unscopedPending = $nextBucket;
         }
     }
 
@@ -152,19 +274,16 @@ final class MenuCacheDoctrineListener implements ResetInterface
      */
     private function resolveInvalidationCodes(string $class): ?array
     {
-        if (array_key_exists($class, $this->configuredEntities)) {
-            return $this->configuredEntities[$class];
-        }
-
         if (array_key_exists($class, $this->attributeCache)) {
             return $this->attributeCache[$class];
         }
 
         $codes = [];
         $hasTrigger = false;
-        $reflection = new \ReflectionClass($class);
+        $rootReflection = new \ReflectionClass($class);
+        $reflection = $rootReflection;
         while ($reflection !== false) {
-            $classCodes = $this->collectClassInvalidationCodes($reflection, $class);
+            $classCodes = $this->collectClassInvalidationCodes($reflection);
             if ($classCodes === []) {
                 $this->attributeCache[$class] = [];
 
@@ -179,6 +298,22 @@ final class MenuCacheDoctrineListener implements ResetInterface
             }
 
             $reflection = $reflection->getParentClass();
+        }
+
+        foreach ($rootReflection->getInterfaces() as $interfaceReflection) {
+            $ifaceCodes = $this->collectClassInvalidationCodes($interfaceReflection);
+            if ($ifaceCodes === []) {
+                $this->attributeCache[$class] = [];
+
+                return [];
+            }
+
+            if ($ifaceCodes !== null) {
+                $hasTrigger = true;
+                foreach ($ifaceCodes as $code) {
+                    $codes[] = $code;
+                }
+            }
         }
 
         if (!$hasTrigger) {
@@ -198,19 +333,19 @@ final class MenuCacheDoctrineListener implements ResetInterface
      *
      * @return list<string>|null null = no trigger on this class; [] = invalidate all menus
      */
-    private function collectClassInvalidationCodes(\ReflectionClass $reflection, string $rootClass): ?array
+    private function collectClassInvalidationCodes(\ReflectionClass $reflection): ?array
     {
         $codes = [];
         $hasTrigger = false;
         $currentName = $reflection->getName();
 
-        if ($currentName !== $rootClass && array_key_exists($currentName, $this->configuredEntities)) {
-            $parentConfigured = $this->configuredEntities[$currentName];
-            if ($parentConfigured === []) {
+        if (array_key_exists($currentName, $this->configuredEntities)) {
+            $configured = $this->configuredEntities[$currentName];
+            if ($configured === []) {
                 return [];
             }
             $hasTrigger = true;
-            $codes = $parentConfigured;
+            $codes = $configured;
         }
 
         foreach ($reflection->getAttributes(InvalidatesMenuCache::class) as $attr) {

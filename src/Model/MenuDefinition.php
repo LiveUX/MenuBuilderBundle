@@ -65,9 +65,9 @@ final readonly class MenuDefinition
             'maxDepth' => $this->maxDepth,
             'locale' => $this->locale,
             'items' => array_map(static fn (MenuItemNode $item): array => $item->toArray(), $this->items),
-        ]);
+        ], \JSON_INVALID_UTF8_SUBSTITUTE | \JSON_THROW_ON_ERROR);
 
-        return substr(hash('sha256', is_string($payload) ? $payload : $this->code), 0, 16);
+        return substr(hash('sha256', $payload), 0, 16);
     }
 
     /**
@@ -87,9 +87,9 @@ final readonly class MenuDefinition
             'locale' => $this->locale,
             'items' => array_map(static fn (MenuItemNode $item): array => $item->toArray(), $this->items),
             'draft' => $draftItems,
-        ]);
+        ], \JSON_INVALID_UTF8_SUBSTITUTE | \JSON_THROW_ON_ERROR);
 
-        return substr(hash('sha256', is_string($payload) ? $payload : $this->code), 0, 16);
+        return substr(hash('sha256', $payload), 0, 16);
     }
 
     /**

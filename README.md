@@ -9,15 +9,18 @@
 <p align="center">
   <a href="https://liveux.github.io/MenuBuilderBundle/"><img src="https://img.shields.io/badge/Live_Demo-Interactive_Playground-6366F1?style=for-the-badge&logo=googlechrome&logoColor=white" alt="Try Live Interactive Playground"></a>
   <a href="https://youtu.be/X_r9l-xWM7k"><img src="https://img.shields.io/badge/YouTube-1080p_Showcase-FF0000?style=for-the-badge&logo=youtube&logoColor=white" alt="Watch 1080p Showcase on YouTube"></a>
+  <a href="https://packagist.org/packages/liveux/menu-builder-bundle"><img src="https://img.shields.io/packagist/v/liveux/menu-builder-bundle?style=for-the-badge&logo=packagist&logoColor=white&label=Packagist&color=F28D1A" alt="Packagist Version"></a>
+  <a href="https://packagist.org/packages/liveux/menu-builder-bundle"><img src="https://img.shields.io/packagist/dt/liveux/menu-builder-bundle?style=for-the-badge&logo=packagist&logoColor=white&label=Installs&color=6366F1" alt="Packagist Installs"></a>
+  <a href="https://github.com/LiveUX/MenuBuilderBundle/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/LiveUX/MenuBuilderBundle/ci.yml?style=for-the-badge&logo=githubactions&logoColor=white&label=CI" alt="CI Status"></a>
   <a href="https://github.com/LiveUX/MenuBuilderBundle/blob/main/docs/README.md"><img src="https://img.shields.io/badge/Docs-Beginner_Guide-0EA5E9?style=for-the-badge&logo=readthedocs&logoColor=white" alt="Documentation"></a>
-  <a href="https://symfony.com"><img src="https://img.shields.io/badge/Symfony-6.4%20|%207.x%20|%208.x-000000?style=for-the-badge&logo=symfony" alt="Symfony 6.4 | 7.x | 8.x"></a>
+  <a href="https://symfony.com"><img src="https://img.shields.io/badge/Symfony-6.4%20|%207.2%2B%20|%208.x-000000?style=for-the-badge&logo=symfony" alt="Symfony 6.4 | 7.2+ | 8.x"></a>
   <a href="https://www.php.net"><img src="https://img.shields.io/badge/PHP-8.3%2B-777BB4?style=for-the-badge&logo=php&logoColor=white" alt="PHP 8.3+"></a>
   <a href="https://github.com/LiveUX/MenuBuilderBundle/blob/main/LICENSE"><img src="https://img.shields.io/badge/License-MIT-10B981?style=for-the-badge" alt="MIT License"></a>
 </p>
 
 # LiveUX MenuBuilderBundle
 
-A modern, zero-dependency **Visual Drag & Drop Menu Studio** for **Symfony 6.4 LTS, 7.x & 8.x** — built with Symfony UX Stimulus, TwigComponent, and AssetMapper.
+A modern, zero-dependency **Visual Drag & Drop Menu Studio** for **Symfony 6.4 LTS, 7.2+ & 8.x** — built with Symfony UX Stimulus, TwigComponent, and AssetMapper.
 
 > **Try it in your browser (zero backend):** [Open the Interactive Playground](https://liveux.github.io/MenuBuilderBundle/) · **Watch in Full HD:** [YouTube 1080p Walkthrough](https://youtu.be/X_r9l-xWM7k)
 
@@ -33,9 +36,9 @@ A modern, zero-dependency **Visual Drag & Drop Menu Studio** for **Symfony 6.4 L
 
 - **100+ Searchable Multi-Menu Studio** — Create, edit, clone, delete, and switch across hundreds of menus from a compact searchable switcher without cluttering the layout.
 - **Zero-Dependency Pointer Drag & Drop** — Smooth desktop and mobile touch tree nesting, indent/outdent controls, cut/place mode, searchable move modal, right-click context menu, bulk actions, and undo/redo.
-- **6 Built-in Skins + Automatic Dark Mode** — `modern`, `linear`, `minimal`, `bootstrap`, `glass`, and `compact` skins with zero external CSS framework dependencies and full mobile responsiveness.
+- **Built-in Skins + Automatic Dark Mode** — `modern`, `bootstrap5`, and `minimal` skins (plus `--lmb-*` CSS custom properties for custom themes) with zero external CSS framework dependencies and full mobile responsiveness.
 - **Pluggable Menu Sources (`#[AsMenuSource]`)** — Connect Categories, Pages, Products, Blog Posts, or Symfony Routes with server-side search, pagination, subtree import, and auto-syncing dynamic nodes.
-- **5 Ready-to-Use Frontend Presets** — Render menus anywhere with `{{ liveux_menu('main') }}` using `navbar`, `mega` (columns + promo banner cards), `footer`, `sidebar`, or `mobile` presets, plus Breadcrumbs with Schema.org JSON-LD.
+- **5 Ready-to-Use Frontend Presets** — Render menus anywhere with `{{ liveux_menu('main') }}` using `navbar`, `mega` (columns + promo banner cards), `footer`, `mobile_accordion`, or `sitemap` presets, plus Breadcrumbs with Schema.org JSON-LD.
 - **Multi-Locale Tabs** — Manage localized menus per language with instant locale switching and 1-click copy from another locale.
 - **Draft / Publish & Revision History** — Save server-side drafts, inspect expandable `+ / − / ~` revision diffs, restore snapshots, and preview live layouts before publishing.
 - **Live Preview Simulator** — Preview Navbar, Mega Menu, Footer, and Mobile views while simulating visitor roles and scheduled dates.

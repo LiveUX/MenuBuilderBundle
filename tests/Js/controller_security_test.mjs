@@ -195,7 +195,7 @@ test('Round 9 JS & CSS adversarial fixes: array-expando normalization, custom ro
     const darkModeIdx = cssCode.indexOf('[data-bs-theme="dark"] .lmb-root');
     const bootstrapSkinIdx = cssCode.indexOf('.lmb-root[data-lmb-skin="bootstrap5"]');
     assert.ok(darkModeIdx > 0 && bootstrapSkinIdx > darkModeIdx, 'Skin overrides must appear after dark-mode base rules');
-    assert.match(cssCode, /\.lmb-node-card\.is-hidden-item\s*>\s*\.lmb-node-row/);
+    assert.match(cssCode, /\.lmb-node-card\.is-hidden-item\s+\.lmb-node-title/);
     assert.match(cssCode, /\.lmb-input\.is-invalid/);
     assert.equal(/--lmb-bg\s*:/.test(cssCode), false, 'Dead --lmb-bg variable must stay removed');
 });
@@ -228,7 +228,7 @@ test('Round 10 static security, touch-drag, in-place editors, contrast, RTL & de
     // 5. Demo dark mode + 6 skins scoped properly + isSafeUrl helper
     assert.match(demoHtml, /:root:not\(\[data-theme="dark"\]\)\[data-skin="linear"\]/);
     assert.match(demoHtml, /function\s+isSafeUrl\(/);
-    assert.match(demoHtml, /\.lmb-node-card\.is-hidden-item\s*>\s*\.lmb-node-row/);
+    assert.match(demoHtml, /\.lmb-node-card\.is-hidden-item\s+\.lmb-node-title/);
 });
 
 test('Round 10 live behavioral execution of Stimulus controller core logic in Node.js', async () => {
@@ -275,8 +275,8 @@ test('Round 10 live behavioral execution of Stimulus controller core logic in No
     assert.match(demoHtml, /e\.pointerId\s*!==\s*dragState\.pointerId/);
 
     // 3. Contrast calculator picks dark text on bright hex and light text on dark hex
-    assert.equal(ctrl.getContrastTextColor('#facc15'), '#111827');
-    assert.equal(ctrl.getContrastTextColor('#ffffff'), '#111827');
+    assert.equal(ctrl.getContrastTextColor('#facc15'), '#000000');
+    assert.equal(ctrl.getContrastTextColor('#ffffff'), '#000000');
     assert.equal(ctrl.getContrastTextColor('#4f46e5'), '#ffffff');
     assert.equal(ctrl.getContrastTextColor('#111827'), '#ffffff');
 
@@ -570,8 +570,10 @@ test('Round 10 live behavioral execution of Stimulus controller core logic in No
         let focusCalled = false;
         ctrl.treeSearchInputTarget = { focus: () => { focusCalled = true; }, select: () => {} };
         let undoCalled = false;
+        const origUndo15 = ctrl.undo;
         ctrl.undo = () => { undoCalled = true; };
         let saveCalled = false;
+        const origSave15 = ctrl.save;
         ctrl.save = () => { saveCalled = true; };
         let preventedCtrlS = false;
 
@@ -583,6 +585,8 @@ test('Round 10 live behavioral execution of Stimulus controller core logic in No
         assert.equal(undoCalled, false);
         assert.equal(saveCalled, false);
         assert.equal(preventedCtrlS, true);
+        ctrl.undo = origUndo15;
+        ctrl.save = origSave15;
     } finally {
         if (prevWin15 === undefined) {
             delete globalThis.window;
@@ -822,4 +826,925 @@ test('Round 10 live behavioral execution of Stimulus controller core logic in No
     }
 
     assert.match(demoHtml, /\.lmb-icon-choice\.is-selected\s*\{[^}]*color:\s*var\(--lmb-on-primary,\s*#fff\);/);
+
+    // 24. Round 25: Timezone calendar rollover rejection, date-only visibleUntil end-of-day, SEO rel preservation, drag cancel & preview parity
+    assert.equal(ctrl.parseScheduleDate('2026-02-31T10:00:00Z'), null, 'Invalid calendar date with Z suffix must not roll over');
+    assert.equal(ctrl.parseScheduleDate('2026-02-30T10:00:00+03:00'), null, 'Invalid calendar date with offset must not roll over');
+    assert.equal(ctrl.parseScheduleDate('2026-06-01T10:00:00+25:00'), null, 'Out-of-range timezone offset must be rejected');
+    assert.equal(ctrl.toDateTimeLocalValue('2026-06-01', true), '2026-06-01T23:59', 'Date-only visibleUntil should map to 23:59');
+    assert.equal(ctrl.toDateTimeLocalValue('2026-06-01', false), '2026-06-01T00:00');
+
+    const r25Imported = ctrl.sanitizeImportedTree([{
+        id: 'r25-1',
+        type: 'custom',
+        label: 'Scheduled',
+        url: '/promo',
+        visibleFrom: '2026-02-31T10:00:00Z',
+        visibleUntil: '2026-06-01',
+    }]);
+    assert.equal(r25Imported[0].visibleFrom, null);
+    assert.equal(r25Imported[0].visibleUntil, '2026-06-01');
+
+    assert.match(sourceCode, /const managed = new Set\(\['nofollow', 'sponsored', 'ugc'\]\);/);
+    assert.match(sourceCode, /renderTree\(emitChange = true\)\s*\{[\s\S]{0,220}if \(this\.dragState\)\s*\{\s*this\.cancelDrag\(\);\s*\}/);
+    assert.match(sourceCode, /return roles\.some\(\(r\) => r !== 'IS_GUEST'\);/);
+    assert.match(sourceCode, /\$\{safeBannerUrl !== '' && bannerCta !== '' \?/);
+
+    // 25. Round 26: Bulk filter pruning + no-op show/hide guard, history.state preservation, deleteCurrentMenu failure guard, maxDepth history pruning & import drift guard
+    ctrl.items = [
+        { id: 'vis1', type: 'custom', label: 'Visible', url: '/v', visible: true, children: [] },
+        { id: 'hid1', type: 'custom', label: 'Filtered Out', url: '/h', visible: true, children: [] },
+    ];
+    ctrl.treeIndex = ctrl.buildTreeIndex(ctrl.items);
+    ctrl.lastFilterState = { visibleIds: new Set(['vis1']), matchIds: new Set(['vis1']) };
+    ctrl.selectedIds = new Set(['vis1', 'hid1']);
+    ctrl.history = [];
+    ctrl.applyBulkAction('show');
+    assert.equal(ctrl.history.length, 0, 'No-op bulk show on already-visible items must not push history');
+
+    ctrl.selectedIds = new Set(['vis1', 'hid1']);
+    ctrl.selectMode = true;
+    ctrl.hasBulkBarTarget = true;
+    ctrl.bulkBarTarget = { hidden: false, innerHTML: '', querySelectorAll: () => [] };
+    ctrl.renderBulkBar();
+    assert.equal(ctrl.selectedIds.has('hid1'), false, 'renderBulkBar must prune filtered-out selected IDs');
+    assert.equal(ctrl.selectedIds.has('vis1'), true);
+
+    assert.match(sourceCode, /window\.history\.replaceState\(window\.history\.state,/);
+    assert.match(sourceCode, /if \(this\.maxDepthValue < prevDepth\)[\s\S]{0,900}filterPaired\(this\.history, this\.healthHistory\)/);
+    assert.match(sourceCode, /if \(data\.hasDraft !== undefined\)/);
+    assert.match(sourceCode, /handleImportJson\(event\)[\s\S]{0,400}const codeAtStart = this\.codeValue;[\s\S]{0,600}this\.codeValue !== codeAtStart \|\| this\.localeValue !== localeAtStart/);
+
+    // 26. Round 27: Multi close-btn modal binding, root '/' duplicate detection, numeric ID normalization/diff & demo sync
+    assert.match(sourceCode, /const closeBtns = modal\.querySelectorAll\('\[data-utility-close\]'\);/);
+    assert.match(sourceCode, /async fetchIcons\(\)\s*\{[\s\S]{0,120}clearTimeout\(this\.iconSearchTimer\);/);
+
+    assert.equal(ctrl.getDuplicateKey({ type: 'custom', url: '/' }), 'url:/');
+    const dupMap = ctrl.computeDuplicateKeys([
+        { id: 'r1', type: 'custom', label: 'Home 1', url: '/', children: [] },
+        { id: 'r2', type: 'custom', label: 'Home 2', url: '/', children: [] },
+    ]);
+    assert.equal(dupMap.get('url:/'), 2, 'Two root "/" links must be detected as duplicates');
+
+    const normNumeric = ctrl.normalizeNodeMaps([{ id: 42, type: 'custom', label: 2026, url: '/2026' }]);
+    assert.equal(normNumeric[0].id, '42');
+    const numDiff = ctrl.computeTreeDiff(
+        [{ id: 42, type: 'custom', label: 'Same', url: '/a', visible: true }],
+        [{ id: '42', type: 'custom', label: 'Same', url: '/a', visible: true }],
+    );
+    assert.equal(numDiff.added, 0);
+    assert.equal(numDiff.removed, 0);
+
+    const numFilter = ctrl.computeCombinedFilter(normNumeric, '2026', 'all');
+    assert.equal(numFilter.matchIds.has('42'), true);
+
+    const docsHtml27 = fs.readFileSync(path.resolve(__dirname, '../../docs/index.html'), 'utf8');
+    assert.equal(demoHtml, docsHtml27, 'demo/index.html and docs/index.html must stay byte-for-byte identical');
+
+    // 27. Round 28: No-op move skips redundant renderTree, duplicateNodeById highlights copy, failed delete switch resets insertTarget, modal focus restore
+    ctrl.items = [{ id: 'top1', type: 'custom', label: 'Top', url: '/t', children: [] }];
+    ctrl.treeIndex = ctrl.buildTreeIndex(ctrl.items);
+    ctrl.movingNodeId = null;
+    let noopRenderCalls = 0;
+    const origRenderTree28 = ctrl.renderTree;
+    ctrl.renderTree = () => {
+        noopRenderCalls += 1;
+    };
+    try {
+        ctrl.moveNodeToRootEdge('top1', 'top');
+        assert.equal(noopRenderCalls, 0, 'No-op moveNodeToRootEdge when not in Move Mode must not trigger full renderTree');
+    } finally {
+        ctrl.renderTree = origRenderTree28;
+    }
+
+    assert.match(sourceCode, /duplicateNodeById\(id\)[\s\S]{0,1500}this\.highlightMovedNode\(copy\.id\);/);
+    assert.match(sourceCode, /this\.utilityModalTarget\.querySelector\(`\[data-preview-mega-idx="\$\{this\.escapeSelector\(String\(this\.previewMegaIndex\)\)\}"\]`\)\?\.focus\(\);/);
+    assert.match(sourceCode, /this\.menuBarTarget\.querySelector\('\[data-open-edit-menu\]'\)\?\.focus\(\);/);
+
+    // 28. Round 29: close-edit data-id + button selector, Turbo form hiddenInput hydration, cleanupTransientDom sync & deleteCurrentMenu locale reset
+    assert.match(sourceCode, /data-node-action="close-edit" data-id="\$\{this\.escapeAttr\(item\.id\)\}"/);
+    assert.match(sourceCode, /button\[data-node-action="toggle-edit"\]\[data-id="\$\{this\.escapeSelector\(/);
+    assert.match(sourceCode, /cleanupTransientDom\(\)\s*\{[\s\S]{0,450}this\.compactMode = false;[\s\S]{0,120}this\.selectMode = false;/);
+    assert.match(sourceCode, /if \(this\.hasHiddenInputTarget && typeof this\.hiddenInputTarget\.value === 'string'/);
+
+    // 29. Round 30 (Sweep 2): Event delegation on treeRoot, LiveComponent data-live-ignore, numeric ID preservation in sanitizeImportedTree, and icon preview cancellation
+    assert.match(sourceCode, /this\.treeRootTarget\.addEventListener\('click', this\.boundTreeClick\)/);
+    assert.match(sourceCode, /this\.treeRootTarget\.removeEventListener\('click', this\.boundTreeClick\)/);
+    assert.match(sourceCode, /clearTimeout\(this\.iconPreviewTimer\);[\s\S]{0,200}this\.iconPreviewAbortController\.abort\(\)/);
+    assert.match(sourceCode, /st\.loaded && !st\.hasMore/);
+
+    const sanitizedNumeric = ctrl.sanitizeImportedTree([{ id: 42, type: 'custom', label: 'Numeric', url: '/num' }]);
+    assert.equal(sanitizedNumeric[0].id, '42', 'sanitizeImportedTree must preserve numeric node IDs');
+
+    const componentTwig = fs.readFileSync(path.resolve(__dirname, '../../templates/components/menu_builder.html.twig'), 'utf8');
+    assert.match(componentTwig, /<div class="lmb-container" data-live-ignore>/);
+    assert.match(componentTwig, /data-liveux--menu-builder-target="contextMenu" role="menu" hidden data-live-ignore/);
+
+    // 30. Round 30 (Hardening): hiddenInput sanitization, normalizeNodeMaps non-object & prototype-key filtering, search/filter cleanup, bulk/clean focus restoration
+    const pollutedExtra = JSON.parse('{"__proto__":{"polluted":1},"constructor":"bad","ok":"yes"}');
+    const normalizedHardened = ctrl.normalizeNodeMaps([
+        null,
+        'corrupt',
+        123,
+        ['nested-array'],
+        { id: 'ok1', type: 'custom', label: 'Safe', url: '/safe', extra: pollutedExtra },
+    ]);
+    assert.equal(normalizedHardened.length, 1, 'normalizeNodeMaps must drop non-plain-object entries');
+    assert.equal(normalizedHardened[0].id, 'ok1');
+    assert.equal(Object.prototype.hasOwnProperty.call(normalizedHardened[0].extra, '__proto__'), false);
+    assert.equal(Object.prototype.hasOwnProperty.call(normalizedHardened[0].extra, 'constructor'), false);
+    assert.equal(normalizedHardened[0].extra.ok, 'yes');
+    assert.equal(({}).polluted, undefined);
+
+    assert.match(sourceCode, /this\.sanitizeImportedTree\(parsedHidden, this\.maxDepthValue, MAX_SERVER_NODES\)/);
+    assert.match(sourceCode, /cleanupTransientDom\(\)\s*\{[\s\S]{0,650}this\.searchQuery = '';[\s\S]{0,80}this\.activeFilter = 'all';[\s\S]{0,160}this\.treeSearchInputTarget\.value = '';/);
+    assert.match(sourceCode, /applyBulkAction\(op\)\s*\{[\s\S]{0,4000}this\.restoreTreeFocus\(\);/);
+    assert.match(sourceCode, /cleanBrokenItems\(\)\s*\{[\s\S]{0,1500}this\.restoreTreeFocus\(\);/);
+
+    // 31. Round 31 (Sweep 3): clearAll has no ReferenceError, delegated disabled/MoveMode guards, overlay close, 4096 extra cap, WCAG danger button
+    assert.equal(/clearAll\(\)[\s\S]{0,400}\bif\s*\(\s*op\s*===/.test(sourceCode), false, 'clearAll() must never reference undefined op');
+    assert.match(sourceCode, /if \(el\.disabled \|\| el\.getAttribute\('aria-disabled'\) === 'true'\)/);
+    assert.match(sourceCode, /if \(this\.movingNodeId !== null && action !== 'cancel-move' && action !== 'collapse'\)/);
+    assert.match(sourceCode, /this\.searchQuery\.trim\(\) !== ''[\s\S]{0,60}this\.activeFilter !== 'all'/);
+    assert.match(cssCode, /\.lmb-btn-danger\s*\{\s*background:\s*#dc2626;/);
+
+    const longExtraVal = 'x'.repeat(2500);
+    const sanitizedLongExtra = ctrl.sanitizeImportedTree([{ id: 'e1', type: 'custom', label: 'Long', url: '/l', extra: { description: longExtraVal } }]);
+    assert.equal(sanitizedLongExtra[0].extra.description.length, 2500, 'sanitizeImportedTree must preserve non-URL extra strings up to 4096 chars');
+
+    // 32. Round 31 (Hardening): live clearAll() execution, Safari space-separated tz dates, syncDomValuesSnapshot, persistLocalDraft banner clear, mobile preview indent, modal @media, demo/docs parity
+    const prevWindow31 = globalThis.window;
+    const prevDoc31 = globalThis.document;
+    let clearFocusRestored = false;
+    const origRestoreFocus31 = ctrl.restoreTreeFocus;
+    const origRenderTree31 = ctrl.renderTree;
+    ctrl.restoreTreeFocus = () => {
+        clearFocusRestored = true;
+    };
+    ctrl.renderTree = () => {};
+    globalThis.window = { ...(prevWindow31 || {}), confirm: () => true, removeEventListener() {}, addEventListener() {}, localStorage: { setItem() {}, removeItem() {} } };
+    globalThis.document = prevDoc31 || { removeEventListener() {}, addEventListener() {} };
+    try {
+        ctrl.items = [{ id: 'c1', type: 'custom', label: 'Temp', url: '/tmp', children: [] }];
+        ctrl.history = [];
+        ctrl.clearAll();
+        assert.equal(ctrl.items.length, 0, 'clearAll() must empty items without throwing ReferenceError');
+        assert.equal(clearFocusRestored, true, 'clearAll() must restore tree focus');
+    } finally {
+        globalThis.window = prevWindow31;
+        globalThis.document = prevDoc31;
+        ctrl.restoreTreeFocus = origRestoreFocus31;
+        ctrl.renderTree = origRenderTree31;
+    }
+
+    const spaceTzDate = ctrl.parseScheduleDate('2026-05-01 10:00:00+03:00');
+    assert.ok(spaceTzDate instanceof Date, 'parseScheduleDate must parse space-separated datetimes with timezone');
+    assert.equal(spaceTzDate.getTime(), Date.UTC(2026, 4, 1, 7, 0, 0));
+
+    ctrl.menuTitle = 'Updated Footer';
+    ctrl.availableMenus = [{ code: 'footer', name: 'Updated Footer', itemCount: 1 }];
+    ctrl.localeSummaries = [{ locale: 'en', itemCount: 1, savedItemCount: 1, hasDraft: false }];
+    ctrl.brokenIds = new Set(['b1']);
+    ctrl.staleLabels = { s1: 'Fresh' };
+    ctrl.syncDomValuesSnapshot([{ id: 'f1', type: 'custom', label: 'Footer Link', url: '/f', children: [] }]);
+    assert.equal(ctrl.menuTitleValue, 'Updated Footer');
+    assert.equal(ctrl.itemsValue.length, 1);
+    assert.equal(ctrl.itemsValue[0].id, 'f1');
+    assert.deepEqual(ctrl.brokenIdsValue, ['b1']);
+    assert.equal(ctrl.staleLabelsValue.s1, 'Fresh');
+
+    let draftBannerRendered = false;
+    const origRenderDraftBanner31 = ctrl.renderDraftBanner;
+    ctrl.renderDraftBanner = () => {
+        draftBannerRendered = true;
+    };
+    ctrl.saveUrlValue = '/api/save';
+    ctrl.hasHiddenInputTarget = false;
+    ctrl.dirty = true;
+    ctrl.pendingDraft = { savedAt: '2026-05-01T00:00:00Z', items: [] };
+    globalThis.window = { ...(prevWindow || {}), localStorage: { setItem() {}, removeItem() {} } };
+    try {
+        ctrl.persistLocalDraft();
+        assert.equal(ctrl.pendingDraft, null, 'persistLocalDraft must clear stale pendingDraft banner state');
+        assert.equal(draftBannerRendered, true);
+    } finally {
+        globalThis.window = prevWindow;
+        ctrl.renderDraftBanner = origRenderDraftBanner31;
+    }
+
+    assert.match(sourceCode, /style="padding-inline-start:\$\{depth > 1 \? 16 : 0\}px;"/);
+    assert.match(sourceCode, /if \(targetLocale === currentLoc\)[\s\S]{0,120}this\.localeAbortController\.abort\(\)/);
+    assert.match(sourceCode, /if \(cleanCode === this\.codeValue\)[\s\S]{0,120}this\.menuAbortController\.abort\(\)/);
+    assert.match(sourceCode, /host\.dataset\.lmbFmReadyFailed === '1'/);
+    assert.match(sourceCode, /data-liveux--file-manager-bundle--dialog-frame-url-value'\) !== safeDialogUrl/);
+    assert.match(cssCode, /@media \(max-width: 640px\)[\s\S]{0,400}\.lmb-modal \.lmb-editor-grid/);
+    assert.match(cssCode, /@media \(max-width: 420px\)[\s\S]{0,160}\.lmb-modal-actions/);
+    assert.doesNotMatch(cssCode, /\.lmb-menu-popover\[hidden\]/);
+
+    const demoHtml31 = fs.readFileSync(path.resolve(__dirname, '../../demo/index.html'), 'utf8');
+    const docsHtml31 = fs.readFileSync(path.resolve(__dirname, '../../docs/index.html'), 'utf8');
+    assert.equal(demoHtml31, docsHtml31, 'demo/index.html and docs/index.html must remain byte-for-byte identical');
+    assert.match(demoHtml31, /\.preview-nav-item:focus-within > \.preview-dropdown/);
+    assert.match(demoHtml31, /dragRafId = requestAnimationFrame/);
+    assert.match(demoHtml31, /if \(next\.code === state\.activeMenuCode\)/);
+
+    // 33. Round 32 (Sweep 4): pointer capture, focus-trap/icon-picker/deleteCurrentMenu focus restore, sanitizeImportedTree extra parity
+    assert.match(sourceCode, /handle\.setPointerCapture\?\.\(e\.pointerId\)/);
+    assert.match(sourceCode, /this\.dragState\.handle\?\.releasePointerCapture\?\.\(this\.dragState\.pointerId\)/);
+    assert.match(sourceCode, /this\.utilityModalTarget\.querySelector\('\[data-preview-date\]'\)\?\.focus\(\)/);
+    assert.doesNotMatch(sourceCode, /\[data-menu-switcher-btn\]/);
+
+    ctrl.extraFieldsValue = {
+        accent: { type: 'color', label: 'Accent' },
+        layout: { type: 'select', label: 'Layout', options: { grid: 'Grid', list: 'List' } },
+        promo: { type: 'url', label: 'Promo' },
+    };
+    const sanitizedParity = ctrl.sanitizeImportedTree([{
+        id: 'p1',
+        type: 'custom',
+        label: 'Parity',
+        url: '/ok',
+        routeParams: { "bad\x00key": 'v', ok: "a\nb" },
+        extra: {
+            accent: 'red;background:url(x)',
+            layout: 'injected',
+            promo: "https://example.com\n",
+            bannerImage: 999,
+            note: "hello\x00world",
+        },
+    }]);
+    assert.equal(sanitizedParity[0].routeParams.ok, 'ab');
+    assert.equal(Object.hasOwn(sanitizedParity[0].routeParams, "bad\x00key"), false);
+    assert.equal(Object.hasOwn(sanitizedParity[0].extra, 'accent'), false);
+    assert.equal(Object.hasOwn(sanitizedParity[0].extra, 'layout'), false);
+    assert.equal(Object.hasOwn(sanitizedParity[0].extra, 'promo'), false);
+    assert.equal(Object.hasOwn(sanitizedParity[0].extra, 'bannerImage'), false);
+    assert.equal(sanitizedParity[0].extra.note, 'helloworld');
+
+    // 34. Round 32 (Hardening): fractional-second ISO dates, Turbo icon/health snapshots, moveSiblingEdge filter guard, Move Mode deadlocks, mouse release cancel, High Contrast & RTL CSS, demo drop-target eval
+    const fracNodes = ctrl.sanitizeImportedTree([{
+        id: 'frac1',
+        type: 'custom',
+        label: 'Frac',
+        url: '/frac',
+        visibleFrom: '2026-06-01T00:00:00.000Z',
+        visibleUntil: '2026-06-02 12:30:45.123456+03:00',
+    }]);
+    assert.equal(fracNodes[0].visibleFrom, '2026-06-01T00:00:00.000Z');
+    assert.equal(fracNodes[0].visibleUntil, '2026-06-02 12:30:45.123456+03:00');
+
+    ctrl.brokenIds = new Set(['b1']);
+    ctrl.staleLabels = { s1: 'Fresh' };
+    ctrl.lockedIcons = new Set(['lucide:home']);
+    ctrl.svgCache = new Map([['lucide:home', '<svg></svg>'], ['lucide:unused', '<svg></svg>']]);
+    ctrl.syncDomValuesSnapshot([{ id: 'i1', type: 'custom', label: 'Home', url: '/', icon: 'lucide:home', children: [] }]);
+    ctrl.brokenIds.clear();
+    ctrl.staleLabels = {};
+    ctrl.syncDomValuesSnapshot();
+    assert.deepEqual(ctrl.brokenIdsValue, ['b1'], 'syncDomValuesSnapshot() without itemsSnapshot must preserve server brokenIds');
+    assert.equal(ctrl.staleLabelsValue.s1, 'Fresh');
+    assert.deepEqual(ctrl.lockedIconsValue, ['lucide:home']);
+    assert.equal(ctrl.iconSvgsValue['lucide:home'], '<svg></svg>');
+    assert.equal(Object.hasOwn(ctrl.iconSvgsValue, 'lucide:unused'), false);
+
+    ctrl.items = [
+        { id: 'm1', type: 'custom', label: 'First', url: '/1', children: [] },
+        { id: 'm2', type: 'custom', label: 'Second', url: '/2', children: [] },
+    ];
+    ctrl.treeIndex = ctrl.buildTreeIndex(ctrl.items);
+    ctrl.lastFilterState = { visibleIds: new Set(['m2']), matchIds: new Set(['m2']) };
+    ctrl.moveSiblingEdge('m2', 'top');
+    assert.equal(ctrl.items[0].id, 'm1', 'moveSiblingEdge must be a no-op while a search/status filter is active');
+    ctrl.lastFilterState = null;
+
+    assert.match(sourceCode, /onTreeRootContextMenu\(e\)\s*\{\s*if \(this\.movingNodeId !== null\)/);
+    assert.match(sourceCode, /if \(e\.altKey && activeCard && !isFormField && this\.movingNodeId === null/);
+    assert.match(sourceCode, /if \(e\.pointerType === 'mouse' && e\.buttons === 0\)\s*\{\s*this\.cancelDrag\(\);/);
+    assert.match(sourceCode, /listEl\.onclick = \(e\) => \{/);
+    assert.match(cssCode, /outline:\s*2px solid transparent;\s*outline-offset:\s*1px;/);
+    assert.match(cssCode, /\[dir="rtl"\] \[data-ctx-action="add-child"\] svg/);
+    assert.match(cssCode, /\[dir="rtl"\] \[data-modal-lift-root\] svg/);
+
+    const demoHtml32 = fs.readFileSync(path.resolve(__dirname, '../../demo/index.html'), 'utf8');
+    const docsHtml32 = fs.readFileSync(path.resolve(__dirname, '../../docs/index.html'), 'utf8');
+    assert.equal(demoHtml32, docsHtml32, 'demo/index.html and docs/index.html must remain byte-for-byte identical');
+    assert.match(demoHtml32, /function evaluateDropTarget\(clientX, clientY\)/);
+    assert.match(demoHtml32, /getElementById\('menuPopoverList'\)\.addEventListener\('keydown'/);
+
+    // 35. Round 33 (Sweep-5): AltGr guard, control-char URL trim parity, switcher tabindex/focusout, modal overlay exclusivity, compact-pro dark mode
+    assert.equal(ctrl.isSafeUrl('https://example.com\t'), false, 'Trailing control chars must be rejected before trim');
+    assert.equal(ctrl.isSafeUrl('\n/admin'), false, 'Leading control chars must be rejected before trim');
+    assert.equal(ctrl.isSafeUrl('  /clean-path  '), true, 'Plain ASCII spaces around safe relative paths remain valid');
+    assert.match(sourceCode, /if \(e\.altKey && activeCard && !isFormField && this\.movingNodeId === null && !this\.dragState && !e\.ctrlKey && !e\.metaKey\)/);
+    assert.match(sourceCode, /role="option"\s+tabindex="-1"/);
+    assert.match(sourceCode, /switcherEl\?\.addEventListener\('focusout'/);
+    assert.match(sourceCode, /openMoveModal\(id\)[\s\S]{0,400}this\.closeMenuSwitcher\(\);\s*this\.closeContextMenu\(\);\s*this\.closeUtilityModal\(\);/);
+    assert.match(sourceCode, /openPreviewModal\(\)[\s\S]{0,300}this\.closeMenuSwitcher\(\);\s*this\.closeContextMenu\(\);\s*this\.closeMoveModal\(\);/);
+    assert.match(sourceCode, /ctx\.node\.extra\[key\] = isUrlOrImage \? String\(input\.value\)\.trim\(\) : input\.value;/);
+    assert.match(demoHtml32, /\[data-theme="dark"\]\[data-skin="compact-pro"\]/);
+
+    // 36. Round 33 (Hardening): save() in-flight health snapshot override, filterTimer cancel on renderTree, Move/Select mutual exclusion, Form Mode icon snapshot, cloneAbortController, WCAG dark contrast & forced-colors drop line
+    ctrl.brokenIds = new Set(['stale-client']);
+    ctrl.staleLabels = { x: 'Client' };
+    ctrl.svgCache = new Map([['lucide:rocket', '<svg></svg>'], ['lucide:home', '<svg></svg>']]);
+    ctrl.lockedIcons = new Set(['lucide:rocket']);
+    ctrl.items = [{ id: 'unsaved', type: 'custom', label: 'Draft', url: '/d', icon: 'lucide:rocket', children: [] }];
+    ctrl.syncDomValuesSnapshot(
+        [{ id: 'saved', type: 'custom', label: 'Saved', url: '/s', icon: 'lucide:home', children: [] }],
+        { brokenIds: ['b_srv'], staleLabels: { saved: 'Server Fresh' } },
+    );
+    assert.deepEqual(ctrl.brokenIdsValue, ['b_srv'], 'syncDomValuesSnapshot must honor server healthOverride over stale live brokenIds');
+    assert.equal(ctrl.staleLabelsValue.saved, 'Server Fresh');
+    assert.equal(ctrl.iconSvgsValue['lucide:home'], '<svg></svg>');
+    assert.equal(ctrl.iconSvgsValue['lucide:rocket'], '<svg></svg>', 'syncDomValuesSnapshot must preserve cached SVGs for unsaved draft items too');
+
+    ctrl.selectMode = true;
+    ctrl.selectedIds = new Set(['unsaved']);
+    ctrl.hasSelectModeBtnTarget = false;
+    ctrl.treeIndex = ctrl.buildTreeIndex(ctrl.items);
+    const origRenderTree33 = ctrl.renderTree;
+    ctrl.renderTree = () => {};
+    try {
+        ctrl.startMoveMode('unsaved');
+        assert.equal(ctrl.movingNodeId, 'unsaved');
+        assert.equal(ctrl.selectMode, false, 'startMoveMode must exit selectMode');
+        assert.equal(ctrl.selectedIds.size, 0);
+
+        ctrl.toggleSelectMode();
+        assert.equal(ctrl.selectMode, true);
+        assert.equal(ctrl.movingNodeId, null, 'toggleSelectMode must clear movingNodeId');
+    } finally {
+        ctrl.renderTree = origRenderTree33;
+        ctrl.selectMode = false;
+        ctrl.movingNodeId = null;
+    }
+
+    assert.match(sourceCode, /renderTree\(emitChange = true\)\s*\{\s*clearTimeout\(this\.filterTimer\);\s*this\.filterTimer = null;/);
+    assert.match(sourceCode, /this\.abortPendingClone\(\);/);
+    assert.match(sourceCode, /this\.syncIconValuesSnapshot\(\[this\.items\]\);/);
+    assert.match(cssCode, /--lmb-primary-text:\s*#a5b4fc;/);
+    assert.match(cssCode, /--lmb-primary-text:\s*#93c5fd;/);
+    assert.match(cssCode, /@media \(forced-colors: active\)/);
+    assert.match(cssCode, /border-top:\s*2\.5px solid var\(--lmb-primary\);/);
+
+    const demoHtml33 = fs.readFileSync(path.resolve(__dirname, '../../demo/index.html'), 'utf8');
+    const docsHtml33 = fs.readFileSync(path.resolve(__dirname, '../../docs/index.html'), 'utf8');
+    assert.equal(demoHtml33, docsHtml33, 'demo/index.html and docs/index.html must remain byte-for-byte identical');
+    assert.match(demoHtml33, /\.preview-dropdown \.preview-dropdown \{ top: 0; left: calc\(100% - 2px\); margin-left: 0; \}/);
+    assert.match(demoHtml33, /if \(currentTreeDepth > nextDepth\)/);
+
+    // 37. Round 34 (Hardening): cloneFromMenu race guards, WCAG 2.1 AA contrast threshold, danger/bootstrap5/muted contrast, forced-colors active states & demo dark on-primary
+    assert.equal(ctrl.getContrastTextColor('#0ea5e9'), '#000000');
+    assert.equal(ctrl.getContrastTextColor('#f97316'), '#000000');
+    assert.equal(ctrl.getContrastTextColor('#fb7185'), '#000000');
+    assert.equal(ctrl.getContrastTextColor('#4f46e5'), '#ffffff');
+    assert.equal(ctrl.getContrastTextColor('#00000010'), '#000000', 'Near-transparent dark hex must composite to light and pick dark text');
+
+    assert.match(sourceCode, /this\.cloneAbortController !== ctrl[\s\S]{0,80}this\.isSaving[\s\S]{0,80}this\.isManagingMenu/);
+    assert.match(sourceCode, /async submitCreateMenu\([\s\S]{0,1600}this\.abortPendingClone\(\);/);
+    assert.match(sourceCode, /async submitUpdateMenu\([\s\S]{0,1600}this\.abortPendingClone\(\);/);
+    assert.match(sourceCode, /async deleteCurrentMenu\([\s\S]{0,1200}this\.abortPendingClone\(\);/);
+    assert.match(cssCode, /--lmb-danger-text:\s*#b91c1c;/);
+    assert.match(cssCode, /--lmb-danger-text:\s*#fca5a5;/);
+    assert.match(cssCode, /--lmb-primary-text:\s*#0a58ca;/);
+    assert.match(cssCode, /--lmb-text-muted:\s*#525866;/);
+    assert.match(cssCode, /\.lmb-menu-option\.is-highlighted,[\s\S]{0,120}background-color:\s*Highlight;/);
+    assert.match(demoHtml33, /--lmb-on-primary:\s*#082f49;/);
+    assert.match(demoHtml33, /outline:\s*2px solid transparent;\s*outline-offset:\s*1px;/);
+    assert.match(demoHtml33, /if \(nextTreeDepth > state\.maxDepth\)/);
+
+    // 38. Round 35 (Sweep-6): discardServerDraft clean guard, post-delete switchMenu lock, menuContextEpoch staleness & demo WCAG AA primary buttons
+    assert.match(sourceCode, /async switchMenu\(targetCode, \{ skipConfirm = false, allowDuringManage = false/);
+    assert.match(sourceCode, /await this\.switchMenu\(remaining\[0\], \{ skipConfirm: true, allowDuringManage: true \}\)/);
+    assert.match(sourceCode, /this\.menuContextEpoch = 0;/);
+    assert.match(sourceCode, /\(this\.menuContextEpoch \|\| 0\) !== epochAtStart/);
+    assert.doesNotMatch(sourceCode, /discardDraft: true[\s\S]{0,400}this\.cloneAbortController !== ctrl/);
+    assert.match(demoHtml33, /--lmb-primary:\s*#047857;/);
+    assert.match(demoHtml33, /--lmb-primary:\s*#0369a1;/);
+
+    // 39. Round 35 (Hardening): live save() & discardServerDraft() execution, 0% WCAG AA sRGB contrast failure, forced-colors descendant colors, warning badge contrast & demo A11y
+    const prevFetch35 = globalThis.fetch;
+    const prevWin35 = globalThis.window;
+    const toasts35 = [];
+    const dispatched35 = [];
+    const saveCtrl = new MenuBuilderController();
+    saveCtrl.showToast = (msg) => toasts35.push(msg);
+    saveCtrl.dispatch = (name, opts) => dispatched35.push({ name, opts });
+    saveCtrl.renderMenuBar = () => {};
+    saveCtrl.renderLocaleBar = () => {};
+    saveCtrl.renderTree = () => {};
+    saveCtrl.refreshLoadedSources = () => {};
+    saveCtrl.element = { isConnected: true };
+    saveCtrl.saveUrlValue = '/api/save';
+    saveCtrl.csrfTokenValue = 'tok';
+    saveCtrl.codeValue = 'main';
+    saveCtrl.localeValue = 'en';
+    saveCtrl.maxDepthValue = 4;
+    saveCtrl.versionValue = 'v1';
+    saveCtrl.hasDraftValue = false;
+    saveCtrl.isSaving = false;
+    saveCtrl.isManagingMenu = false;
+    saveCtrl.dirty = true;
+    saveCtrl.mutationSeq = 1;
+    saveCtrl.draftSyncTimer = null;
+    saveCtrl.brokenIds = new Set();
+    saveCtrl.staleLabels = {};
+    saveCtrl.translationsValue = {};
+    saveCtrl.hasHiddenInputTarget = false;
+    saveCtrl.hasSaveBtnTarget = false;
+    saveCtrl.hasSaveDraftBtnTarget = false;
+    saveCtrl.hasServerDraftBannerTarget = false;
+    saveCtrl.hasBrokenBannerTarget = false;
+    saveCtrl.hasStaleBannerTarget = false;
+    saveCtrl.hasFilterPillsTarget = false;
+    saveCtrl.hasDraftBannerTarget = false;
+    saveCtrl.items = [{ id: 's1', type: 'custom', label: 'Saved Item', url: '/saved', children: [] }];
+    saveCtrl.localeSummaries = [{ locale: 'en', itemCount: 1, savedItemCount: 0, hasDraft: false }];
+    globalThis.window = { ...(prevWin35 || {}), confirm: () => true, localStorage: { setItem() {}, removeItem() {} } };
+    let fetchCalls35 = 0;
+    globalThis.fetch = async (_url, opts) => {
+        fetchCalls35 += 1;
+        const body = JSON.parse(opts.body);
+        if (body.discardDraft) {
+            return {
+                ok: true,
+                status: 200,
+                json: async () => ({
+                    version: 'v3',
+                    hasDraft: false,
+                    items: [{ id: 'live1', type: 'custom', label: 'Live Item', url: '/live', children: [] }],
+                    brokenIds: [],
+                    staleLabels: {},
+                }),
+            };
+        }
+        return {
+            ok: true,
+            status: 200,
+            json: async () => ({
+                version: 'v2',
+                hasDraft: false,
+                brokenIds: [],
+                staleLabels: {},
+            }),
+        };
+    };
+    try {
+        await saveCtrl.save(false, false);
+        assert.equal(fetchCalls35, 1, 'Live save() must perform POST fetch');
+        assert.equal(saveCtrl.versionValue, 'v2', `Live save() must update versionValue without ReferenceError (toasts=${JSON.stringify(toasts35)})`);
+        assert.equal(saveCtrl.dirty, false, 'Live save() must clear dirty flag');
+        assert.equal(saveCtrl.isSaving, false);
+        assert.equal(dispatched35.some((d) => d.name === 'saved'), true, 'Live save() must dispatch saved event');
+        assert.equal(toasts35.some((t) => /not defined/i.test(String(t))), false, 'Live save() must never toast ReferenceError');
+
+        await saveCtrl.discardServerDraft(true);
+        assert.equal(fetchCalls35, 2);
+        assert.equal(saveCtrl.versionValue, 'v3', 'Live discardServerDraft() must update versionValue');
+        assert.equal(saveCtrl.items[0].id, 'live1', 'Live discardServerDraft() must load live server items');
+        assert.equal(saveCtrl.hasDraftValue, false);
+    } finally {
+        globalThis.fetch = prevFetch35;
+        globalThis.window = prevWin35;
+    }
+
+    assert.match(cssCode, /\.lmb-menu-option\.is-active \* \{[\s\S]{0,120}color:\s*HighlightText;/);
+    assert.match(cssCode, /\.lmb-badge-broken\s*\{[\s\S]{0,120}color:\s*#92400e;/);
+    assert.match(cssCode, /\.lmb-badge-dup\s*\{[^}]*color:\s*#92400e;/);
+
+    const demoHtml35 = fs.readFileSync(path.resolve(__dirname, '../../demo/index.html'), 'utf8');
+    const docsHtml35 = fs.readFileSync(path.resolve(__dirname, '../../docs/index.html'), 'utf8');
+    assert.equal(demoHtml35, docsHtml35, 'demo/index.html and docs/index.html must remain byte-for-byte identical');
+    assert.match(demoHtml35, /\[data-theme="dark"\]\[data-skin="bootstrap"\]/);
+    assert.match(demoHtml35, /id="toast" class="lmb-toast" role="status" aria-live="polite"/);
+    assert.match(demoHtml35, /refreshedCb\?\.focus\(\);/);
+
+    // 40. Round 36 (Hardening): forced-colors cascade order after all .is-active/.is-selected rules + draft-dot visibility, and demo WCAG AA text/hover/midnight tokens
+    const forcedColorsIdx = cssCode.lastIndexOf('@media (forced-colors: active)');
+    assert.ok(forcedColorsIdx > 0, '@media (forced-colors: active) block must exist in menu_builder.css');
+    const beforeForcedColors = cssCode.slice(0, forcedColorsIdx);
+    const forcedColorsEnd = cssCode.indexOf('\n}\n', forcedColorsIdx);
+    const afterForcedColors = forcedColorsEnd > 0 ? cssCode.slice(forcedColorsEnd + 3) : '';
+    for (const activeSel of [
+        '.lmb-menu-option.is-highlighted',
+        '.lmb-menu-option.is-active',
+        '.lmb-icon-prefix-chip.is-active',
+        '.lmb-icon-picker-btn.is-selected',
+        '.lmb-locale-tab.is-active',
+        '.lmb-filter-pill.is-active',
+    ]) {
+        assert.ok(beforeForcedColors.includes(activeSel), `Base rule "${activeSel}" must appear before @media (forced-colors: active)`);
+        assert.equal(afterForcedColors.includes(activeSel), false, `"${activeSel}" must not appear after @media (forced-colors: active)`);
+    }
+    assert.match(cssCode.slice(forcedColorsIdx), /\.lmb-locale-tab\.is-active \.lmb-locale-draft-dot[\s\S]{0,160}background-color:\s*HighlightText;/);
+
+    const demoHtml36 = fs.readFileSync(path.resolve(__dirname, '../../demo/index.html'), 'utf8');
+    const docsHtml36 = fs.readFileSync(path.resolve(__dirname, '../../docs/index.html'), 'utf8');
+    assert.equal(demoHtml36, docsHtml36, 'demo/index.html and docs/index.html must remain byte-for-byte identical');
+    assert.match(demoHtml36, /--lmb-danger-text:\s*#b91c1c;/);
+    assert.match(demoHtml36, /\.demo-pill\s*\{[^}]*color:\s*var\(--lmb-primary-text,\s*var\(--lmb-primary\)\);/);
+    assert.match(demoHtml36, /\.lmb-btn-danger-ghost:hover\s*\{[^}]*color:\s*var\(--lmb-danger-text,\s*var\(--lmb-danger\)\);/);
+    assert.match(demoHtml36, /\[data-skin="midnight"\] \.lmb-badge-custom\s*\{ color: #a5b4fc; \}/);
+    assert.match(demoHtml36, /\[data-theme="dark"\]\[data-skin="glass"\]\s*\{[^}]*--lmb-primary-hover:\s*#a5b4fc;/);
+    assert.match(demoHtml36, /\[data-skin="depth-color"\]\s*\{[^}]*--lmb-primary-hover:\s*#38bdf8;\s*--lmb-primary-text:\s*#0369a1;/);
+    assert.match(demoHtml36, /\[data-theme="dark"\]\[data-skin="depth-color"\]\s*\{[^}]*--lmb-primary-text:\s*#38bdf8;/);
+
+    // 41. Round 37 (Sweep-7): Dark-mode WCAG 2.1 SC 1.4.11 focus-visible & input focus border use --lmb-primary-text
+    assert.match(cssCode, /\.lmb-input:focus,\s*\.lmb-select:focus\s*\{[^}]*border-color:\s*var\(--lmb-primary-text,\s*var\(--lmb-primary\)\);/);
+    assert.match(cssCode, /\.lmb-root :focus-visible:not\(\.lmb-input\):not\(\.lmb-select\)\s*\{\s*outline:\s*2px solid var\(--lmb-primary-text,\s*var\(--lmb-primary\)\);/);
+
+    // 42. Round 38 (Sweep-8): Dark-mode SC 1.4.11 primary >= 3.1:1 (#5b54f0), pill/badge AA contrast & demo focus border parity
+    assert.match(cssCode, /--lmb-primary:\s*#5b54f0;/);
+    assert.match(cssCode, /\.lmb-in-menu-pill\s*\{[^}]*color:\s*#065f46;/);
+    assert.match(cssCode, /\.lmb-badge-dynamic\s*\{[^}]*color:\s*#6d28d9;/);
+    const demoHtml38 = fs.readFileSync(path.resolve(__dirname, '../../demo/index.html'), 'utf8');
+    const docsHtml38 = fs.readFileSync(path.resolve(__dirname, '../../docs/index.html'), 'utf8');
+    assert.equal(demoHtml38, docsHtml38, 'demo/index.html and docs/index.html must remain byte-for-byte identical');
+    assert.match(demoHtml38, /--lmb-primary:\s*#5b54f0;/);
+    assert.match(demoHtml38, /\.lmb-input:focus,\s*\.lmb-select:focus\s*\{[^}]*border-color:\s*var\(--lmb-primary-text,\s*var\(--lmb-primary\)\);/);
+
+    // 43. Round 39 (Hardening): save/discard AbortController + saved snapshot payload, reduced-motion scrollIntoView, ARIA/focus fixes, hidden-item & control-border WCAG AA, and demo A11y
+    const prevFetch39 = globalThis.fetch;
+    const prevWin39 = globalThis.window;
+    const toasts39 = [];
+    const dispatched39 = [];
+    const save39 = new MenuBuilderController();
+    save39.showToast = (msg) => toasts39.push(msg);
+    save39.dispatch = (name, opts) => dispatched39.push({ name, opts });
+    save39.renderMenuBar = () => {};
+    save39.renderLocaleBar = () => {};
+    save39.renderTree = () => {};
+    save39.refreshLoadedSources = () => {};
+    save39.element = { isConnected: true };
+    save39.saveUrlValue = '/api/save';
+    save39.csrfTokenValue = 'tok';
+    save39.codeValue = 'main';
+    save39.localeValue = 'en';
+    save39.maxDepthValue = 4;
+    save39.versionValue = 'v1';
+    save39.hasDraftValue = false;
+    save39.isSaving = false;
+    save39.isManagingMenu = false;
+    save39.dirty = true;
+    save39.mutationSeq = 1;
+    save39.draftSyncTimer = null;
+    save39.brokenIds = new Set();
+    save39.staleLabels = {};
+    save39.translationsValue = {};
+    save39.hasHiddenInputTarget = false;
+    save39.hasSaveBtnTarget = false;
+    save39.hasSaveDraftBtnTarget = false;
+    save39.hasServerDraftBannerTarget = false;
+    save39.hasBrokenBannerTarget = false;
+    save39.hasStaleBannerTarget = false;
+    save39.hasFilterPillsTarget = false;
+    save39.hasDraftBannerTarget = false;
+    save39.items = [{ id: 'orig1', type: 'custom', label: 'Original', url: '/orig', children: [] }];
+    save39.localeSummaries = [{ locale: 'en', itemCount: 1, savedItemCount: 0, hasDraft: false }];
+    globalThis.window = { ...(prevWin39 || {}), confirm: () => true, localStorage: { setItem() {}, removeItem() {} } };
+    let sawSignal39 = false;
+    globalThis.fetch = async (_url, opts) => {
+        sawSignal39 = opts?.signal instanceof AbortSignal;
+        // Mutate live items while save() is in flight to verify 'saved' event dispatches the saved snapshot
+        save39.items = [{ id: 'mutated_inflight', type: 'custom', label: 'Unsaved Edit', url: '/unsaved', children: [] }];
+        save39.mutationSeq++;
+        return {
+            ok: true,
+            status: 200,
+            json: async () => ({ version: 'v2', hasDraft: false, brokenIds: [], staleLabels: {} }),
+        };
+    };
+    try {
+        await save39.save(false, false);
+        assert.equal(sawSignal39, true, 'save() must pass tracked AbortSignal to fetch()');
+        const savedEvt = dispatched39.find((d) => d.name === 'saved');
+        assert.ok(savedEvt, 'save() must dispatch saved event');
+        assert.equal(savedEvt.opts.detail.items[0].id, 'orig1', 'saved event must emit savedItemsAtStart snapshot, not unsaved in-flight mutations');
+
+        // AbortError during discardServerDraft must not toast an error
+        globalThis.fetch = async (_url, opts) => {
+            assert.ok(opts?.signal instanceof AbortSignal, 'discardServerDraft() must pass tracked AbortSignal to fetch()');
+            const abortErr = new Error('Aborted');
+            abortErr.name = 'AbortError';
+            throw abortErr;
+        };
+        toasts39.length = 0;
+        await save39.discardServerDraft(false);
+        assert.equal(toasts39.length, 0, 'AbortError in discardServerDraft() must not display error toast');
+    } finally {
+        globalThis.fetch = prevFetch39;
+        globalThis.window = prevWin39;
+    }
+
+    assert.match(sourceCode, /prefers-reduced-motion: reduce[\s\S]{0,140}behavior:\s*reducedMotion \? 'auto' : 'smooth'/);
+    assert.match(sourceCode, /role="alert" data-menu-form-error/);
+    assert.match(sourceCode, /input\.setAttribute\('aria-invalid', 'true'\)/);
+    assert.match(sourceCode, /data-pick-icon="\$\{this\.escapeAttr\(iconName\)\}" aria-pressed="/);
+    assert.match(sourceCode, /<nav class="lmb-preview-navbar" aria-label="/);
+    assert.match(sourceCode, /this\.contextMenuTarget\.style\.left = '0px';/);
+    assert.match(sourceCode, /restoreSwitcherFocus = false/);
+
+    assert.doesNotMatch(cssCode, /\.lmb-node-card\.is-hidden-item > \.lmb-node-row\s*\{\s*opacity:\s*0\.56;/);
+    assert.match(cssCode, /--lmb-control-border:\s*#858d99;/);
+    assert.match(cssCode, /--lmb-control-border:\s*#64748b;/);
+    assert.match(cssCode, /\.lmb-dirty-badge\s*\{[^}]*color:\s*#92400e;/);
+    assert.match(cssCode, /\.lmb-diff-chip\.is-changed\s*\{\s*color:\s*#92400e;/);
+    assert.match(cssCode.slice(forcedColorsIdx), /\.lmb-locale-draft-dot\s*\{\s*background-color:\s*Highlight;\s*forced-color-adjust:\s*none;/);
+    assert.match(cssCode.slice(forcedColorsIdx), /\.lmb-node-card\.is-match-highlight,\s*\.lmb-node-card\.is-just-moved\s*\{\s*outline:\s*2px solid Highlight;/);
+
+    const demoHtml39 = fs.readFileSync(path.resolve(__dirname, '../../demo/index.html'), 'utf8');
+    const docsHtml39 = fs.readFileSync(path.resolve(__dirname, '../../docs/index.html'), 'utf8');
+    assert.equal(demoHtml39, docsHtml39, 'demo/index.html and docs/index.html must remain byte-for-byte identical');
+    assert.doesNotMatch(demoHtml39, /\.lmb-node-card\.is-hidden-item > \.lmb-node-row\s*\{\s*opacity:\s*0\.56;/);
+    assert.match(demoHtml39, /@media \(forced-colors: active\)/);
+    assert.match(demoHtml39, /@media \(prefers-reduced-motion: reduce\)/);
+    assert.match(demoHtml39, /function openDemoModal\(/);
+    assert.match(demoHtml39, /more menus — refine your search/);
+
+    // 44. Round 40 (Sweep-9): Built-in extra numeric 0 preservation, trimmed preview banners, ROLE_USER/PUBLIC_ACCESS preview, synchronous change hiddenInput sync & warm-sand AA text token
+    ctrl.sourceMap = ctrl.sourceMap || new Map();
+    const zeroEditorHtml = ctrl.renderInlineEditorHTML({
+        id: 'z1',
+        type: 'custom',
+        label: 'Zero',
+        url: '/z',
+        target: '_self',
+        badgeVariant: 'new',
+        visible: true,
+        roles: [],
+        attributes: {},
+        extra: { description: 0, bannerTitle: 0, bannerText: 0, bannerCta: 0, bannerUrl: '0' },
+        children: [],
+    }, { isFirst: true, isLast: true, canOutdent: false, canIndent: false }, 1);
+    assert.match(zeroEditorHtml, /data-extra-field="description" value="0"/);
+    assert.match(zeroEditorHtml, /data-extra-field="bannerTitle" value="0"/);
+    assert.match(zeroEditorHtml, /data-extra-field="bannerText" value="0"/);
+    assert.match(zeroEditorHtml, /data-extra-field="bannerCta"[^>]*value="0"/);
+    assert.match(zeroEditorHtml, /data-editor-section="mega" open/);
+    assert.match(sourceCode, /roles\.includes\('ROLE_USER'\)/);
+    assert.match(sourceCode, /roles\.includes\('PUBLIC_ACCESS'\)/);
+    assert.match(sourceCode, /if \(evt === 'change'\)\s*\{\s*this\.syncHiddenInput\(\);/);
+    assert.match(demoHtml39, /\[data-skin="warm-sand"\][\s\S]{0,300}--lmb-primary-text:\s*#9a3412;/);
+
+    // 45. Round 41 (Sweep-10): Numeric 0 badge/url/label parity, whitespace-only badge suppression, boolean false extra parity & missing preview_title key fix
+    const r41Sanitized = ctrl.sanitizeImportedTree([
+        { id: 'n0', type: 'custom', label: 0, url: 0, badge: 0, badgeVariant: 'info', visible: true, extra: { description: false, bannerImage: 0 } },
+        { id: 'n42', type: 'custom', label: 'Count', url: '/count', badge: 42, visible: true },
+    ], 1, 3);
+    assert.equal(r41Sanitized[0].label, '0');
+    assert.equal(r41Sanitized[0].url, '0');
+    assert.equal(r41Sanitized[0].badge, '0');
+    assert.equal(r41Sanitized[1].badge, '42');
+
+    assert.match(ctrl.renderBadgeHTML({ badge: 0, badgeVariant: 'info' }), />0<\/span>/);
+    assert.equal(ctrl.renderBadgeHTML({ badge: '   ', badgeVariant: 'new' }), '');
+    assert.equal(ctrl.displayLabel({ type: 'custom', label: 0 }), '0');
+
+    const r41Filter = ctrl.computeCombinedFilter([{ id: 'z0', type: 'custom', label: 0, url: '', visible: true, children: [] }], '0', 'all');
+    assert.equal(r41Filter.matchIds.has('z0'), true);
+    const r41Diff = ctrl.computeTreeDiff(
+        [{ id: 'd0', type: 'custom', label: 0, url: 0, badge: 0, visible: true, children: [] }],
+        [{ id: 'd0', type: 'custom', label: '0', url: '0', badge: '0', visible: true, children: [] }],
+    );
+    assert.equal(r41Diff.changed, 0);
+
+    const falseExtraEditorHtml = ctrl.renderInlineEditorHTML({
+        id: 'fe1',
+        type: 'custom',
+        label: 'FalseExtra',
+        url: 0,
+        badge: 0,
+        target: '_self',
+        badgeVariant: 'new',
+        visible: true,
+        roles: [],
+        attributes: {},
+        extra: { description: false, bannerTitle: false, bannerText: false, bannerUrl: false, bannerCta: false, bannerImage: 0 },
+        children: [],
+    }, { isFirst: true, isLast: true, canOutdent: false, canIndent: false }, 1);
+    assert.match(falseExtraEditorHtml, /data-field="url" value="0"/);
+    assert.match(falseExtraEditorHtml, /data-field="badge" value="0"/);
+    assert.match(falseExtraEditorHtml, /data-extra-field="description" value=""/);
+    assert.match(falseExtraEditorHtml, /data-extra-field="bannerTitle" value=""/);
+    assert.match(falseExtraEditorHtml, /data-extra-field="bannerImage"[^>]*value="0"/);
+    assert.doesNotMatch(falseExtraEditorHtml, /value="false"/);
+    assert.doesNotMatch(falseExtraEditorHtml, /data-editor-section="advanced" open/);
+    assert.doesNotMatch(sourceCode, /'preview_title'/);
+
+    // 46. Round 42 (Sweep-11): isSafeUrl ?query & backslash parity, schedule fractional-seconds regex, aria-invalid cleanup & demo maxDepth history pruning
+    assert.equal(ctrl.isSafeUrl('?page=2', { allowRelative: true, allowMailtoTel: false, allowFragmentOnly: false }), false);
+    assert.equal(ctrl.isSafeUrl('?page=2', { allowRelative: true, allowMailtoTel: false, allowFragmentOnly: true }), true);
+    assert.equal(ctrl.isSafeUrl('foo\\bar'), false);
+    assert.equal(ctrl.isSafeUrl('foo\\bar/baz'), false);
+    assert.equal(ctrl.parseScheduleDate('2026-06-01T12:00.500'), null);
+    assert.notEqual(ctrl.parseScheduleDate('2026-06-01T12:00:00.500'), null);
+    const r42Sanitized = ctrl.sanitizeImportedTree([
+        { id: 's1', type: 'custom', label: 'S', url: '/s', visibleFrom: '2026-06-01T12:00.500', visibleUntil: '2026-06-01T12:00:00.500' },
+    ], 1, 3);
+    assert.equal(r42Sanitized[0].visibleFrom, null);
+    assert.equal(r42Sanitized[0].visibleUntil, '2026-06-01T12:00:00.500');
+    assert.match(sourceCode, /input\.classList\.remove\('is-invalid'\);\s*input\.removeAttribute\('aria-invalid'\);/);
+    assert.match(sourceCode, /targetInput\.classList\.remove\('is-invalid'\);\s*targetInput\.removeAttribute\('aria-invalid'\);/);
+    const demoHtml42 = fs.readFileSync(path.resolve(__dirname, '../../demo/index.html'), 'utf8');
+    const docsHtml42 = fs.readFileSync(path.resolve(__dirname, '../../docs/index.html'), 'utf8');
+    assert.equal(demoHtml42, docsHtml42);
+    assert.match(demoHtml42, /state\.history = state\.history\.filter\(fitsDepth\);/);
+    assert.match(demoHtml42, /state\.future = state\.future\.filter\(fitsDepth\);/);
+
+    // 47. Round 43 (Sweep-12): HTML-entity URL parity, fractional-second schedule comparison, reserved menu code slug, modal/import guards & demo polish
+    assert.equal(ctrl.isSafeUrl('&#106;avascript:alert(1)'), false);
+    assert.equal(ctrl.isSafeUrl('javascript&colon;alert(1)'), false);
+    assert.equal(ctrl.isSafeUrl('mailto&colon;a@b'), false);
+    assert.equal(ctrl.isSafeUrl('&#35;javascript:1'), false);
+    assert.equal(ctrl.isSafeUrl('&#47;javascript:1'), false);
+    assert.equal(ctrl.isSafeUrl('mailto:a@b'), true);
+    assert.ok(ctrl.parseScheduleDate('2026-06-15T10:00:00.500') > ctrl.parseScheduleDate('2026-06-15T10:00:00.100'));
+    assert.equal(ctrl.slugifyMenuCode('Con'), 'con_menu');
+    assert.equal(ctrl.slugifyMenuCode('AUX'), 'aux_menu');
+    assert.match(sourceCode, /candidate\.length > 2048/);
+    assert.match(sourceCode, /this\.activeUtilityModalType = modalType;/);
+    assert.match(sourceCode, /this\.importSeq = importSeq;/);
+    assert.match(sourceCode, /clearActiveFilterForInsertion\(/);
+    assert.doesNotMatch(demoHtml42, /--lmb-success:/);
+    assert.match(demoHtml42, /aria-label="Clear selection"/);
+    assert.match(demoHtml42, /aria-expanded', 'false'/);
+
+    // 48. Round 44 (Sweep-13): Stability audit — clean-snapshot Undo/Redo dirty tracking, healthHistory restoration, cleanBrokenItems nested count, duplicate health copy, selectMode reset, CSS & i18n
+    const stabCtrl = new MenuBuilderController();
+    const stabToasts = [];
+    stabCtrl.showToast = (msg) => stabToasts.push(msg);
+    stabCtrl.renderTree = () => {};
+    stabCtrl.renderDraftBanner = () => {};
+    stabCtrl.clearLocalDraft = () => {};
+    stabCtrl.restoreTreeFocus = () => {};
+    stabCtrl.highlightMovedNode = () => {};
+    stabCtrl.cancelDrag = () => {};
+    stabCtrl.closeMenuSwitcher = () => {};
+    stabCtrl.closeContextMenu = () => {};
+    stabCtrl.closeMoveModal = () => {};
+    stabCtrl.closeUtilityModal = () => {};
+    stabCtrl.closeIconPickerState = () => {};
+    stabCtrl.translationsValue = {};
+    stabCtrl.hasTreeRootTarget = false;
+    stabCtrl.hasSelectModeBtnTarget = false;
+    stabCtrl.hasTreeSearchInputTarget = false;
+    stabCtrl.history = [];
+    stabCtrl.future = [];
+    stabCtrl.healthHistory = [];
+    stabCtrl.healthFuture = [];
+    stabCtrl.selectedIds = new Set();
+    stabCtrl.collapsedIds = new Set();
+    stabCtrl.items = [
+        { id: 'bp1', type: 'cat', entityId: '1', label: 'Broken Parent', url: '/bp', visible: true, children: [
+            { id: 'bc1', type: 'cat', entityId: '2', label: 'Broken Child', url: '/bc', visible: true, children: [] },
+        ] },
+    ];
+    stabCtrl.brokenIds = new Set(['bp1', 'bc1']);
+    stabCtrl.staleLabels = { bp1: { current: 'Broken Parent', source: 'Fresh Parent' } };
+    stabCtrl.cleanSnapshotJson = JSON.stringify(stabCtrl.items);
+    stabCtrl.dirty = false;
+    stabCtrl.mutationSeq = 0;
+
+    // Duplicate propagates brokenIds & staleLabels to copy
+    stabCtrl.duplicateNodeById('bp1');
+    assert.equal(stabCtrl.items.length, 2);
+    const dupId = stabCtrl.items[1].id;
+    assert.equal(stabCtrl.brokenIds.has(dupId), true, 'Duplicated broken node must inherit brokenIds');
+    assert.equal(stabCtrl.staleLabels[dupId]?.source, 'Fresh Parent', 'Duplicated stale node must inherit staleLabels');
+
+    // Undo back to cleanSnapshotJson resets dirty = false and restores original health snapshot
+    const prevDoc44 = globalThis.document;
+    globalThis.document = { activeElement: null };
+    try {
+        stabCtrl.undo();
+        assert.equal(stabCtrl.dirty, false, 'Undoing back to clean snapshot must clear dirty flag');
+        assert.equal(stabCtrl.brokenIds.has('bp1'), true);
+        assert.equal(stabCtrl.brokenIds.has(dupId), false);
+
+        // Undo after wiping brokenIds/staleLabels (like Import/Clone) restores them
+        stabCtrl.pushHistory();
+        stabCtrl.items = [];
+        stabCtrl.brokenIds.clear();
+        stabCtrl.staleLabels = {};
+        stabCtrl.undo();
+        assert.equal(stabCtrl.dirty, false);
+        assert.equal(stabCtrl.brokenIds.has('bp1'), true);
+        assert.equal(stabCtrl.brokenIds.has('bc1'), true);
+        assert.equal(stabCtrl.staleLabels.bp1?.source, 'Fresh Parent');
+    } finally {
+        globalThis.document = prevDoc44;
+    }
+
+    // cleanBrokenItems counts nested broken descendants inside a broken parent
+    stabToasts.length = 0;
+    stabCtrl.cleanBrokenItems();
+    assert.equal(stabCtrl.items.length, 0);
+    assert.match(stabToasts[0] || '', /^2 /, 'cleanBrokenItems must count nested broken children too');
+
+    // resetTransientUiState clears selectMode
+    stabCtrl.selectMode = true;
+    stabCtrl.resetTransientUiState();
+    assert.equal(stabCtrl.selectMode, false);
+
+    // Static checks: no broken draft_discard_btn, invalid-input save guard, Form Mode dirtyBadge guard, CSS dark color-scheme & toast cap, demo parity
+    assert.doesNotMatch(sourceCode, /'draft_discard_btn'/);
+    assert.match(sourceCode, /'discard_server_draft_confirm'/);
+    assert.match(sourceCode, /'menu_name_required'/);
+    assert.match(sourceCode, /this\.t\('indent',/);
+    assert.match(sourceCode, /\.lmb-node-editor \.is-invalid/);
+    assert.match(sourceCode, /const showDirty = this\.dirty && Boolean\(this\.saveUrlValue\) && !this\.hasHiddenInputTarget;/);
+
+    const css44 = fs.readFileSync(path.resolve(__dirname, '../../assets/styles/menu_builder.css'), 'utf8');
+    assert.match(css44, /color-scheme:\s*dark;/);
+    assert.match(css44, /\.lmb-toast[\s\S]{0,160}max-width:/);
+
+    const demoHtml44 = fs.readFileSync(path.resolve(__dirname, '../../demo/index.html'), 'utf8');
+    const docsHtml44 = fs.readFileSync(path.resolve(__dirname, '../../docs/index.html'), 'utf8');
+    assert.equal(demoHtml44, docsHtml44);
+    assert.match(demoHtml44, /cleanSnapshotJson/);
+    assert.match(demoHtml44, /\$\{!canIndent \? 'disabled' : ''\}/);
+
+    // 48. Round 45: saveAbortController ownership, epochAtStart guards, confirmAction helper, submitUpdateMenu force bool coercion, and Demo modal/button A11y
+    assert.match(sourceCode, /this\.saveAbortController = ctrl;/);
+    assert.match(sourceCode, /if \(this\.saveAbortController === ctrl\) \{/);
+    assert.match(sourceCode, /confirmAction\(message\)/);
+    assert.match(sourceCode, /async submitUpdateMenu\([\s\S]{0,1600}const force = forceOverwrite === true;/);
+    assert.match(demoHtml44, /if \(!modal\.classList\.contains\('is-open'\)\) return;/);
+    assert.match(demoHtml44, /if \(!modalEl \|\| !modalEl\.classList\.contains\('is-open'\)\) return;/);
+    assert.match(demoHtml44, /<button type="button" class="preview-nav-link">/);
+    assert.doesNotMatch(demoHtml44, /<span class="preview-nav-link" role="button"/);
+
+    // 49. Round 46: zero raw window.confirm outside confirmAction(), fail-closed discardServerDraft, updateMenuAbortController ownership, demo Object.hasOwn & modal stacking guard
+    const rawConfirmMatches = sourceCode.match(/window\.confirm\s*\(/g) || [];
+    assert.equal(rawConfirmMatches.length, 1, 'Only confirmAction() may invoke window.confirm() directly');
+    assert.match(sourceCode, /if \(!force && !this\.confirmAction\(this\.t\('discard_server_draft_confirm'/);
+    assert.match(sourceCode, /this\.updateMenuAbortController = ctrl;/);
+    assert.match(sourceCode, /if \(this\.updateMenuAbortController === ctrl\) \{/);
+    assert.match(demoHtml44, /Object\.hasOwn\(ICONS, item\.icon\)/);
+    assert.match(demoHtml44, /const existingOpen = document\.querySelector\('\.lmb-modal-backdrop\.is-open'\);/);
+
+    // 50. Round 47: catch isConnected guards on lockServerIcon/deleteCurrentMenu, direct draft_mode_badge key & guarded demo confirm()
+    assert.doesNotMatch(sourceCode, /this\.t\('server_draft_badge'/);
+    assert.match(sourceCode, /if \(err\?\.name !== 'AbortError' && this\.element\.isConnected\) \{\s*this\.showToast\(err\.message \|\| this\.t\('icon_lock_error'/);
+    assert.match(sourceCode, /if \(err\?\.name !== 'AbortError' && this\.element\.isConnected\) \{\s*this\.showToast\(err\.message \|\| this\.t\('save_error', 'Kaydedilirken bir hata oluştu'\)\);\s*\}\s*\}\s*finally \{\s*this\.releaseAbortController\(ctrl\);\s*this\.isManagingMenu = false;\s*if \(deleteBtn/);
+    assert.match(demoHtml44, /typeof window !== 'undefined' && typeof window\.confirm === 'function' && window\.confirm\('Clear all items/);
+
+    // 51. Round 48: Twig draft_mode_badge key alignment, in-flight icon lock disabled button & deleteCurrentMenu failed-switch context cleanup
+    const componentTwig48 = fs.readFileSync(path.resolve(__dirname, '../../templates/components/menu_builder.html.twig'), 'utf8');
+    assert.match(componentTwig48, /draft_mode_badge:\s*'draft_mode_badge'\|trans/);
+    assert.doesNotMatch(componentTwig48, /server_draft_badge:/);
+    assert.match(sourceCode, /const isLocking = Boolean\(this\.inFlightIconLocks\?\.has\(name\)\);/);
+    assert.match(sourceCode, /const fallbackCode = remaining\[0\];/);
+
+    // 52. Round 49: lockServerIcon finally refreshes mounted editor slot & deleteCurrentMenu failed-switch toast preserves load_error
+    assert.match(sourceCode, /this\.inFlightIconLocks\.delete\(name\);\s*this\.releaseAbortController\(ctrl\);\s*if \(this\.element\.isConnected && this\.hasTreeRootTarget\)/);
+    assert.match(sourceCode, /\$\{this\.t\('menu_deleted_toast', 'Menü silindi'\)\} — \$\{this\.t\('load_error', 'Yükleme başarısız oldu'\)\}/);
+
+    // 53. Round 50: O(depth) indexed isDescendant, rAF-coalesced onPointerMove & GPU translate3d moveGhost with transformed-ancestor origin compensation
+    const perfCtrl50 = Object.create(MenuBuilderController.prototype);
+    perfCtrl50.items = [
+        {
+            id: 'r1',
+            type: 'custom',
+            label: 'Root 1',
+            url: '/r1',
+            children: [
+                {
+                    id: 'c1',
+                    type: 'custom',
+                    label: 'Child 1',
+                    url: '/c1',
+                    children: [
+                        { id: 'gc1', type: 'custom', label: 'Grandchild 1', url: '/gc1', children: [] },
+                    ],
+                },
+            ],
+        },
+        { id: 'r2', type: 'custom', label: 'Root 2', url: '/r2', children: [] },
+    ];
+    perfCtrl50.treeIndex = perfCtrl50.buildTreeIndex(perfCtrl50.items);
+    assert.equal(perfCtrl50.isDescendant('r1', perfCtrl50.items[0]), true);
+    assert.equal(perfCtrl50.isDescendant('c1', perfCtrl50.items[0]), true);
+    assert.equal(perfCtrl50.isDescendant('gc1', perfCtrl50.items[0]), true);
+    assert.equal(perfCtrl50.isDescendant('r2', perfCtrl50.items[0]), false);
+    assert.equal(perfCtrl50.isDescendant('r1', perfCtrl50.items[1]), false);
+    assert.equal(perfCtrl50.isDescendant('r1', null), false);
+
+    const prevWin50 = globalThis.window;
+    globalThis.window = { innerWidth: 1280, innerHeight: 800 };
+    try {
+        const ghostStub50 = { style: {} };
+        perfCtrl50.dragState = {
+            ghost: ghostStub50,
+            ghostOriginX: 100,
+            ghostOriginY: 50,
+        };
+        perfCtrl50.moveGhost(300, 200);
+        assert.equal(ghostStub50.style.transform, 'translate3d(214px, 132px, 0)');
+    } finally {
+        globalThis.window = prevWin50;
+    }
+
+    assert.match(sourceCode, /const \{ clientX, clientY \} = this\.lastPointerEvent;\s*this\.moveGhost\(clientX, clientY\);\s*this\.updateAutoScroll\(clientY\);\s*this\.evaluateDropTarget\(clientX, clientY\);/);
+    assert.match(css44, /\.lmb-drag-ghost\s*\{\s*position:\s*fixed;\s*top:\s*0;\s*left:\s*0;[\s\S]{0,120}will-change:\s*transform;/);
 });

@@ -20,12 +20,14 @@ use Symfony\Component\Console\Output\OutputInterface;
 final class ImportMenuCommand extends Command
 {
     private const int MAX_IMPORT_BYTES = 1048576; // 1 MB
-    private const int MAX_NAME_LENGTH = 180;
+
+    private readonly int $configuredMaxDepth;
 
     public function __construct(
         private readonly MenuManager $menuManager,
-        private readonly int $configuredMaxDepth = 4,
+        int $configuredMaxDepth = 4,
     ) {
+        $this->configuredMaxDepth = min(10, max(1, $configuredMaxDepth));
         parent::__construct();
     }
 
@@ -38,25 +40,49 @@ final class ImportMenuCommand extends Command
     {
         $rawFile = $input->getArgument('file');
         $file = is_string($rawFile) ? trim($rawFile) : '';
-        if ($file === '' || str_contains($file, '://')) {
-            $output->writeln('<error>Invalid file path (stream wrappers are not allowed).</error>');
+        if ($file === '' || str_contains($file, "\0") || str_contains($file, '://')) {
+            $output->writeln('<error>Invalid file path (stream wrappers and NUL bytes are not allowed).</error>');
 
             return Command::FAILURE;
         }
 
-        if (is_link($file)) {
+        $normalizedFile = rtrim($file, '/\\');
+        $lstat = $normalizedFile !== '' ? @lstat($normalizedFile) : false;
+        if ($lstat !== false && (($lstat['mode'] & 0170000) === 0120000)) {
             $output->writeln(sprintf('<error>Refusing to import from symlink "%s".</error>', OutputFormatter::escape($file)));
 
             return Command::FAILURE;
         }
 
-        if (!is_file($file) || !is_readable($file)) {
+        if ($lstat === false || (($lstat['mode'] & 0170000) !== 0100000) || !is_readable($normalizedFile)) {
             $output->writeln(sprintf('<error>File "%s" does not exist or is not readable.</error>', OutputFormatter::escape($file)));
 
             return Command::FAILURE;
         }
 
-        $raw = @file_get_contents($file, false, null, 0, self::MAX_IMPORT_BYTES + 1);
+        $handle = @fopen($normalizedFile, 'rb');
+        if ($handle === false) {
+            $output->writeln(sprintf('<error>Failed to read file "%s".</error>', OutputFormatter::escape($file)));
+
+            return Command::FAILURE;
+        }
+
+        try {
+            $fstat = @fstat($handle);
+            if (
+                $fstat === false
+                || (($fstat['mode'] & 0170000) !== 0100000)
+                || ($lstat['ino'] !== 0 && ($fstat['dev'] !== $lstat['dev'] || $fstat['ino'] !== $lstat['ino']))
+            ) {
+                $output->writeln(sprintf('<error>Refusing to import from symlink "%s".</error>', OutputFormatter::escape($file)));
+
+                return Command::FAILURE;
+            }
+            $raw = stream_get_contents($handle, self::MAX_IMPORT_BYTES + 1);
+        } finally {
+            fclose($handle);
+        }
+
         if (!is_string($raw)) {
             $output->writeln(sprintf('<error>Failed to read file "%s".</error>', OutputFormatter::escape($file)));
 
@@ -90,10 +116,15 @@ final class ImportMenuCommand extends Command
         }
 
         $name = isset($data['name']) && is_string($data['name']) && trim($data['name']) !== ''
-            ? mb_substr(trim($data['name']), 0, self::MAX_NAME_LENGTH, 'UTF-8')
+            ? trim($data['name'])
             : null;
         $requestedDepth = isset($data['maxDepth']) && is_int($data['maxDepth']) ? $data['maxDepth'] : $this->configuredMaxDepth;
         $maxDepth = min($this->configuredMaxDepth, max(1, $requestedDepth));
+        if (array_key_exists('locale', $data) && $data['locale'] !== null && !is_string($data['locale'])) {
+            $output->writeln('<error>JSON field "locale" must be a string or null.</error>');
+
+            return Command::FAILURE;
+        }
         $locale = isset($data['locale']) && is_string($data['locale']) && trim($data['locale']) !== ''
             ? trim($data['locale'])
             : null;
@@ -109,6 +140,10 @@ final class ImportMenuCommand extends Command
             );
         } catch (InvalidMenuTreeException|\InvalidArgumentException $e) {
             $output->writeln(sprintf('<error>Validation failed: %s</error>', OutputFormatter::escape($e->getMessage())));
+
+            return Command::FAILURE;
+        } catch (\JsonException|\RuntimeException $e) {
+            $output->writeln(sprintf('<error>Import failed: %s</error>', OutputFormatter::escape($e->getMessage())));
 
             return Command::FAILURE;
         }

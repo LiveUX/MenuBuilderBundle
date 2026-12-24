@@ -20,16 +20,15 @@
       --lmb-border: #e5e7eb;
       --lmb-border-strong: #d1d5db;
       --lmb-text: #111827;
-      --lmb-text-muted: #6b7280;
-      --lmb-text-faint: #9ca3af;
+      --lmb-text-muted: #525866;
+      --lmb-text-faint: #525866;
       --lmb-primary: #4f46e5;
       --lmb-primary-hover: #4338ca;
       --lmb-primary-soft: rgba(79, 70, 229, 0.09);
       --lmb-primary-ring: rgba(79, 70, 229, 0.25);
       --lmb-danger: #ef4444;
+      --lmb-danger-text: #b91c1c;
       --lmb-danger-soft: rgba(239, 68, 68, 0.1);
-      --lmb-success: #10b981;
-      --lmb-success-soft: rgba(16, 185, 129, 0.12);
       --lmb-warning: #f59e0b;
       --lmb-warning-soft: rgba(245, 158, 11, 0.12);
       --lmb-radius-sm: 6px;
@@ -51,11 +50,13 @@
       --lmb-border-strong: #374151;
       --lmb-text: #f3f4f6;
       --lmb-text-muted: #9ca3af;
-      --lmb-text-faint: #6b7280;
-      --lmb-primary: #6366f1;
-      --lmb-primary-hover: #818cf8;
+      --lmb-text-faint: #9ca3af;
+      --lmb-primary: #5b54f0;
+      --lmb-primary-hover: #635cf2;
+      --lmb-primary-text: #a5b4fc;
       --lmb-primary-soft: rgba(99, 102, 241, 0.16);
       --lmb-primary-ring: rgba(99, 102, 241, 0.35);
+      --lmb-danger-text: #fca5a5;
       --lmb-tree-line: #283548;
       --lmb-shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.3);
       --lmb-shadow: 0 6px 20px rgba(0, 0, 0, 0.35);
@@ -65,11 +66,19 @@
     [data-skin="bootstrap"] {
       --lmb-primary: #0d6efd;
       --lmb-primary-hover: #0b5ed7;
+      --lmb-primary-text: #0a58ca;
       --lmb-primary-soft: rgba(13, 110, 253, 0.1);
       --lmb-primary-ring: rgba(13, 110, 253, 0.25);
       --lmb-radius-sm: 4px;
       --lmb-radius: 6px;
       --lmb-radius-lg: 8px;
+    }
+    [data-theme="dark"][data-skin="bootstrap"] {
+      --lmb-primary: #2563eb;
+      --lmb-primary-hover: #1d4ed8;
+      --lmb-primary-text: #93c5fd;
+      --lmb-primary-soft: rgba(59, 130, 246, 0.18);
+      --lmb-primary-ring: rgba(59, 130, 246, 0.35);
     }
 
     [data-skin="minimal"] {
@@ -84,7 +93,6 @@
       --lmb-primary-soft: rgba(24, 24, 27, 0.06); --lmb-shadow-sm: none; --lmb-radius: 7px; --lmb-radius-lg: 10px;
     }
     [data-theme="dark"][data-skin="linear"] {
-      --lmb-primary: #e4e4e7; --lmb-primary-hover: #ffffff; --lmb-primary-soft: rgba(228, 228, 231, 0.14);
       --lmb-radius: 7px; --lmb-radius-lg: 10px;
     }
     :root:not([data-theme="dark"])[data-skin="notion"] {
@@ -92,56 +100,62 @@
       --lmb-border: #eae8e3; --lmb-primary: #57534e; --lmb-primary-hover: #44403c; --lmb-primary-soft: rgba(87, 83, 78, 0.1);
       --lmb-shadow-sm: none;
     }
-    [data-theme="dark"][data-skin="notion"] {
-      --lmb-primary: #d6d3d1; --lmb-primary-hover: #f5f5f4; --lmb-primary-soft: rgba(214, 211, 209, 0.14);
-    }
     [data-skin="notion"] .lmb-node-card { background: transparent; border-color: transparent; border-bottom-color: var(--lmb-border); }
     [data-skin="notion"] .lmb-node-card:hover { background: var(--lmb-surface); border-color: var(--lmb-border); }
     :root:not([data-theme="dark"])[data-skin="glass"] {
       --lmb-bg: linear-gradient(135deg, #eef2ff 0%, #f0f9ff 50%, #fdf2f8 100%);
       --lmb-surface: rgba(255, 255, 255, 0.78); --lmb-surface-subtle: rgba(255, 255, 255, 0.56);
-      --lmb-border: rgba(148, 163, 184, 0.28); --lmb-primary: #6366f1; --lmb-radius: 13px; --lmb-radius-lg: 18px;
+      --lmb-border: rgba(148, 163, 184, 0.28); --lmb-primary: #4f46e5; --lmb-radius: 13px; --lmb-radius-lg: 18px;
     }
     [data-theme="dark"][data-skin="glass"] {
       --lmb-bg: linear-gradient(135deg, #0b1120 0%, #111827 50%, #1e1b4b 100%);
       --lmb-surface: rgba(17, 24, 39, 0.78); --lmb-surface-subtle: rgba(22, 31, 48, 0.62);
-      --lmb-border: rgba(148, 163, 184, 0.22); --lmb-primary: #818cf8; --lmb-radius: 13px; --lmb-radius-lg: 18px;
+      --lmb-border: rgba(148, 163, 184, 0.22); --lmb-primary: #818cf8; --lmb-primary-hover: #a5b4fc; --lmb-primary-text: var(--lmb-primary); --lmb-on-primary: #0f172a; --lmb-radius: 13px; --lmb-radius-lg: 18px;
     }
     :root:not([data-theme="dark"])[data-skin="emerald"] {
       --lmb-surface-subtle: #f4f8f6; --lmb-surface-hover: #ebf3ee; --lmb-border: #dce7e1;
-      --lmb-primary: #059669; --lmb-primary-hover: #047857; --lmb-primary-soft: rgba(5, 150, 105, 0.1); --lmb-tree-line: #c7dcd1;
+      --lmb-primary: #047857; --lmb-primary-hover: #065f46; --lmb-primary-soft: rgba(4, 120, 87, 0.1); --lmb-tree-line: #c7dcd1;
     }
     [data-theme="dark"][data-skin="emerald"] {
-      --lmb-primary: #10b981; --lmb-primary-hover: #34d399; --lmb-primary-soft: rgba(16, 185, 129, 0.16);
+      --lmb-primary: #10b981; --lmb-primary-hover: #34d399; --lmb-primary-text: var(--lmb-primary); --lmb-on-primary: #052e16; --lmb-primary-soft: rgba(16, 185, 129, 0.16);
     }
     :root:not([data-theme="dark"])[data-skin="warm-sand"] {
       --lmb-bg: #faf6f0; --lmb-surface: #fffefb; --lmb-surface-subtle: #faf6f0; --lmb-surface-hover: #f3ece1;
-      --lmb-border: #e8dfd2; --lmb-primary: #c2410c; --lmb-primary-hover: #9a3412; --lmb-primary-soft: rgba(194, 65, 12, 0.09); --lmb-tree-line: #e4d7c5;
+      --lmb-border: #e8dfd2; --lmb-primary: #c2410c; --lmb-primary-hover: #9a3412; --lmb-primary-text: #9a3412; --lmb-primary-soft: rgba(194, 65, 12, 0.09); --lmb-tree-line: #e4d7c5;
     }
     [data-theme="dark"][data-skin="warm-sand"] {
-      --lmb-primary: #fb923c; --lmb-primary-hover: #fdba74; --lmb-primary-soft: rgba(251, 146, 60, 0.16);
+      --lmb-primary: #fb923c; --lmb-primary-hover: #fdba74; --lmb-primary-text: var(--lmb-primary); --lmb-on-primary: #1c1917; --lmb-primary-soft: rgba(251, 146, 60, 0.16);
     }
     :root:not([data-theme="dark"])[data-skin="ocean"] {
       --lmb-surface-subtle: #f3f9fd; --lmb-surface-hover: #e7f3fb; --lmb-border: #dceaf5;
-      --lmb-primary: #0284c7; --lmb-primary-hover: #0369a1; --lmb-primary-soft: rgba(2, 132, 199, 0.1); --lmb-tree-line: #c2dff2;
+      --lmb-primary: #0369a1; --lmb-primary-hover: #075985; --lmb-primary-soft: rgba(3, 105, 161, 0.1); --lmb-tree-line: #c2dff2;
     }
     [data-theme="dark"][data-skin="ocean"] {
-      --lmb-primary: #38bdf8; --lmb-primary-hover: #7dd3fc; --lmb-primary-soft: rgba(56, 189, 248, 0.16);
+      --lmb-primary: #38bdf8; --lmb-primary-hover: #7dd3fc; --lmb-primary-text: var(--lmb-primary); --lmb-on-primary: #082f49; --lmb-primary-soft: rgba(56, 189, 248, 0.16);
     }
     [data-skin="midnight"] {
       --lmb-bg: #0d1117; --lmb-surface: #161b22; --lmb-surface-subtle: #1c222b; --lmb-surface-hover: #242c37;
-      --lmb-border: #2b323d; --lmb-border-strong: #3d4655; --lmb-text: #e6edf3; --lmb-text-muted: #9da7b3; --lmb-text-faint: #6e7781;
-      --lmb-primary: #818cf8; --lmb-primary-hover: #a5b4fc; --lmb-primary-soft: rgba(129, 140, 248, 0.16); --lmb-tree-line: #303949;
+      --lmb-border: #2b323d; --lmb-border-strong: #3d4655; --lmb-text: #e6edf3; --lmb-text-muted: #9da7b3; --lmb-text-faint: #9da7b3;
+      --lmb-primary: #818cf8; --lmb-primary-hover: #a5b4fc; --lmb-primary-text: var(--lmb-primary); --lmb-danger-text: #fca5a5; --lmb-on-primary: #0f172a; --lmb-primary-soft: rgba(129, 140, 248, 0.16); --lmb-tree-line: #303949;
     }
     [data-skin="depth-color"] {
-      --lmb-primary: #0ea5e9; --lmb-primary-hover: #0284c7; --lmb-primary-soft: rgba(14, 165, 233, 0.1);
+      --lmb-primary: #0ea5e9; --lmb-primary-hover: #38bdf8; --lmb-primary-text: #0369a1; --lmb-on-primary: #082f49; --lmb-primary-soft: rgba(14, 165, 233, 0.1);
+    }
+    [data-theme="dark"][data-skin="depth-color"] {
+      --lmb-primary-text: #38bdf8;
     }
     [data-skin="depth-color"] .lmb-tree-node[data-depth="1"] > .lmb-node-card { border-inline-start: 3.5px solid #4f46e5; }
     [data-skin="depth-color"] .lmb-tree-node[data-depth="2"] > .lmb-node-card { border-inline-start: 3.5px solid #10b981; }
     [data-skin="depth-color"] .lmb-tree-node[data-depth="3"] > .lmb-node-card { border-inline-start: 3.5px solid #f59e0b; }
     [data-skin="depth-color"] .lmb-tree-node[data-depth="4"] > .lmb-node-card { border-inline-start: 3.5px solid #ec4899; }
     [data-skin="compact-pro"] {
-      --lmb-primary: #334155; --lmb-primary-hover: #1e293b; --lmb-primary-soft: rgba(51, 65, 85, 0.1); --lmb-indent: 22px; --lmb-radius: 7px;
+      --lmb-indent: 22px; --lmb-radius: 7px;
+    }
+    :root:not([data-theme="dark"])[data-skin="compact-pro"] {
+      --lmb-primary: #334155; --lmb-primary-hover: #1e293b; --lmb-primary-soft: rgba(51, 65, 85, 0.1);
+    }
+    [data-theme="dark"][data-skin="compact-pro"] {
+      --lmb-primary: #94a3b8; --lmb-primary-hover: #cbd5e1; --lmb-primary-text: var(--lmb-primary); --lmb-on-primary: #0f172a; --lmb-primary-soft: rgba(148, 163, 184, 0.16);
     }
     [data-skin="compact-pro"] .lmb-node-row { padding: 4px 9px; min-height: 32px; }
     [data-skin="compact-pro"] .lmb-tree-node { margin-bottom: 3px; }
@@ -150,6 +164,7 @@
     [data-theme="dark"][data-skin="notion"] {
       --lmb-primary: #e4e4e7;
       --lmb-primary-hover: #ffffff;
+      --lmb-primary-text: var(--lmb-primary);
       --lmb-primary-soft: rgba(228, 228, 231, 0.12);
       --lmb-on-primary: #09090b;
     }
@@ -195,7 +210,7 @@
     }
     .demo-pill {
       font-size: 11px; font-weight: 600; padding: 2px 8px; border-radius: 999px;
-      background: var(--lmb-primary-soft); color: var(--lmb-primary);
+      background: var(--lmb-primary-soft); color: var(--lmb-primary-text, var(--lmb-primary));
     }
     .demo-subtitle { font-size: 12px; color: var(--lmb-text-muted); }
     .demo-controls { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
@@ -215,7 +230,7 @@
     .lmb-btn-primary { background: var(--lmb-primary); border-color: var(--lmb-primary); color: var(--lmb-on-primary, #fff); }
     .lmb-btn-primary:hover:not(:disabled) { background: var(--lmb-primary-hover); border-color: var(--lmb-primary-hover); }
     .lmb-btn-danger-ghost { border-color: transparent; background: transparent; color: var(--lmb-text-muted); }
-    .lmb-btn-danger-ghost:hover { background: var(--lmb-danger-soft); color: var(--lmb-danger); }
+    .lmb-btn-danger-ghost:hover { background: var(--lmb-danger-soft); color: var(--lmb-danger-text, var(--lmb-danger)); }
     .lmb-btn-ghost { border-color: transparent; background: transparent; color: var(--lmb-text-muted); }
     .lmb-btn-ghost:hover:not(:disabled) { background: var(--lmb-surface-hover); color: var(--lmb-text); }
 
@@ -227,7 +242,10 @@
       transition: border-color 0.15s ease, box-shadow 0.15s ease;
     }
     .lmb-input:focus, .lmb-select:focus {
-      outline: none; border-color: var(--lmb-primary); box-shadow: 0 0 0 3px var(--lmb-primary-ring);
+      outline: 2px solid transparent; outline-offset: 1px; border-color: var(--lmb-primary-text, var(--lmb-primary)); box-shadow: 0 0 0 3px var(--lmb-primary-ring);
+    }
+    :focus-visible:not(.lmb-input):not(.lmb-select) {
+      outline: 2px solid var(--lmb-primary-text, var(--lmb-primary)); outline-offset: 2px;
     }
     .lmb-select-inline { width: auto; height: 32px; font-size: 12px; }
     .lmb-label { display: block; font-size: 12px; font-weight: 500; color: var(--lmb-text-muted); margin-bottom: 4px; }
@@ -306,7 +324,7 @@
     .lmb-entity-sub { font-size: 11px; color: var(--lmb-text-faint); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .lmb-load-more {
       width: 100%; border: none; border-top: 1px solid var(--lmb-border);
-      background: var(--lmb-surface-subtle); color: var(--lmb-primary);
+      background: var(--lmb-surface-subtle); color: var(--lmb-primary-text, var(--lmb-primary));
       padding: 8px; font-size: 12px; font-weight: 600; cursor: pointer;
     }
     .lmb-load-more:hover { background: var(--lmb-primary-soft); }
@@ -330,10 +348,12 @@
     .lmb-search-wrap .lmb-input { padding-left: 30px; height: 30px; font-size: 12px; }
     .lmb-dirty-badge {
       display: inline-flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 500;
-      color: var(--lmb-warning); background: var(--lmb-warning-soft);
+      color: #b45309; background: var(--lmb-warning-soft);
       padding: 3px 10px; border-radius: 999px; opacity: 0; transform: scale(0.95);
       transition: all 0.2s ease; pointer-events: none;
     }
+    [data-theme="dark"] .lmb-dirty-badge,
+    [data-skin="midnight"] .lmb-dirty-badge { color: #fbbf24; }
     .lmb-dirty-badge.is-visible { opacity: 1; transform: scale(1); }
     .lmb-dirty-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--lmb-warning); }
 
@@ -342,7 +362,7 @@
     .lmb-hint-bar {
       display: flex; align-items: center; justify-content: space-between; gap: 12px;
       padding: 8px 12px; margin-bottom: 14px; border-radius: var(--lmb-radius-sm);
-      background: var(--lmb-primary-soft); color: var(--lmb-primary); font-size: 12px; flex-wrap: wrap;
+      background: var(--lmb-primary-soft); color: var(--lmb-primary-text, var(--lmb-primary)); font-size: 12px; flex-wrap: wrap;
     }
     .lmb-tree-list { list-style: none; margin: 0; padding: 0; }
     .lmb-tree-children {
@@ -365,8 +385,8 @@
       transition: border-color 0.15s ease, box-shadow 0.15s ease, background 0.15s ease, opacity 0.15s ease;
     }
     .lmb-node-card:hover { border-color: var(--lmb-border-strong); }
-    .lmb-node-card.is-hidden-item { border-style: dashed; }
-    .lmb-node-card.is-hidden-item > .lmb-node-row { opacity: 0.56; }
+    .lmb-node-card.is-hidden-item { border-style: dashed; background: var(--lmb-surface-subtle); }
+    .lmb-node-card.is-hidden-item .lmb-node-title { color: var(--lmb-text-muted); }
     .lmb-node-card.is-dragging-source { opacity: 0.32; border-style: dashed; border-color: var(--lmb-primary); }
     .lmb-node-card.is-match-highlight { border-color: var(--lmb-primary); box-shadow: 0 0 0 2px var(--lmb-primary-ring); }
 
@@ -392,7 +412,7 @@
     .lmb-node-card.drop-forbidden::after {
       content: 'Maximum depth reached'; position: absolute; right: 12px; bottom: -10px;
       font-size: 10px; font-weight: 600; padding: 1px 7px; border-radius: 999px;
-      background: var(--lmb-danger); color: #fff; z-index: 16; pointer-events: none;
+      background: #dc2626; color: #fff; z-index: 16; pointer-events: none;
     }
 
     /* Node Header Row */
@@ -429,19 +449,24 @@
     @media (max-width: 640px) { .lmb-node-url { display: none; } }
 
     .lmb-badge { font-size: 11px; font-weight: 600; padding: 2px 8px; border-radius: 999px; white-space: nowrap; flex-shrink: 0; }
-    .lmb-badge-custom { background: rgba(79, 70, 229, 0.12); color: #4f46e5; }
-    .lmb-badge-page { background: rgba(14, 165, 233, 0.12); color: #0284c7; }
-    .lmb-badge-category { background: rgba(236, 72, 153, 0.12); color: #db2777; }
-    .lmb-badge-product { background: rgba(16, 185, 129, 0.12); color: #059669; }
-    .lmb-badge-post { background: rgba(245, 158, 11, 0.14); color: #d97706; }
-    .lmb-badge-promo { background: #ef4444; color: #fff; font-size: 10px; padding: 1px 6px; }
-    .lmb-badge-new { background: #10b981; color: #fff; font-size: 10px; padding: 1px 6px; }
+    .lmb-badge-custom { background: rgba(79, 70, 229, 0.12); color: #4338ca; }
+    .lmb-badge-page { background: rgba(14, 165, 233, 0.12); color: #0369a1; }
+    .lmb-badge-category { background: rgba(236, 72, 153, 0.12); color: #be185d; }
+    .lmb-badge-product { background: rgba(16, 185, 129, 0.12); color: #047857; }
+    .lmb-badge-post { background: rgba(245, 158, 11, 0.14); color: #92400e; }
+    .lmb-badge-promo { background: #dc2626; color: #fff; font-size: 10px; padding: 1px 6px; }
+    .lmb-badge-new { background: #047857; color: #fff; font-size: 10px; padding: 1px 6px; }
     .lmb-badge-count { background: var(--lmb-surface-hover); color: var(--lmb-text-muted); font-size: 11px; padding: 1px 7px; border-radius: 999px; }
-    [data-theme="dark"] .lmb-badge-custom { color: #a5b4fc; }
-    [data-theme="dark"] .lmb-badge-page { color: #7dd3fc; }
-    [data-theme="dark"] .lmb-badge-category { color: #f9a8d4; }
-    [data-theme="dark"] .lmb-badge-product { color: #6ee7b7; }
-    [data-theme="dark"] .lmb-badge-post { color: #fcd34d; }
+    [data-theme="dark"] .lmb-badge-custom,
+    [data-skin="midnight"] .lmb-badge-custom { color: #a5b4fc; }
+    [data-theme="dark"] .lmb-badge-page,
+    [data-skin="midnight"] .lmb-badge-page { color: #7dd3fc; }
+    [data-theme="dark"] .lmb-badge-category,
+    [data-skin="midnight"] .lmb-badge-category { color: #f9a8d4; }
+    [data-theme="dark"] .lmb-badge-product,
+    [data-skin="midnight"] .lmb-badge-product { color: #6ee7b7; }
+    [data-theme="dark"] .lmb-badge-post,
+    [data-skin="midnight"] .lmb-badge-post { color: #fcd34d; }
 
     .lmb-node-actions { display: flex; align-items: center; gap: 2px; flex-shrink: 0; }
     .lmb-node-actions .lmb-quick-indent { opacity: 0; transition: opacity 0.15s ease; }
@@ -468,7 +493,7 @@
       background: var(--lmb-surface); color: var(--lmb-text-muted);
       display: grid; place-items: center; cursor: pointer; transition: all 0.12s;
     }
-    .lmb-icon-choice:hover { border-color: var(--lmb-primary); color: var(--lmb-primary); }
+    .lmb-icon-choice:hover { border-color: var(--lmb-primary); color: var(--lmb-primary-text, var(--lmb-primary)); }
     .lmb-icon-choice.is-selected { background: var(--lmb-primary); border-color: var(--lmb-primary); color: var(--lmb-on-primary, #fff); }
 
     .lmb-drag-ghost {
@@ -510,18 +535,20 @@
     .preview-nav-item { position: relative; }
     .preview-nav-link {
       display: inline-flex; align-items: center; gap: 6px; padding: 8px 12px; border-radius: 7px;
+      border: none; background: transparent; font-family: inherit; cursor: pointer;
       color: var(--lmb-text); text-decoration: none; font-size: 13.5px; font-weight: 500; transition: background 0.15s;
     }
-    .preview-nav-link:hover { background: var(--lmb-surface-hover); color: var(--lmb-primary); }
+    .preview-nav-link:hover { background: var(--lmb-surface-hover); color: var(--lmb-primary-text, var(--lmb-primary)); }
     .preview-dropdown {
       position: absolute; top: 100%; left: 0; min-width: 210px;
       background: var(--lmb-surface); border: 1px solid var(--lmb-border);
       border-radius: var(--lmb-radius); box-shadow: var(--lmb-shadow-drag);
       padding: 6px; list-style: none; display: none; z-index: 30;
     }
-    .preview-nav-item:hover > .preview-dropdown { display: block; }
+    .preview-nav-item:hover > .preview-dropdown,
+    .preview-nav-item:focus-within > .preview-dropdown { display: block; }
     .preview-dropdown .preview-nav-link { width: 100%; justify-content: space-between; }
-    .preview-dropdown .preview-dropdown { top: 0; left: 100%; margin-left: 4px; }
+    .preview-dropdown .preview-dropdown { top: 0; left: calc(100% - 2px); margin-left: 0; }
     .preview-hero { padding: 44px 24px; text-align: center; color: var(--lmb-text-muted); font-size: 13px; }
 
     pre.lmb-code {
@@ -535,7 +562,8 @@
       opacity: 0; transform: translateY(12px); transition: all 0.2s ease; pointer-events: none;
     }
     .lmb-toast.is-open { opacity: 1; transform: translateY(0); }
-    [data-theme="dark"] .lmb-toast { background: #f8fafc; color: #0f172a; }
+    [data-theme="dark"] .lmb-toast,
+    [data-skin="midnight"] .lmb-toast { background: #f8fafc; color: #0f172a; }
 
     /* Multi-Menu 100+ Searchable Switcher Bar */
     .lmb-menu-bar {
@@ -574,7 +602,7 @@
       color: var(--lmb-text); font-family: inherit; font-size: 12.5px; cursor: pointer; text-align: left;
     }
     .lmb-menu-option:hover { background: var(--lmb-surface-hover); border-color: var(--lmb-border); }
-    .lmb-menu-option.is-active { background: var(--lmb-primary-soft); color: var(--lmb-primary); font-weight: 600; }
+    .lmb-menu-option.is-active { background: var(--lmb-primary-soft); color: var(--lmb-primary-text, var(--lmb-primary)); font-weight: 600; }
     .lmb-menu-option-name { flex: 1 1 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .lmb-media-field { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
     .lmb-media-field > .lmb-input { flex: 1 1 140px; min-width: 0; }
@@ -598,6 +626,31 @@
       .lmb-menu-switcher { position: static; flex: 1 1 100%; max-width: 100%; }
       .lmb-menu-popover { left: 0; right: 0; width: 100%; }
     }
+    @media (forced-colors: active) {
+      .lmb-node-card.drop-inside,
+      .lmb-node-card.is-match-highlight { outline: 2px solid Highlight; }
+      .lmb-node-card.drop-forbidden { outline: 2px dashed GrayText; }
+      .lmb-menu-option.is-active,
+      .lmb-icon-choice.is-selected {
+        background-color: Highlight;
+        color: HighlightText;
+        outline: 2px solid Highlight;
+        forced-color-adjust: none;
+      }
+      .lmb-menu-option.is-active *,
+      .lmb-icon-choice.is-selected * {
+        color: HighlightText;
+        background-color: transparent;
+        border-color: HighlightText;
+      }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      *, *::before, *::after {
+        transition-duration: 0.01ms !important;
+        animation-duration: 0.01ms !important;
+        scroll-behavior: auto !important;
+      }
+    }
   </style>
 </head>
 <body>
@@ -618,7 +671,7 @@
     <div class="demo-controls">
       <a class="lmb-btn lmb-btn-sm" href="https://github.com/LiveUX/MenuBuilderBundle" target="_blank" rel="noopener">GitHub</a>
       <a class="lmb-btn lmb-btn-sm" href="https://github.com/LiveUX/MenuBuilderBundle/blob/main/docs/README.md" target="_blank" rel="noopener">Docs</a>
-      <select id="skinSelect" class="lmb-select lmb-select-inline" title="Preview Skin">
+      <select id="skinSelect" class="lmb-select lmb-select-inline" title="Preview Skin" aria-label="Preview Skin">
         <option value="modern">1. Modern Indigo</option>
         <option value="linear">2. Linear Minimalist</option>
         <option value="notion">3. Notion Outline</option>
@@ -632,7 +685,7 @@
         <option value="bootstrap">Bootstrap 5</option>
         <option value="minimal">Minimal Monochrome</option>
       </select>
-      <select id="maxDepthSelect" class="lmb-select lmb-select-inline" title="Max Depth">
+      <select id="maxDepthSelect" class="lmb-select lmb-select-inline" title="Max Depth" aria-label="Max Depth">
         <option value="2">Max Depth: 2</option>
         <option value="3">Max Depth: 3</option>
         <option value="4" selected>Max Depth: 4</option>
@@ -657,7 +710,7 @@
         </button>
         <div id="menuPopover" class="lmb-menu-popover" hidden>
           <div class="lmb-menu-popover-search">
-            <input id="menuSwitcherSearch" class="lmb-input" type="search" placeholder="Search 105 menus by name or code..." />
+            <input id="menuSwitcherSearch" class="lmb-input" type="search" placeholder="Search 105 menus by name or code..." aria-label="Search menus by name or code" />
           </div>
           <div id="menuPopoverList" class="lmb-menu-popover-list" role="listbox"></div>
         </div>
@@ -684,7 +737,7 @@
       <div id="sourcesAccordion">
         <!-- Custom Link Source -->
         <div class="lmb-source-item is-open" data-source="custom">
-          <button class="lmb-source-trigger" type="button">
+          <button class="lmb-source-trigger" type="button" aria-expanded="true">
             <span class="lmb-source-trigger-left">
               <span class="lmb-source-dot" style="background:#4f46e5"></span>
               Custom Link
@@ -739,7 +792,7 @@
         <div class="lmb-toolbar-group">
           <div class="lmb-search-wrap">
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
-            <input id="treeSearch" class="lmb-input" type="search" placeholder="Search tree..." />
+            <input id="treeSearch" class="lmb-input" type="search" placeholder="Search tree..." aria-label="Search menu tree" />
           </div>
           <button id="undoBtn" class="lmb-btn lmb-btn-sm lmb-btn-ghost" type="button" title="Undo (Ctrl+Z)" disabled>↶ Undo</button>
           <button id="redoBtn" class="lmb-btn lmb-btn-sm lmb-btn-ghost" type="button" title="Redo (Ctrl+Y)" disabled>↷ Redo</button>
@@ -810,14 +863,14 @@
       </div>
       <div class="lmb-modal-body">
         <p style="margin:0 0 12px;font-size:13px;color:var(--lmb-text-muted);">
-          When <code>liveux/file-manager-bundle</code> is installed, clicking <strong>Pick Image</strong> opens your FileManager library automatically. Select an asset below:
+          When <code>liveux/file-manager-bundle</code> is installed, clicking <strong>Browse Media</strong> opens your FileManager library automatically. Select an asset below:
         </p>
         <div id="fmGalleryGrid" class="fm-gallery-grid"></div>
       </div>
     </div>
   </div>
 
-  <div id="toast" class="lmb-toast"></div>
+  <div id="toast" class="lmb-toast" role="status" aria-live="polite"></div>
 
   <script>
     /* ==========================================================================
@@ -1028,6 +1081,7 @@
       collapsedIds: new Set(),
       history: [],
       future: [],
+      cleanSnapshotJson: JSON.stringify(INITIAL_MAIN_ITEMS),
       items: INITIAL_MAIN_ITEMS
     };
 
@@ -1080,7 +1134,7 @@
       const mount = document.getElementById('dynamicSourcesMount');
       mount.innerHTML = Object.entries(SERVER_DB).map(([key, meta]) => `
         <div class="lmb-source-item" data-source="${key}">
-          <button class="lmb-source-trigger" type="button">
+          <button class="lmb-source-trigger" type="button" aria-expanded="false">
             <span class="lmb-source-trigger-left">
               <span class="lmb-source-dot" style="background:${meta.dot}"></span>
               ${meta.title}
@@ -1089,7 +1143,7 @@
             <svg class="lmb-source-chevron" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m6 9 6 6 6-6"/></svg>
           </button>
           <div class="lmb-source-body">
-            <input class="lmb-input source-search-input" type="search" placeholder="Search ${meta.title} (server-side)..." data-source="${key}" />
+            <input class="lmb-input source-search-input" type="search" aria-label="Search ${escapeAttr(meta.title)}" placeholder="Search ${meta.title} (server-side)..." data-source="${key}" />
             <div class="lmb-source-meta" data-meta="${key}">Loading...</div>
             <div class="lmb-entity-list" data-list="${key}">
               <div class="lmb-loading-box">First ${PAGE_SIZE} records load on open...</div>
@@ -1098,7 +1152,7 @@
               <button class="lmb-btn lmb-btn-sm lmb-btn-primary add-selected-btn" style="flex:1;" data-source="${key}" type="button" disabled>
                 Add Selected (0)
               </button>
-              <button class="lmb-btn lmb-btn-sm lmb-btn-ghost clear-selected-btn" data-source="${key}" type="button" style="display:none;" title="Clear selection">✕</button>
+              <button class="lmb-btn lmb-btn-sm lmb-btn-ghost clear-selected-btn" data-source="${key}" type="button" style="display:none;" title="Clear selection" aria-label="Clear selection">✕</button>
             </div>
           </div>
         </div>
@@ -1109,9 +1163,13 @@
           const item = btn.closest('.lmb-source-item');
           const key = item.dataset.source;
           const wasOpen = item.classList.contains('is-open');
-          document.querySelectorAll('.lmb-source-item').forEach(el => el.classList.remove('is-open'));
+          document.querySelectorAll('.lmb-source-item').forEach(el => {
+            el.classList.remove('is-open');
+            el.querySelector('.lmb-source-trigger')?.setAttribute('aria-expanded', 'false');
+          });
           if (!wasOpen) {
             item.classList.add('is-open');
+            btn.setAttribute('aria-expanded', 'true');
             if (key !== 'custom' && !sourceState[key].loaded) {
               fetchSourcePage(key, 1, false);
             }
@@ -1187,7 +1245,7 @@
 
       metaEl.innerHTML = `
         <span>Showing ${st.items.length} of <strong>${st.total.toLocaleString('en-US')}</strong> results</span>
-        ${st.selected.size ? `<span style="color:var(--lmb-primary);font-weight:600;">${st.selected.size} selected</span>` : ''}
+        ${st.selected.size ? `<span style="color:var(--lmb-primary-text, var(--lmb-primary));font-weight:600;">${st.selected.size} selected</span>` : ''}
       `;
 
       addBtn.textContent = `Add Selected (${st.selected.size})`;
@@ -1210,20 +1268,23 @@
                 <span class="lmb-entity-sub">${escapeHtml(it.subtitle)}</span>
               </span>
             </label>
-            <button class="lmb-btn lmb-btn-sm lmb-btn-ghost quick-add-entity" type="button" data-entity-id="${it.entityId}" title="Quick Add">+</button>
+            <button class="lmb-btn lmb-btn-sm lmb-btn-ghost quick-add-entity" type="button" data-entity-id="${it.entityId}" title="Quick Add" aria-label="Quick Add ${escapeAttr(it.label)}">+</button>
           </div>
         `;
       }).join('') + (st.hasMore ? `<button class="lmb-load-more" type="button">Load more (${(st.total - st.items.length).toLocaleString('en-US')} remaining)</button>` : '');
 
       listEl.querySelectorAll('input[type="checkbox"]').forEach(cb => {
         cb.addEventListener('change', () => {
-          const item = st.items.find(x => x.entityId === cb.dataset.entityId);
+          const entityId = cb.dataset.entityId;
+          const item = st.items.find(x => x.entityId === entityId);
           if (!item) return;
           const prevScroll = listEl.scrollTop;
           if (cb.checked) st.selected.set(item.entityId, item);
           else st.selected.delete(item.entityId);
           renderSourceList(key);
           listEl.scrollTop = prevScroll;
+          const refreshedCb = listEl.querySelector(`input[type="checkbox"][data-entity-id="${CSS.escape(String(entityId))}"]`);
+          refreshedCb?.focus();
         });
       });
 
@@ -1265,18 +1326,20 @@
         updateMetaUI();
         return;
       }
-      root.innerHTML = state.items.map(item => renderNodeHTML(item, 1)).join('');
+      root.innerHTML = state.items.map((item, idx) => renderNodeHTML(item, 1, idx)).join('');
       bindTreeEvents();
       updateMetaUI();
     }
 
-    function renderNodeHTML(item, depth) {
+    function renderNodeHTML(item, depth, index = 0) {
       const hasChildren = item.children && item.children.length > 0;
       const isCollapsed = state.collapsedIds.has(item.id);
       const isEditing = state.openEditorId === item.id;
       const meta = TYPE_META[item.type] || TYPE_META.custom;
       const q = state.searchQuery.trim().toLowerCase();
       const isMatch = q && (item.label.toLowerCase().includes(q) || item.url.toLowerCase().includes(q));
+      const canOutdent = depth > 1;
+      const canIndent = index > 0 && (depth + getSubtreeDepth(item)) <= state.maxDepth;
 
       return `
         <li class="lmb-tree-node" data-id="${item.id}" data-depth="${depth}">
@@ -1287,7 +1350,7 @@
               </div>
 
               ${hasChildren
-                ? `<button class="lmb-collapse-btn ${isCollapsed ? 'is-collapsed' : ''}" data-action="collapse" data-id="${item.id}" type="button" title="Expand / collapse children">
+                ? `<button class="lmb-collapse-btn ${isCollapsed ? 'is-collapsed' : ''}" data-action="collapse" data-id="${item.id}" type="button" aria-expanded="${isCollapsed ? 'false' : 'true'}" aria-label="Expand or collapse children" title="Expand / collapse children">
                      <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="m6 9 6 6 6-6"/></svg>
                    </button>`
                 : `<span class="lmb-collapse-placeholder"></span>`
@@ -1306,12 +1369,12 @@
               <span class="lmb-badge ${meta.badge}">${meta.label}</span>
 
               <div class="lmb-node-actions">
-                <button class="lmb-btn lmb-btn-icon lmb-btn-ghost lmb-quick-indent" data-action="outdent" data-id="${item.id}" type="button" title="Outdent (←)">←</button>
-                <button class="lmb-btn lmb-btn-icon lmb-btn-ghost lmb-quick-indent" data-action="indent" data-id="${item.id}" type="button" title="Indent as child (→)">→</button>
-                <button class="lmb-btn lmb-btn-icon lmb-btn-ghost" data-action="toggle-edit" data-id="${item.id}" type="button" title="Edit">
+                <button class="lmb-btn lmb-btn-icon lmb-btn-ghost lmb-quick-indent" data-action="outdent" data-id="${item.id}" type="button" aria-label="Outdent" title="Outdent (←)" ${!canOutdent ? 'disabled' : ''}>←</button>
+                <button class="lmb-btn lmb-btn-icon lmb-btn-ghost lmb-quick-indent" data-action="indent" data-id="${item.id}" type="button" aria-label="Indent as child" title="Indent as child (→)" ${!canIndent ? 'disabled' : ''}>→</button>
+                <button class="lmb-btn lmb-btn-icon lmb-btn-ghost" data-action="toggle-edit" data-id="${item.id}" type="button" aria-label="Edit item" aria-expanded="${isEditing ? 'true' : 'false'}" title="Edit">
                   <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M17 3a2.85 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z"/></svg>
                 </button>
-                <button class="lmb-btn lmb-btn-icon lmb-btn-danger-ghost" data-action="delete" data-id="${item.id}" type="button" title="Delete">
+                <button class="lmb-btn lmb-btn-icon lmb-btn-danger-ghost" data-action="delete" data-id="${item.id}" type="button" aria-label="Delete item" title="Delete">
                   <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/></svg>
                 </button>
               </div>
@@ -1321,7 +1384,7 @@
           </div>
 
           ${hasChildren && !isCollapsed
-            ? `<ul class="lmb-tree-children">${item.children.map(c => renderNodeHTML(c, depth + 1)).join('')}</ul>`
+            ? `<ul class="lmb-tree-children">${item.children.map((c, cIdx) => renderNodeHTML(c, depth + 1, cIdx)).join('')}</ul>`
             : ''
           }
         </li>
@@ -1330,50 +1393,51 @@
 
     function renderInlineEditorHTML(item) {
       const safeBanner = isSafeImageUrl(item.bannerImage) ? String(item.bannerImage || '').trim() : '';
+      const eid = escapeAttr(item.id);
       return `
-        <div class="lmb-node-editor" data-editor-for="${item.id}">
+        <div class="lmb-node-editor" data-editor-for="${eid}">
           <div class="lmb-editor-grid">
             <div>
-              <label class="lmb-label">Navigation Label</label>
-              <input class="lmb-input" data-field="label" value="${escapeAttr(item.label)}" />
+              <label class="lmb-label" for="ed-label-${eid}">Navigation Label</label>
+              <input id="ed-label-${eid}" class="lmb-input" data-field="label" value="${escapeAttr(item.label)}" />
             </div>
             <div>
-              <label class="lmb-label">URL / Route</label>
-              <input class="lmb-input" data-field="url" value="${escapeAttr(item.url)}" />
+              <label class="lmb-label" for="ed-url-${eid}">URL / Route</label>
+              <input id="ed-url-${eid}" class="lmb-input" data-field="url" value="${escapeAttr(item.url)}" />
             </div>
             <div>
-              <label class="lmb-label">Target</label>
-              <select class="lmb-select" data-field="target">
+              <label class="lmb-label" for="ed-target-${eid}">Target</label>
+              <select id="ed-target-${eid}" class="lmb-select" data-field="target">
                 <option value="_self" ${item.target === '_self' ? 'selected' : ''}>Same Window (_self)</option>
                 <option value="_blank" ${item.target === '_blank' ? 'selected' : ''}>New Tab (_blank)</option>
               </select>
             </div>
             <div>
-              <label class="lmb-label">Badge (Optional) &amp; Style</label>
+              <label class="lmb-label" for="ed-badge-${eid}">Badge (Optional) &amp; Style</label>
               <div style="display:flex; gap:6px;">
-                <input class="lmb-input" data-field="badge" placeholder="e.g. New, 20% Off" value="${escapeAttr(item.badge || '')}" />
-                <select class="lmb-select" style="width:110px;" data-field="badgeVariant">
+                <input id="ed-badge-${eid}" class="lmb-input" data-field="badge" placeholder="e.g. New, 20% Off" value="${escapeAttr(item.badge || '')}" />
+                <select class="lmb-select" style="width:110px;" aria-label="Badge Style" data-field="badgeVariant">
                   <option value="new" ${item.badgeVariant === 'new' ? 'selected' : ''}>Green</option>
                   <option value="promo" ${item.badgeVariant === 'promo' ? 'selected' : ''}>Red</option>
                 </select>
               </div>
             </div>
             <div>
-              <label class="lmb-label">Icon</label>
+              <span class="lmb-label">Icon</span>
               <div class="lmb-icon-picker">
                 ${Object.keys(ICONS).map(k => `
-                  <button type="button" class="lmb-icon-choice ${item.icon === k ? 'is-selected' : ''}" data-pick-icon="${k}" title="${k}">
+                  <button type="button" class="lmb-icon-choice ${item.icon === k ? 'is-selected' : ''}" data-pick-icon="${k}" aria-label="Icon: ${k}" aria-pressed="${item.icon === k ? 'true' : 'false'}" title="${k}">
                     ${k === 'none' ? '∅' : ICONS[k]}
                   </button>
                 `).join('')}
               </div>
             </div>
             <div>
-              <label class="lmb-label">Mega Menu Promo Image (FileManager Bridge)</label>
+              <label class="lmb-label" for="ed-banner-${eid}">Mega Menu Promo Image (FileManager Bridge)</label>
               <div class="lmb-media-field">
                 <span class="lmb-media-thumb">${safeBanner ? `<img src="${escapeAttr(safeBanner)}" alt="" />` : '🖼'}</span>
-                <input class="lmb-input" data-field="bannerImage" placeholder="https://... or Pick Image" value="${escapeAttr(safeBanner)}" />
-                <button class="lmb-btn lmb-btn-sm" type="button" data-open-fm="${item.id}">Pick Image</button>
+                <input id="ed-banner-${eid}" class="lmb-input" data-field="bannerImage" placeholder="https://... or Browse Media" value="${escapeAttr(safeBanner)}" />
+                <button class="lmb-btn lmb-btn-sm" type="button" data-open-fm="${eid}">Browse Media</button>
               </div>
             </div>
           </div>
@@ -1447,14 +1511,25 @@
             const eventName = input.type === 'checkbox' || input.tagName === 'SELECT' ? 'change' : 'input';
             input.addEventListener(eventName, () => {
               const field = input.dataset.field;
+              if (field === 'label' && String(input.value || '').trim() === '') {
+                input.classList.add('is-invalid');
+                input.setAttribute('aria-invalid', 'true');
+                return;
+              }
               if (field === 'url' && String(input.value || '').trim() !== '' && !isSafeUrl(input.value)) {
+                input.classList.add('is-invalid');
+                input.setAttribute('aria-invalid', 'true');
                 showToast('Unsafe URL blocked');
                 return;
               }
               if (field === 'bannerImage' && String(input.value || '').trim() !== '' && !isSafeImageUrl(input.value)) {
+                input.classList.add('is-invalid');
+                input.setAttribute('aria-invalid', 'true');
                 showToast('Unsafe image URL blocked');
                 return;
               }
+              input.classList.remove('is-invalid');
+              input.removeAttribute('aria-invalid');
               if (eventName === 'change' || lastHistoryField !== field) {
                 pushHistory();
                 lastHistoryField = eventName === 'change' ? null : field;
@@ -1478,13 +1553,27 @@
                   }
                 }
               }
-              const card = root.querySelector(`[data-card-id="${id}"]`);
+              const card = root.querySelector(`[data-card-id="${CSS.escape(String(id))}"]`);
               if (card) {
                 const titleEl = card.querySelector('.lmb-node-title');
                 const urlEl = card.querySelector('.lmb-node-url');
                 if (field === 'label' && titleEl) titleEl.textContent = ctx.node.label;
                 if (field === 'url' && urlEl) urlEl.textContent = ctx.node.url;
-                if (field === 'visible') card.classList.toggle('is-hidden-item', !ctx.node.visible);
+                if (field === 'visible') {
+                  card.classList.toggle('is-hidden-item', !ctx.node.visible);
+                  const mainEl = card.querySelector('.lmb-node-main');
+                  if (mainEl) {
+                    let hiddenPill = Array.from(mainEl.querySelectorAll('.lmb-badge-count')).find(el => el.textContent.trim() === 'Hidden');
+                    if (!ctx.node.visible && !hiddenPill) {
+                      hiddenPill = document.createElement('span');
+                      hiddenPill.className = 'lmb-badge-count';
+                      hiddenPill.textContent = 'Hidden';
+                      mainEl.appendChild(hiddenPill);
+                    } else if (ctx.node.visible && hiddenPill) {
+                      hiddenPill.remove();
+                    }
+                  }
+                }
                 if (field === 'badge' || field === 'badgeVariant') {
                   const mainEl = card.querySelector('.lmb-node-main');
                   if (mainEl) {
@@ -1504,6 +1593,16 @@
               }
               updateMetaUI();
             });
+            if (eventName === 'input') {
+              input.addEventListener('blur', () => {
+                if (input.classList.contains('is-invalid')) {
+                  input.value = String(ctx.node[input.dataset.field] ?? '');
+                  input.classList.remove('is-invalid');
+                  input.removeAttribute('aria-invalid');
+                }
+                lastHistoryField = null;
+              });
+            }
           });
 
           editor.querySelectorAll('[data-pick-icon]').forEach(btn => {
@@ -1569,11 +1668,13 @@
       if (!ctx) return;
 
       if (state.openEditorId !== null) {
+        const prevOpenId = state.openEditorId;
         state.openEditorId = null;
-        document.querySelector('.lmb-node-editor')?.remove();
+        document.querySelector(`.lmb-node-editor`)?.remove();
+        document.querySelector(`[data-action="toggle-edit"][data-id="${CSS.escape(String(prevOpenId))}"]`)?.setAttribute('aria-expanded', 'false');
       }
 
-      const cardEl = document.querySelector(`[data-card-id="${id}"]`);
+      const cardEl = document.querySelector(`[data-card-id="${CSS.escape(String(id))}"]`);
       const ghost = document.createElement('div');
       ghost.className = 'lmb-drag-ghost';
       ghost.innerHTML = `<span>⋮⋮</span> <span>${escapeHtml(ctx.node.label)}</span>`;
@@ -1589,14 +1690,16 @@
       moveGhost(e.clientX, e.clientY);
       window.addEventListener('pointermove', onPointerMove);
       window.addEventListener('pointerup', onPointerUp);
-      window.addEventListener('pointercancel', onPointerCancel);
+      window.addEventListener('pointercancel', onPointerCancelEvent);
       window.addEventListener('blur', onPointerCancel);
     }
 
     function moveGhost(x, y) {
       if (!dragState) return;
-      dragState.ghost.style.left = (x + 14) + 'px';
-      dragState.ghost.style.top = (y - 18) + 'px';
+      const maxX = Math.max(8, window.innerWidth - 220);
+      const maxY = Math.max(8, window.innerHeight - 44);
+      dragState.ghost.style.left = Math.min(maxX, Math.max(8, x + 14)) + 'px';
+      dragState.ghost.style.top = Math.min(maxY, Math.max(8, y - 18)) + 'px';
     }
 
     function clearDropClasses() {
@@ -1605,24 +1708,27 @@
       });
     }
 
-    function onPointerMove(e) {
-      if (!dragState || (dragState.pointerId !== undefined && e.pointerId !== dragState.pointerId)) return;
-      moveGhost(e.clientX, e.clientY);
+    let dragRafId = null;
+    let lastDragEvent = null;
+
+    function evaluateDropTarget(clientX, clientY) {
+      if (!dragState) return;
+      const cards = Array.from(document.querySelectorAll('.lmb-node-card'));
+      let hoveredCard = null;
+      let hoveredRect = null;
+      for (const card of cards) {
+        const rect = card.getBoundingClientRect();
+        if (clientY >= rect.top - 4 && clientY <= rect.bottom + 4 && clientX >= rect.left - 40 && clientX <= rect.right + 40) {
+          hoveredCard = card;
+          hoveredRect = rect;
+          break;
+        }
+      }
       clearDropClasses();
       dragState.targetId = null;
       dragState.position = null;
       dragState.valid = false;
-
-      const cards = Array.from(document.querySelectorAll('.lmb-node-card'));
-      let hoveredCard = null;
-      for (const card of cards) {
-        const rect = card.getBoundingClientRect();
-        if (e.clientY >= rect.top - 4 && e.clientY <= rect.bottom + 4 && e.clientX >= rect.left - 40 && e.clientX <= rect.right + 40) {
-          hoveredCard = card;
-          break;
-        }
-      }
-      if (!hoveredCard) return;
+      if (!hoveredCard || !hoveredRect) return;
 
       const targetId = hoveredCard.dataset.cardId;
       if (isDescendant(targetId, dragState.node)) return;
@@ -1630,9 +1736,8 @@
       const targetCtx = findNodeContext(targetId);
       if (!targetCtx) return;
 
-      const rect = hoveredCard.getBoundingClientRect();
-      const relY = (e.clientY - rect.top) / rect.height;
-      const draggedRight = (e.clientX - rect.left) > 95;
+      const relY = (clientY - hoveredRect.top) / hoveredRect.height;
+      const draggedRight = (clientX - hoveredRect.left) > 95;
 
       let pos = 'inside';
       if (relY < 0.28) pos = 'before';
@@ -1649,11 +1754,39 @@
       hoveredCard.classList.add(allowed ? ('drop-' + pos) : 'drop-forbidden');
     }
 
+    function onPointerMove(e) {
+      if (!dragState || (dragState.pointerId !== undefined && e.pointerId !== dragState.pointerId)) return;
+      if (e.pointerType === 'mouse' && e.buttons === 0) {
+        onPointerCancel();
+        return;
+      }
+      moveGhost(e.clientX, e.clientY);
+      lastDragEvent = e;
+      if (dragRafId !== null) return;
+      dragRafId = requestAnimationFrame(() => {
+        dragRafId = null;
+        if (!dragState || !lastDragEvent) return;
+        evaluateDropTarget(lastDragEvent.clientX, lastDragEvent.clientY);
+      });
+    }
+
+    function onPointerCancelEvent(e) {
+      if (dragState && dragState.pointerId !== undefined && e && e.pointerId !== undefined && e.pointerId !== dragState.pointerId) {
+        return;
+      }
+      onPointerCancel();
+    }
+
     function onPointerCancel() {
       if (!dragState) return;
+      if (dragRafId !== null) {
+        cancelAnimationFrame(dragRafId);
+        dragRafId = null;
+      }
+      lastDragEvent = null;
       window.removeEventListener('pointermove', onPointerMove);
       window.removeEventListener('pointerup', onPointerUp);
-      window.removeEventListener('pointercancel', onPointerCancel);
+      window.removeEventListener('pointercancel', onPointerCancelEvent);
       window.removeEventListener('blur', onPointerCancel);
       dragState.ghost.remove();
       clearDropClasses();
@@ -1663,9 +1796,17 @@
 
     function onPointerUp(e) {
       if (!dragState || (dragState.pointerId !== undefined && e && e.pointerId !== undefined && e.pointerId !== dragState.pointerId)) return;
+      if (dragRafId !== null) {
+        cancelAnimationFrame(dragRafId);
+        dragRafId = null;
+      }
+      if (lastDragEvent !== null && e && typeof e.clientX === 'number' && typeof e.clientY === 'number') {
+        evaluateDropTarget(e.clientX, e.clientY);
+      }
+      lastDragEvent = null;
       window.removeEventListener('pointermove', onPointerMove);
       window.removeEventListener('pointerup', onPointerUp);
-      window.removeEventListener('pointercancel', onPointerCancel);
+      window.removeEventListener('pointercancel', onPointerCancelEvent);
       window.removeEventListener('blur', onPointerCancel);
 
       dragState.ghost.remove();
@@ -1715,6 +1856,9 @@
         ? all.filter(m => m.name.toLowerCase().includes(q) || m.code.toLowerCase().includes(q))
         : all;
       const visible = filtered.slice(0, 120);
+      const overflowNotice = filtered.length > visible.length
+        ? `<div class="lmb-loading-box" style="padding:8px 10px;border-top:1px solid var(--lmb-border);">+${filtered.length - visible.length} more menus — refine your search</div>`
+        : '';
       const listEl = document.getElementById('menuPopoverList');
       listEl.innerHTML = visible.length
         ? visible.map(m => `
@@ -1723,20 +1867,34 @@
               <code class="lmb-menu-code-pill">${escapeHtml(m.code)}</code>
               <span class="lmb-badge-count">${countNodes(m.items)}</span>
             </button>
-          `).join('')
+          `).join('') + overflowNotice
         : `<div class="lmb-loading-box">No menus match "${escapeHtml(state.menuSwitcherQuery)}"</div>`;
 
       listEl.querySelectorAll('[data-switch-menu]').forEach(btn => {
         btn.addEventListener('click', () => {
           const next = MENUS_STORE.get(btn.dataset.switchMenu);
           if (!next) return;
+          if (next.code === state.activeMenuCode) {
+            closeMenuSwitcher();
+            return;
+          }
           MENUS_STORE.get(state.activeMenuCode).items = state.items;
           state.activeMenuCode = next.code;
           state.items = next.items;
+          const nextTreeDepth = state.items.reduce((max, n) => Math.max(max, getSubtreeDepth(n)), 0);
+          if (nextTreeDepth > state.maxDepth) {
+            state.maxDepth = Math.min(5, nextTreeDepth);
+            const depthSel = document.getElementById('maxDepthSelect');
+            if (depthSel) depthSel.value = String(state.maxDepth);
+          }
           state.openEditorId = null;
+          state.searchQuery = '';
+          const treeSearchEl = document.getElementById('treeSearch');
+          if (treeSearchEl) treeSearchEl.value = '';
           state.collapsedIds.clear();
           state.history = [];
           state.future = [];
+          state.cleanSnapshotJson = JSON.stringify(state.items);
           state.dirty = false;
           pendingMediaNodeId = null;
           closeMenuSwitcher();
@@ -1756,6 +1914,40 @@
       if (restoreFocus) btn.focus();
     }
 
+    let lastModalTriggerEl = null;
+    function getModalFocusables(modalEl) {
+      return Array.from(modalEl.querySelectorAll('button:not(:disabled), [href], input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [tabindex]:not([tabindex="-1"])'))
+        .filter(el => el.offsetParent !== null);
+    }
+    function openDemoModal(modalId) {
+      const existingOpen = document.querySelector('.lmb-modal-backdrop.is-open');
+      if (existingOpen) {
+        if (existingOpen.id === modalId) return;
+        if (existingOpen.id === 'fileManagerModal') pendingMediaNodeId = null;
+        existingOpen.classList.remove('is-open');
+      } else {
+        const active = document.activeElement;
+        lastModalTriggerEl = active instanceof HTMLElement && active !== document.body && active !== document.documentElement ? active : null;
+      }
+      const modal = document.getElementById(modalId);
+      if (!modal) return;
+      modal.classList.add('is-open');
+      requestAnimationFrame(() => {
+        if (!modal.classList.contains('is-open')) return;
+        const focusables = getModalFocusables(modal);
+        focusables[0]?.focus();
+      });
+    }
+    function closeDemoModal(modalEl) {
+      if (!modalEl || !modalEl.classList.contains('is-open')) return;
+      if (modalEl.id === 'fileManagerModal') pendingMediaNodeId = null;
+      modalEl.classList.remove('is-open');
+      if (lastModalTriggerEl && lastModalTriggerEl.isConnected) {
+        lastModalTriggerEl.focus();
+      }
+      lastModalTriggerEl = null;
+    }
+
     function openFileManagerModal() {
       const grid = document.getElementById('fmGalleryGrid');
       grid.innerHTML = MOCK_MEDIA_ASSETS.map((asset, i) => `
@@ -1767,8 +1959,9 @@
       grid.querySelectorAll('[data-fm-idx]').forEach(card => {
         card.addEventListener('click', () => {
           const picked = MOCK_MEDIA_ASSETS[Number(card.dataset.fmIdx)];
-          if (picked && pendingMediaNodeId) {
-            const ctx = findNodeContext(pendingMediaNodeId);
+          const targetId = pendingMediaNodeId;
+          if (picked && targetId) {
+            const ctx = findNodeContext(targetId);
             if (ctx) {
               pushHistory();
               ctx.node.bannerImage = picked.url;
@@ -1776,10 +1969,13 @@
               showToast(`Selected "${picked.name}" via FileManager`);
             }
           }
-          document.getElementById('fileManagerModal').classList.remove('is-open');
+          closeDemoModal(document.getElementById('fileManagerModal'));
+          if (targetId) {
+            document.querySelector(`[data-open-fm="${CSS.escape(String(targetId))}"]`)?.focus();
+          }
         });
       });
-      document.getElementById('fileManagerModal').classList.add('is-open');
+      openDemoModal('fileManagerModal');
     }
 
     function updateMetaUI() {
@@ -1795,14 +1991,14 @@
         const visibleChildren = (item.children || []).filter(c => c.visible);
         return `
           <li class="preview-nav-item">
-            <span class="preview-nav-link" role="button" tabindex="0">
+            <button type="button" class="preview-nav-link">
               <span style="display:inline-flex;align-items:center;gap:6px;">
-                ${item.icon && ICONS[item.icon] ? ICONS[item.icon] : ''}
+                ${item.icon && Object.hasOwn(ICONS, item.icon) ? ICONS[item.icon] : ''}
                 ${escapeHtml(item.label)}
                 ${item.badge ? `<span class="lmb-badge ${item.badgeVariant === 'promo' ? 'lmb-badge-promo' : 'lmb-badge-new'}">${escapeHtml(item.badge)}</span>` : ''}
               </span>
               ${visibleChildren.length ? '<span style="font-size:10px;opacity:0.6;">▾</span>' : ''}
-            </span>
+            </button>
             ${visibleChildren.length ? `<ul class="preview-dropdown">${buildPreviewNav(visibleChildren)}</ul>` : ''}
           </li>
         `;
@@ -1829,14 +2025,14 @@
       if (/[\x00-\x1F\x7F]/.test(trimmed)) return false;
       const cleaned = trimmed.replace(/[\x00-\x20\x7F]+/g, '');
       if (cleaned.startsWith('#')) return allowFragmentOnly;
-      if (cleaned.startsWith('?')) return true;
+      if (cleaned.startsWith('?')) return allowFragmentOnly;
       if (cleaned.startsWith('//') || cleaned.startsWith('\\') || cleaned.startsWith('/\\') || cleaned.startsWith('\\/')) return false;
       if (cleaned.startsWith('/')) return true;
       const firstDelim = cleaned.search(/[:/?#\\]/);
       if (firstDelim !== -1 && cleaned[firstDelim] === ':') {
         const scheme = cleaned.slice(0, firstDelim).toLowerCase();
         if (scheme === 'http' || scheme === 'https') {
-          return /^https?:\/\/[^\\]/i.test(cleaned);
+          return /^https?:\/\/[^\\]/i.test(trimmed) && cleaned.toLowerCase().startsWith(scheme + '://');
         }
         return allowMailtoTel && (scheme === 'mailto' || scheme === 'tel');
       }
@@ -1882,10 +2078,30 @@
       if (!opts.length) return;
       if (e.key === 'Enter') {
         e.preventDefault();
-        (opts.find(o => o.classList.contains('is-active')) || opts[0]).click();
+        opts[0].click();
       } else if (e.key === 'ArrowDown') {
         e.preventDefault();
         opts[0].focus();
+      }
+    });
+
+    document.getElementById('menuPopoverList').addEventListener('keydown', (e) => {
+      const opts = Array.from(document.querySelectorAll('#menuPopoverList [data-switch-menu]'));
+      if (!opts.length) return;
+      const idx = opts.indexOf(document.activeElement);
+      if (e.key === 'ArrowDown') {
+        e.preventDefault();
+        opts[(idx + 1) % opts.length].focus();
+      } else if (e.key === 'ArrowUp') {
+        e.preventDefault();
+        if (idx <= 0) {
+          document.getElementById('menuSwitcherSearch').focus();
+        } else {
+          opts[idx - 1].focus();
+        }
+      } else if (e.key === 'Escape') {
+        e.preventDefault();
+        closeMenuSwitcher(true);
       }
     });
 
@@ -1896,6 +2112,7 @@
     });
 
     document.getElementById('newMenuBtn').addEventListener('click', () => {
+      closeMenuSwitcher();
       const nextNum = MENUS_STORE.size + 1;
       const code = `custom_menu_${nextNum}`;
       const name = `Custom Menu #${nextNum}`;
@@ -1904,9 +2121,13 @@
       state.activeMenuCode = code;
       state.items = MENUS_STORE.get(code).items;
       state.openEditorId = null;
+      state.searchQuery = '';
+      const newMenuSearchEl = document.getElementById('treeSearch');
+      if (newMenuSearchEl) newMenuSearchEl.value = '';
       state.collapsedIds.clear();
       state.history = [];
       state.future = [];
+      state.cleanSnapshotJson = JSON.stringify(state.items);
       state.dirty = false;
       pendingMediaNodeId = null;
       renderMenuSwitcher();
@@ -1932,26 +2153,29 @@
 
     document.getElementById('undoBtn').addEventListener('click', () => {
       if (!state.history.length) return;
+      onPointerCancel();
       state.future.push(cloneTree(state.items));
       state.items = state.history.pop();
       if (state.openEditorId && !findNodeContext(state.openEditorId)) state.openEditorId = null;
-      state.dirty = true;
+      state.dirty = JSON.stringify(state.items) !== state.cleanSnapshotJson;
       renderTree();
     });
 
     document.getElementById('redoBtn').addEventListener('click', () => {
       if (!state.future.length) return;
+      onPointerCancel();
       state.history.push(cloneTree(state.items));
       state.items = state.future.pop();
       if (state.openEditorId && !findNodeContext(state.openEditorId)) state.openEditorId = null;
-      state.dirty = true;
+      state.dirty = JSON.stringify(state.items) !== state.cleanSnapshotJson;
       renderTree();
     });
 
     document.addEventListener('keydown', (e) => {
       if (e.key === 'Escape') {
         if (state.menuSwitcherOpen) {
-          closeMenuSwitcher();
+          e.preventDefault();
+          closeMenuSwitcher(true);
           return;
         }
         if (dragState) {
@@ -1962,10 +2186,27 @@
         const openModal = document.querySelector('.lmb-modal-backdrop.is-open');
         if (openModal) {
           e.preventDefault();
-          openModal.classList.remove('is-open');
-          if (openModal.id === 'fileManagerModal') pendingMediaNodeId = null;
+          closeDemoModal(openModal);
           return;
         }
+      }
+      const activeOpenModal = document.querySelector('.lmb-modal-backdrop.is-open');
+      if (activeOpenModal) {
+        if (e.key === 'Tab') {
+          const focusables = getModalFocusables(activeOpenModal);
+          if (focusables.length) {
+            const first = focusables[0];
+            const last = focusables[focusables.length - 1];
+            if (e.shiftKey && (document.activeElement === first || !activeOpenModal.contains(document.activeElement))) {
+              e.preventDefault();
+              last.focus();
+            } else if (!e.shiftKey && (document.activeElement === last || !activeOpenModal.contains(document.activeElement))) {
+              e.preventDefault();
+              first.focus();
+            }
+          }
+        }
+        return;
       }
       const activeTag = document.activeElement?.tagName;
       if (activeTag && ['INPUT', 'TEXTAREA', 'SELECT'].includes(activeTag)) return;
@@ -1983,9 +2224,12 @@
     document.getElementById('collapseAllBtn').addEventListener('click', () => { state.collapsedIds = collectParentIds(state.items); renderTree(); });
     document.getElementById('clearAllBtn').addEventListener('click', () => {
       if (!state.items.length) return;
-      if (confirm('Clear all items from this menu? (You can undo with Ctrl+Z)')) {
+      if (typeof window !== 'undefined' && typeof window.confirm === 'function' && window.confirm('Clear all items from this menu? (You can undo with Ctrl+Z)')) {
         pushHistory();
         state.items = [];
+        state.openEditorId = null;
+        state.collapsedIds.clear();
+        pendingMediaNodeId = null;
         renderTree();
       }
     });
@@ -1997,6 +2241,7 @@
     });
 
     document.getElementById('saveBtn').addEventListener('click', () => {
+      state.cleanSnapshotJson = JSON.stringify(state.items);
       state.dirty = false;
       updateMetaUI();
       showToast('✓ Menu saved successfully (simulated)');
@@ -2004,12 +2249,12 @@
 
     document.getElementById('previewBtn').addEventListener('click', () => {
       document.getElementById('livePreviewNav').innerHTML = buildPreviewNav(state.items);
-      document.getElementById('previewModal').classList.add('is-open');
+      openDemoModal('previewModal');
     });
 
     document.getElementById('jsonBtn').addEventListener('click', () => {
       document.getElementById('jsonOutput').textContent = JSON.stringify({ code: state.activeMenuCode, maxDepth: state.maxDepth, items: state.items }, null, 2);
-      document.getElementById('jsonModal').classList.add('is-open');
+      openDemoModal('jsonModal');
     });
 
     document.getElementById('copyJsonBtn').addEventListener('click', async () => {
@@ -2033,15 +2278,13 @@
 
     document.querySelectorAll('[data-close-modal]').forEach(btn => {
       btn.addEventListener('click', () => {
-        if (btn.dataset.closeModal === 'fileManagerModal') pendingMediaNodeId = null;
-        document.getElementById(btn.dataset.closeModal).classList.remove('is-open');
+        closeDemoModal(document.getElementById(btn.dataset.closeModal));
       });
     });
     document.querySelectorAll('.lmb-modal-backdrop').forEach(bg => {
       bg.addEventListener('click', (e) => {
         if (e.target === bg) {
-          if (bg.id === 'fileManagerModal') pendingMediaNodeId = null;
-          bg.classList.remove('is-open');
+          closeDemoModal(bg);
         }
       });
     });
@@ -2055,7 +2298,20 @@
 
     document.getElementById('skinSelect').addEventListener('change', (e) => { document.documentElement.dataset.skin = e.target.value; });
     document.getElementById('maxDepthSelect').addEventListener('change', (e) => {
-      state.maxDepth = Number(e.target.value);
+      const nextDepth = Number(e.target.value);
+      const currentTreeDepth = state.items.reduce((max, n) => Math.max(max, getSubtreeDepth(n)), 0);
+      if (currentTreeDepth > nextDepth) {
+        e.target.value = String(state.maxDepth);
+        showToast(`Cannot set max depth to ${nextDepth}: current menu has ${currentTreeDepth} levels`);
+        return;
+      }
+      if (nextDepth < state.maxDepth) {
+        const fitsDepth = (snap) => snap.every(n => getSubtreeDepth(n) <= nextDepth);
+        state.history = state.history.filter(fitsDepth);
+        state.future = state.future.filter(fitsDepth);
+      }
+      state.maxDepth = nextDepth;
+      updateMetaUI();
       showToast(`Maximum depth updated to ${state.maxDepth}`);
     });
 

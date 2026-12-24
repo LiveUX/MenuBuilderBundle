@@ -23,9 +23,11 @@ final class InMemoryMenuStorage implements MenuStorageInterface
             return array_values($this->menus);
         }
 
+        $expectedLocale = $locale === '' ? null : $locale;
+
         return array_values(array_filter(
             $this->menus,
-            static fn (MenuDefinition $menu): bool => $menu->locale === $locale,
+            static fn (MenuDefinition $menu): bool => ($menu->locale !== null && $menu->locale !== '' ? $menu->locale : null) === $expectedLocale,
         ));
     }
 
@@ -65,6 +67,6 @@ final class InMemoryMenuStorage implements MenuStorageInterface
 
     private function buildKey(string $code, ?string $locale): string
     {
-        return $code . '::' . ($locale !== null && $locale !== '' ? $locale : '_default');
+        return $code . "\0" . ($locale !== null && $locale !== '' ? $locale : '*');
     }
 }

@@ -9,6 +9,7 @@ use LiveUX\MenuBuilderBundle\Contract\UrlResolverInterface;
 use LiveUX\MenuBuilderBundle\Model\MenuItemNode;
 use LiveUX\MenuBuilderBundle\Model\MenuSourceItem;
 use LiveUX\MenuBuilderBundle\Source\MenuSourceRegistry;
+use LiveUX\MenuBuilderBundle\Source\RouteMenuSource;
 use Symfony\Contracts\Service\ResetInterface;
 
 final class SourceEntityUrlResolver implements UrlResolverInterface, ResetInterface
@@ -34,7 +35,8 @@ final class SourceEntityUrlResolver implements UrlResolverInterface, ResetInterf
         $idsBySource = [];
         $this->collectEntityIds($nodes, $idsBySource);
 
-        foreach ($idsBySource as $sourceKey => $ids) {
+        foreach ($idsBySource as $rawSourceKey => $ids) {
+            $sourceKey = (string) $rawSourceKey;
             if (!$this->sourceRegistry->has($sourceKey)) {
                 continue;
             }
@@ -53,11 +55,24 @@ final class SourceEntityUrlResolver implements UrlResolverInterface, ResetInterf
                 continue;
             }
 
+            $resolvedItems = $source->resolveItems($uniqueIds);
             foreach ($uniqueIds as $id) {
                 $this->preloadedItems[$sourceKey][$id] = null;
             }
 
-            foreach ($source->resolveItems($uniqueIds) as $item) {
+            $isList = array_is_list($resolvedItems);
+            $requestedLookup = array_fill_keys($uniqueIds, true);
+            foreach ($resolvedItems as $resolvedKey => $item) {
+                $keyStr = (string) $resolvedKey;
+                $isStringAlias = is_string($resolvedKey) && isset($requestedLookup[$keyStr]) && $keyStr !== $item->entityId;
+                $isRemappedIntAlias = is_int($resolvedKey)
+                    && !$isList
+                    && isset($requestedLookup[$keyStr])
+                    && $keyStr !== $item->entityId
+                    && (!isset($requestedLookup[$item->entityId]) || (($resolvedItems[$item->entityId] ?? null)?->entityId === $item->entityId));
+                if ($isStringAlias || $isRemappedIntAlias) {
+                    $this->preloadedItems[$sourceKey][$keyStr] = $item;
+                }
                 $this->preloadedItems[$sourceKey][$item->entityId] = $item;
             }
         }
@@ -82,8 +97,15 @@ final class SourceEntityUrlResolver implements UrlResolverInterface, ResetInterf
         }
 
         $resolved = $this->resolveSourceItem($node);
+        if ($resolved === null) {
+            return self::UNRESOLVED_SENTINEL;
+        }
 
-        return $resolved !== null ? $resolved->url : self::UNRESOLVED_SENTINEL;
+        if ($node->type === RouteMenuSource::KEY && $node->routeParams !== [] && $node->route === $node->entityId) {
+            return null;
+        }
+
+        return $resolved->url;
     }
 
     public function resolveFreshLabel(MenuItemNode $node): ?string
@@ -113,8 +135,8 @@ final class SourceEntityUrlResolver implements UrlResolverInterface, ResetInterf
     }
 
     /**
-     * @param list<MenuItemNode>          $nodes
-     * @param array<string, list<string>> $idsBySource
+     * @param list<MenuItemNode>              $nodes
+     * @param array<int|string, list<string>> $idsBySource
      */
     private function collectEntityIds(array $nodes, array &$idsBySource): void
     {

@@ -4,6 +4,9 @@ declare(strict_types=1);
 
 namespace LiveUX\MenuBuilderBundle\Source;
 
+use Doctrine\DBAL\ArrayParameterType;
+use Doctrine\DBAL\ParameterType;
+use Doctrine\DBAL\Types\Type;
 use Doctrine\ORM\EntityManagerInterface;
 use Doctrine\ORM\QueryBuilder;
 use LiveUX\MenuBuilderBundle\Contract\BatchResolvableMenuSourceInterface;
@@ -95,17 +98,25 @@ abstract class AbstractDoctrineMenuSource implements BatchResolvableMenuSourceIn
         }
 
         $idField = $this->getIdentifierField();
-        $normalizedIds = $this->normalizeIdentifierValues($idField, array_values(array_unique($entityIds)));
-        if ($normalizedIds === []) {
+        $fieldType = $this->resolveIdentifierFieldType($idField);
+        $prepared = $this->prepareIdentifierBatch($fieldType, array_values(array_unique($entityIds)));
+        if ($prepared['values'] === []) {
             return [];
         }
 
+        $paramType = $prepared['paramType'];
+        $canonicalToRequested = $prepared['canonicalToRequested'];
+
         $resolved = [];
-        foreach (array_chunk($normalizedIds, 200) as $chunk) {
+        foreach (array_chunk($prepared['values'], 200) as $chunk) {
             $qb = $this->createBaseQueryBuilder('e')
                 ->resetDQLPart('orderBy')
-                ->andWhere(sprintf('e.%s IN (:liveux_ids)', $idField))
-                ->setParameter('liveux_ids', $chunk);
+                ->andWhere(sprintf('e.%s IN (:liveux_ids)', $idField));
+            if ($paramType !== null) {
+                $qb->setParameter('liveux_ids', $chunk, $paramType);
+            } else {
+                $qb->setParameter('liveux_ids', $chunk);
+            }
 
             /** @var list<object> $entities */
             $entities = $qb->getQuery()->getResult();
@@ -113,6 +124,12 @@ abstract class AbstractDoctrineMenuSource implements BatchResolvableMenuSourceIn
             foreach ($entities as $entity) {
                 $item = $this->mapEntityToItem($entity);
                 $resolved[$item->entityId] = $item;
+                $canonicalKey = $this->canonicalizeIdentifierKey($fieldType, $item->entityId);
+                if (isset($canonicalToRequested[$canonicalKey])) {
+                    foreach ($canonicalToRequested[$canonicalKey] as $requestedId) {
+                        $resolved[$requestedId] = $item;
+                    }
+                }
             }
         }
 
@@ -157,58 +174,182 @@ abstract class AbstractDoctrineMenuSource implements BatchResolvableMenuSourceIn
         return str_replace(['\\', '%', '_'], ['\\\\', '\\%', '\\_'], mb_strtolower($query, 'UTF-8'));
     }
 
-    /**
-     * Filters and casts entity IDs according to Doctrine field metadata so invalid strings
-     * cannot trigger PostgreSQL InvalidTextRepresentation errors on integer/UUID columns.
-     *
-     * @param list<string> $entityIds
-     *
-     * @return list<int|string>
-     */
-    private function normalizeIdentifierValues(string $idField, array $entityIds): array
+    private function resolveIdentifierFieldType(string $idField): ?string
     {
-        $fieldType = null;
         try {
             $metadata = $this->entityManager->getClassMetadata($this->getEntityClass());
             if ($metadata->hasField($idField)) {
-                $fieldType = $metadata->getTypeOfField($idField);
+                return $metadata->getTypeOfField($idField);
             }
         } catch (\Throwable) {
-            $fieldType = null;
         }
+
+        return null;
+    }
+
+    private function canonicalizeIdentifierKey(?string $fieldType, string $id): string
+    {
+        if ($fieldType === 'smallint' || $fieldType === 'integer') {
+            return (string) (int) $id;
+        }
+        if ($fieldType === 'bigint') {
+            $neg = str_starts_with($id, '-');
+            $digits = ltrim($neg ? substr($id, 1) : $id, '0');
+
+            return $digits === '' ? '0' : ($neg ? '-' . $digits : $digits);
+        }
+        if ($fieldType === 'guid' || $fieldType === 'uuid' || $fieldType === 'uuid_binary' || $fieldType === 'uuid_binary_ordered_time') {
+            return strtolower($id);
+        }
+        if ($fieldType === 'ulid') {
+            return strtoupper($id);
+        }
+
+        return $id;
+    }
+
+    /**
+     * Filters, converts (including binary DBAL uuid/ulid types), and maps non-canonical requested IDs
+     * so invalid strings never trigger PostgreSQL errors and non-canonical IDs never cause false pruning.
+     *
+     * @param list<string> $entityIds
+     *
+     * @return array{values: list<mixed>, paramType: ArrayParameterType|int|null, canonicalToRequested: array<int|string, list<string>>}
+     */
+    private function prepareIdentifierBatch(?string $fieldType, array $entityIds): array
+    {
+        $canonicalToRequested = [];
+        $paramType = null;
 
         if ($fieldType === 'smallint' || $fieldType === 'integer') {
             $min = $fieldType === 'smallint' ? -32768 : -2147483648;
             $max = $fieldType === 'smallint' ? 32767 : 2147483647;
-            $normalized = [];
+            $values = [];
             foreach ($entityIds as $id) {
                 if (preg_match('/^-?\d{1,10}\z/', $id) !== 1) {
                     continue;
                 }
                 $intVal = (int) $id;
                 if ($intVal >= $min && $intVal <= $max) {
-                    $normalized[] = $intVal;
+                    $canonicalKey = (string) $intVal;
+                    if (!isset($canonicalToRequested[$canonicalKey])) {
+                        $values[] = $intVal;
+                    }
+                    $canonicalToRequested[$canonicalKey][] = $id;
                 }
             }
 
-            return $normalized;
+            return ['values' => $values, 'paramType' => null, 'canonicalToRequested' => $canonicalToRequested];
         }
 
         if ($fieldType === 'bigint') {
-            return array_values(array_filter(
-                $entityIds,
-                self::isValidSignedBigInt(...),
-            ));
+            $values = [];
+            foreach ($entityIds as $id) {
+                if (!self::isValidSignedBigInt($id)) {
+                    continue;
+                }
+                $canonicalKey = $this->canonicalizeIdentifierKey($fieldType, $id);
+                if (!isset($canonicalToRequested[$canonicalKey])) {
+                    $values[] = $canonicalKey;
+                }
+                $canonicalToRequested[$canonicalKey][] = $id;
+            }
+
+            return ['values' => $values, 'paramType' => null, 'canonicalToRequested' => $canonicalToRequested];
         }
 
-        if ($fieldType === 'guid' || $fieldType === 'uuid') {
-            return array_values(array_filter(
-                $entityIds,
-                static fn (string $id): bool => preg_match('/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\z/i', $id) === 1,
-            ));
+        if (
+            $fieldType === 'guid'
+            || $fieldType === 'uuid'
+            || $fieldType === 'uuid_binary'
+            || $fieldType === 'uuid_binary_ordered_time'
+            || $fieldType === 'ulid'
+        ) {
+            $pattern = $fieldType === 'ulid'
+                ? '/^[0-7][0-9A-HJKMNP-TV-Z]{25}\z/i'
+                : '/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\z/i';
+            $dbalType = null;
+            $platform = null;
+            $isBinaryType = false;
+            if ($fieldType !== 'guid') {
+                try {
+                    $connection = $this->entityManager->getConnection();
+                    $config = $connection->getConfiguration();
+                    // @phpstan-ignore function.alreadyNarrowedType
+                    if (method_exists($config, 'getTypeProvider')) {
+                        $typeProvider = $config->getTypeProvider();
+                        if ($typeProvider->has($fieldType)) {
+                            $dbalType = $typeProvider->get($fieldType);
+                        }
+                    } elseif (Type::hasType($fieldType)) {
+                        $dbalType = Type::getType($fieldType);
+                    }
+                    if ($dbalType !== null) {
+                        $platform = $connection->getDatabasePlatform();
+                        $isBinaryType = $dbalType->getBindingType() === ParameterType::BINARY;
+                        if ($isBinaryType) {
+                            $paramType = ArrayParameterType::BINARY;
+                        }
+                    }
+                } catch (\Throwable) {
+                    $dbalType = null;
+                    $platform = null;
+                    $isBinaryType = false;
+                    $paramType = null;
+                }
+            }
+
+            $values = [];
+            $fallbackCount = 0;
+            $convertedCount = 0;
+            foreach ($entityIds as $id) {
+                if (preg_match($pattern, $id) !== 1) {
+                    continue;
+                }
+                $canonicalKey = $this->canonicalizeIdentifierKey($fieldType, $id);
+                $isFirstForCanonical = !isset($canonicalToRequested[$canonicalKey]);
+                $canonicalToRequested[$canonicalKey][] = $id;
+                if (!$isFirstForCanonical) {
+                    continue;
+                }
+
+                if ($dbalType !== null && $platform !== null) {
+                    try {
+                        $values[] = $dbalType->convertToDatabaseValue($id, $platform);
+                        ++$convertedCount;
+                        continue;
+                    } catch (\Throwable) {
+                        if ($isBinaryType) {
+                            ++$fallbackCount;
+                            // Avoid mixing raw ASCII strings into a BINARY-bound parameter array.
+                            continue;
+                        }
+                    }
+                }
+                ++$fallbackCount;
+                $values[] = $id;
+            }
+
+            if ($isBinaryType && $convertedCount === 0 && $fallbackCount > 0) {
+                // Every conversion failed; fall back cleanly to string binding with unique canonical IDs.
+                $paramType = null;
+                foreach ($canonicalToRequested as $requestedList) {
+                    $values[] = $requestedList[0];
+                }
+            }
+
+            return ['values' => $values, 'paramType' => $paramType, 'canonicalToRequested' => $canonicalToRequested];
         }
 
-        return $entityIds;
+        $values = [];
+        foreach ($entityIds as $id) {
+            if (!isset($canonicalToRequested[$id])) {
+                $values[] = $id;
+            }
+            $canonicalToRequested[$id][] = $id;
+        }
+
+        return ['values' => $values, 'paramType' => null, 'canonicalToRequested' => $canonicalToRequested];
     }
 
     private static function isValidSignedBigInt(string $id): bool

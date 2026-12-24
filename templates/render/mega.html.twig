@@ -8,7 +8,8 @@
             {% if sub.type == 'divider' %}
                 <li class="lmb-nav-divider {{ sub.cssClass }}{{ visClasses }}" role="separator"></li>
             {% elseif sub.type == 'heading' %}
-                <li class="lmb-mega-subheading {{ sub.cssClass }}{{ visClasses }}">
+                {% set subAncestor = sub.children is not empty and liveux_menu_is_active(sub, true) %}
+                <li class="lmb-mega-subheading {{ sub.cssClass }}{{ visClasses }} {{ subAncestor ? 'is-active-ancestor' : '' }}">
                     <span>{{ lmb.icon(sub) }}{{ sub.label }}{{ lmb.badge(sub) }}</span>
                     {% if sub.children is not empty %}
                         {{ _self.render_column_links(sub.children) }}
@@ -38,14 +39,14 @@
             {% else %}
                 {% set isCurrent = liveux_menu_is_active(item, false) %}
                 {% set isAncestor = not isCurrent and liveux_menu_is_active(item, true) %}
-                {% set rawBannerUrl = (item.extra.bannerUrl|default('') ~ '')|trim %}
-                {% set safeBannerUrl = (rawBannerUrl is not empty and not (rawBannerUrl matches '/[\\x00-\\x1F\\x7F]/') and rawBannerUrl matches '/^(?:#|\\?|https?:\\/\\/[^\\\\]|mailto:|tel:|\\/(?![\\/\\\\])|[^:\\/?#\\\\]+(?:[\\/?#]|\\z))/i') ? rawBannerUrl : '' %}
-                {% set rawBannerImg = (item.extra.bannerImage|default('') ~ '')|trim %}
-                {% set safeBannerImg = (rawBannerImg is not empty and not (rawBannerImg matches '/[\\x00-\\x1F\\x7F]/') and rawBannerImg matches '/^(?:https?:\\/\\/[^\\\\]|\\/(?![\\/\\\\])|[^:\\/?#\\\\]+(?:[\\/?#]|\\z))/i') ? rawBannerImg : '' %}
-                {% set bannerTitle = (item.extra.bannerTitle|default('') ~ '')|trim %}
-                {% set bannerText = (item.extra.bannerText|default('') ~ '')|trim %}
-                {% set bannerCta = (item.extra.bannerCta|default('') ~ '')|trim %}
-                {% set hasBanner = (bannerTitle is not empty) or (safeBannerImg is not empty) or (bannerText is not empty) or (safeBannerUrl is not empty and bannerCta is not empty) %}
+                {% set rawBannerUrl = ((item.extra.bannerUrl ?? '') ~ '')|trim %}
+                {% set safeBannerUrl = (rawBannerUrl is not same as('') and not (rawBannerUrl matches '/[\\x00-\\x1F\\x7F]/') and rawBannerUrl matches '/^(?:#|\\?|https?:\\/\\/[^\\\\]|mailto:|tel:|\\/(?![\\/\\\\])|[^:\\/?#\\\\]+(?:[\\/?#]|\\z))/i') ? rawBannerUrl : '' %}
+                {% set rawBannerImg = ((item.extra.bannerImage ?? '') ~ '')|trim %}
+                {% set safeBannerImg = (rawBannerImg is not same as('') and not (rawBannerImg matches '/[\\x00-\\x1F\\x7F]/') and rawBannerImg matches '/^(?:https?:\\/\\/[^\\\\]|\\/(?![\\/\\\\])|[^:\\/?#\\\\]+(?:[\\/?#]|\\z))/i') ? rawBannerImg : '' %}
+                {% set bannerTitle = ((item.extra.bannerTitle ?? '') ~ '')|trim %}
+                {% set bannerText = ((item.extra.bannerText ?? '') ~ '')|trim %}
+                {% set bannerCta = ((item.extra.bannerCta ?? '') ~ '')|trim %}
+                {% set hasBanner = (bannerTitle is not same as('')) or (safeBannerImg is not same as('')) or (bannerText is not same as('')) or (safeBannerUrl is not same as('') and bannerCta is not same as('')) %}
                 {% set rawMegaCols = item.extra.megaColumns|default('') %}
                 {% set megaCols = (rawMegaCols is same as('2') or rawMegaCols is same as('3') or rawMegaCols is same as('4') or rawMegaCols is same as(2) or rawMegaCols is same as(3) or rawMegaCols is same as(4)) ? (rawMegaCols ~ '') : '' %}
                 <li class="lmb-mega-item {{ item.cssClass }}{{ visClasses }} {{ isCurrent ? 'is-active' : (isAncestor ? 'is-active-ancestor' : '') }} {{ (item.children is not empty or hasBanner) ? 'has-mega' : '' }}">
@@ -80,17 +81,18 @@
                             </div>
                             {% endif %}
                             {% if hasBanner %}
-                                <aside class="lmb-mega-banner">
-                                    {% if safeBannerImg is not empty %}
-                                        <img class="lmb-mega-banner-img" src="{{ safeBannerImg }}" alt="{{ bannerTitle|default(item.label) }}" loading="lazy" />
+                                {% set bannerAriaLabel = bannerTitle is not same as('') ? bannerTitle : item.label %}
+                                <aside class="lmb-mega-banner" aria-label="{{ bannerAriaLabel }}">
+                                    {% if safeBannerImg is not same as('') %}
+                                        <img class="lmb-mega-banner-img" src="{{ safeBannerImg }}" alt="{{ bannerAriaLabel }}" loading="lazy" />
                                     {% endif %}
-                                    {% if bannerTitle is not empty %}
+                                    {% if bannerTitle is not same as('') %}
                                         <div class="lmb-mega-banner-title">{{ bannerTitle }}</div>
                                     {% endif %}
-                                    {% if bannerText is not empty %}
+                                    {% if bannerText is not same as('') %}
                                         <p class="lmb-mega-banner-text">{{ bannerText }}</p>
                                     {% endif %}
-                                    {% if safeBannerUrl is not empty and bannerCta is not empty %}
+                                    {% if safeBannerUrl is not same as('') and bannerCta is not same as('') %}
                                         <a class="lmb-mega-banner-cta" href="{{ safeBannerUrl }}"{% if safeBannerUrl matches '/^https?:\\/\\//i' %} rel="noopener noreferrer"{% endif %}>{{ bannerCta }}</a>
                                     {% endif %}
                                 </aside>

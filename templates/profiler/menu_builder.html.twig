@@ -1,8 +1,8 @@
 {% extends '@WebProfiler/Profiler/layout.html.twig' %}
 
-{% block toolbar %}
-    {% set liveux_hub_active = (profile is defined and profile and profile.hasCollector('liveux')) or (templates is defined and templates.liveux is defined) %}
-    {% if not liveux_hub_active %}
+{% block toolbar -%}
+    {%- set liveux_hub_active = (profile is defined and profile and profile.hasCollector('liveux')) or (templates is defined and templates.liveux is defined) -%}
+    {%- if not liveux_hub_active -%}
         {% set icon %}
             <svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12h-8"/><path d="M21 6H8"/><path d="M21 18h-8"/><path d="M3 6v4c0 1.1.9 2 2 2h3"/><path d="M3 10v6c0 1.1.9 2 2 2h3"/></svg>
             <span class="sf-toolbar-value">{{ collector.menuCount }}</span>
@@ -28,13 +28,13 @@
             </div>
         {% endset %}
 
-        {{ include('@WebProfiler/Profiler/toolbar_item.html.twig', { link: profiler_url }) }}
-    {% endif %}
-{% endblock %}
+        {{ include('@WebProfiler/Profiler/toolbar_item.html.twig', { link: profiler_url|default(false) }) }}
+    {%- endif -%}
+{%- endblock %}
 
-{% block menu %}
-    {% set liveux_hub_active = (profile is defined and profile and profile.hasCollector('liveux')) or (templates is defined and templates.liveux is defined) %}
-    {% if not liveux_hub_active %}
+{% block menu -%}
+    {%- set liveux_hub_active = (profile is defined and profile and profile.hasCollector('liveux')) or (templates is defined and templates.liveux is defined) -%}
+    {%- if not liveux_hub_active -%}
         <span class="label">
             <span class="icon">
                 <svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12h-8"/><path d="M21 6H8"/><path d="M21 18h-8"/><path d="M3 6v4c0 1.1.9 2 2 2h3"/><path d="M3 10v6c0 1.1.9 2 2 2h3"/></svg>
@@ -44,8 +44,8 @@
                 <span class="count"><span>{{ collector.menuCount }}</span></span>
             {% endif %}
         </span>
-    {% endif %}
-{% endblock %}
+    {%- endif -%}
+{%- endblock %}
 
 {% block panel %}
     <h2>LiveUX MenuBuilderBundle</h2>
@@ -88,7 +88,7 @@
                 {% for entry in collector.menus %}
                     <tr>
                         <td><code>{{ entry.code }}</code></td>
-                        <td>{{ entry.locale ?: 'global' }}</td>
+                        <td>{{ entry.locale|default('global') }}</td>
                         <td>{{ entry.itemCount }}</td>
                         <td>
                             <span class="badge {{ entry.cacheHit ? 'status-success' : 'status-warning' }}">

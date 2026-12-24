@@ -70,7 +70,7 @@ final readonly class CategoryMenuSource implements MenuSourceInterface
             );
         }
 
-        return new MenuSourceResult($items, $hasMore, count($items));
+        return new MenuSourceResult($items, $page, $limit, $hasMore);
     }
 
     public function resolveItem(string $entityId): ?MenuSourceItem
@@ -96,7 +96,7 @@ For large menus, also implement `BatchResolvableMenuSourceInterface` (`resolveIt
 
 ## Importing Entire Category Subtrees
 
-Implement `HierarchicalMenuSourceInterface` (`getSubtree(string $entityId, int $maxDepth = 4): array`) to add an **"Import Subtree"** button next to each category in the Sources panel. One click imports a parent category along with all of its nested child categories.
+Implement `HierarchicalMenuSourceInterface` (`resolveSubtree(string $entityId, int $maxDepth = 3): array`) to add an **"Add with sub-items"** button next to each category in the Sources panel. One click imports a parent category along with all of its nested child categories.
 
 ---
 
@@ -104,7 +104,7 @@ Implement `HierarchicalMenuSourceInterface` (`getSubtree(string $entityId, int $
 
 Want a menu item (for example *"All Categories"*) to **automatically stay in sync** whenever new categories are created in your database?
 
-Implement `DynamicMenuSourceInterface` (`resolveDynamicChildren(?string $parentEntityId, int $maxDepth): array`). Editors can drop a **Dynamic Node** into the menu tree, and its child links are generated live from your database (and cached automatically).
+Implement `DynamicMenuSourceInterface` (`resolveDynamicChildren(?string $parentEntityId = null, int $maxDepth = 3): array`). Editors can drop a **Dynamic Node** into the menu tree, and its child links are generated live from your database (and cached automatically).
 
 ---
 
@@ -115,7 +115,7 @@ When an admin renames a Category or changes its slug, you want the cached menu t
 ```php
 use LiveUX\MenuBuilderBundle\Attribute\InvalidatesMenuCache;
 
-#[InvalidatesMenuCache(menus: ['main', 'footer'])]
+#[InvalidatesMenuCache(menuCodes: ['main', 'footer'])]
 class Category
 {
     // ...

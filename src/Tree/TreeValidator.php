@@ -26,13 +26,47 @@ final class TreeValidator
     private const int MAX_ATTRIBUTE_VALUE_LENGTH = 512;
     private const int MAX_ROLES_PER_NODE = 20;
 
+    /** @var array<string, bool> */
+    private readonly array $urlFieldRules;
+
+    /** @var array<string, true> */
+    private readonly array $colorFields;
+
+    /** @var array<string, array<string, true>> */
+    private readonly array $selectOptions;
+
     /**
      * @param array<string, array<string, mixed>> $extraFields
      */
     public function __construct(
         private readonly int $maxNodes = self::DEFAULT_MAX_NODES,
-        private readonly array $extraFields = [],
+        array $extraFields = [],
     ) {
+        $urlFieldRules = ['bannerUrl' => true, 'bannerImage' => false];
+        $colorFields = [];
+        $selectOptions = [];
+        foreach ($extraFields as $fieldName => $cfg) {
+            if ($fieldName === '') {
+                continue;
+            }
+            $type = is_string($cfg['type'] ?? null) ? $cfg['type'] : '';
+            if ($type === 'url') {
+                $urlFieldRules[$fieldName] = true;
+            } elseif ($type === 'image') {
+                $urlFieldRules[$fieldName] = false;
+            } elseif ($type === 'color') {
+                $colorFields[$fieldName] = true;
+            } elseif ($type === 'select' && isset($cfg['options']) && is_array($cfg['options']) && $cfg['options'] !== []) {
+                $allowed = [];
+                foreach (array_keys($cfg['options']) as $optKey) {
+                    $allowed[(string) $optKey] = true;
+                }
+                $selectOptions[$fieldName] = $allowed;
+            }
+        }
+        $this->urlFieldRules = $urlFieldRules;
+        $this->colorFields = $colorFields;
+        $this->selectOptions = $selectOptions;
     }
 
     /**
@@ -40,19 +74,25 @@ final class TreeValidator
      */
     public static function isSafeUrl(string $url, bool $allowMailtoTel = true, bool $allowFragmentOnly = true): bool
     {
+        if (preg_match('/[\x00-\x1F\x7F]/', $url) === 1) {
+            return false;
+        }
         $trimmed = trim($url);
         if ($trimmed === '') {
             return true;
         }
-        if (preg_match('/[\x00-\x1F\x7F]/', $trimmed) === 1) {
-            return false;
-        }
         if (str_starts_with($trimmed, '#')) {
             return $allowFragmentOnly;
+        }
+        if (!$allowFragmentOnly && str_starts_with($trimmed, '?')) {
+            return false;
         }
 
         $decoded = html_entity_decode($trimmed, \ENT_QUOTES | \ENT_HTML5, 'UTF-8');
         $normalized = preg_replace('/[\x00-\x20\x7F]+/', '', $decoded) ?? $decoded;
+        if (!$allowFragmentOnly && (str_starts_with($normalized, '#') || str_starts_with($normalized, '?'))) {
+            return false;
+        }
 
         if (
             str_starts_with($normalized, '//')
@@ -63,14 +103,22 @@ final class TreeValidator
         }
 
         if (str_starts_with($normalized, '/')) {
-            return true;
+            return str_starts_with($trimmed, '/');
+        }
+        if (str_starts_with($normalized, '#')) {
+            return false;
+        }
+        if (str_starts_with($normalized, '?')) {
+            return str_starts_with($trimmed, '?');
         }
 
         // Check if a colon appears before the first '/', '?', or '#' (RFC 3986 scheme position).
         $firstDelimiter = strcspn($normalized, '/?#');
         $prefix = substr($normalized, 0, $firstDelimiter);
         if (!str_contains($prefix, ':')) {
-            return true;
+            $rawPrefix = substr($trimmed, 0, strcspn($trimmed, '/?#'));
+
+            return !str_contains($prefix, '\\') && !str_contains($rawPrefix, ':') && !str_contains($rawPrefix, '\\');
         }
 
         if (preg_match('/^([a-zA-Z][a-zA-Z0-9+\-.]*):/', $prefix, $matches) !== 1) {
@@ -91,7 +139,7 @@ final class TreeValidator
                 && str_starts_with(strtolower($normalized), $scheme . '://');
         }
 
-        return true;
+        return preg_match('/^(?:mailto|tel):/i', $trimmed) === 1;
     }
 
     /**
@@ -110,7 +158,10 @@ final class TreeValidator
 
     public function assertValidCode(string $code): void
     {
-        if (preg_match('/^[a-zA-Z0-9_\-]{1,120}\z/', $code) !== 1) {
+        if (
+            preg_match('/^[a-zA-Z0-9_\-]{1,120}\z/', $code) !== 1
+            || preg_match('/^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])\z/i', $code) === 1
+        ) {
             throw new InvalidMenuTreeException(sprintf('Invalid menu code "%s".', $code));
         }
     }
@@ -170,7 +221,8 @@ final class TreeValidator
         $this->assertFieldLengths($node);
         $this->assertFieldFormats($node);
         $this->assertSafeUrl($node->url, $node->id);
-        $this->assertSafeExtraUrls($node->extra, $node->id);
+        $this->assertSafeRouteParams($node->routeParams, $node->id);
+        $this->assertSafeExtra($node->extra, $node->id);
         $this->assertSafeAttributes($node->attributes, $node->id);
         $this->assertSafeRoles($node->roles, $node->id);
         $this->assertValidSchedule($node->visibleFrom, $node->visibleUntil, $node->id);
@@ -261,33 +313,84 @@ final class TreeValidator
     }
 
     /**
+     * @param array<string, mixed> $routeParams
+     */
+    private function assertSafeRouteParams(array $routeParams, string $nodeId): void
+    {
+        foreach ($routeParams as $paramKey => $paramVal) {
+            if (preg_match('/[\x00-\x1F\x7F]/', (string) $paramKey) === 1) {
+                throw new InvalidMenuTreeException(sprintf('Menu item "%s" routeParams key contains invalid control characters.', $nodeId));
+            }
+            if (is_float($paramVal) && !is_finite($paramVal)) {
+                throw new InvalidMenuTreeException(sprintf('Menu item "%s" routeParams.%s contains a non-finite numeric value.', $nodeId, (string) $paramKey));
+            }
+            if (is_string($paramVal) && preg_match('/[\x00-\x1F\x7F]/', $paramVal) === 1) {
+                throw new InvalidMenuTreeException(sprintf('Menu item "%s" routeParams.%s contains invalid control characters.', $nodeId, (string) $paramKey));
+            }
+        }
+    }
+
+    /**
      * @param array<string, mixed> $extra
      */
-    private function assertSafeExtraUrls(array $extra, string $nodeId): void
+    private function assertSafeExtra(array $extra, string $nodeId): void
     {
-        $urlFieldRules = ['bannerUrl' => true, 'bannerImage' => false];
-        foreach ($this->extraFields as $fieldName => $cfg) {
-            if ($fieldName === '') {
-                continue;
+        foreach ($extra as $extraKey => $extraVal) {
+            $keyStr = (string) $extraKey;
+            if (preg_match('/[\x00-\x1F\x7F]/', $keyStr) === 1) {
+                throw new InvalidMenuTreeException(sprintf('Menu item "%s" extra key contains invalid control characters.', $nodeId));
             }
-            $type = is_string($cfg['type'] ?? null) ? $cfg['type'] : '';
-            if ($type === 'url') {
-                $urlFieldRules[$fieldName] ??= true;
-            } elseif ($type === 'image') {
-                $urlFieldRules[$fieldName] ??= false;
+            if (is_float($extraVal) && !is_finite($extraVal)) {
+                throw new InvalidMenuTreeException(sprintf('Menu item "%s" extra.%s contains a non-finite numeric value.', $nodeId, $keyStr));
+            }
+            if (is_string($extraVal) && preg_match('/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/', $extraVal) === 1) {
+                throw new InvalidMenuTreeException(sprintf('Menu item "%s" extra.%s contains invalid control characters.', $nodeId, $keyStr));
             }
         }
 
-        foreach ($urlFieldRules as $urlField => $allowMailtoAndHash) {
-            if (!isset($extra[$urlField]) || !is_string($extra[$urlField])) {
+        foreach ($this->urlFieldRules as $urlField => $allowMailtoAndHash) {
+            if (!array_key_exists($urlField, $extra) || $extra[$urlField] === null || $extra[$urlField] === '') {
                 continue;
             }
-            $value = trim($extra[$urlField]);
+            if (!is_string($extra[$urlField])) {
+                throw new InvalidMenuTreeException(sprintf('Disallowed URL in extra.%s on menu item "%s".', $urlField, $nodeId));
+            }
+            $rawValue = $extra[$urlField];
+            if (preg_match('/[\x00-\x1F\x7F]/', $rawValue) === 1) {
+                throw new InvalidMenuTreeException(sprintf('Disallowed URL in extra.%s on menu item "%s".', $urlField, $nodeId));
+            }
+            $value = trim($rawValue);
             if (mb_strlen($value) > self::MAX_URL_LENGTH) {
                 throw new InvalidMenuTreeException(sprintf('URL in extra.%s on menu item "%s" exceeds %d characters.', $urlField, $nodeId, self::MAX_URL_LENGTH));
             }
             if ($value !== '' && !self::isSafeUrl($value, $allowMailtoAndHash, $allowMailtoAndHash)) {
                 throw new InvalidMenuTreeException(sprintf('Disallowed URL in extra.%s on menu item "%s".', $urlField, $nodeId));
+            }
+        }
+
+        foreach ($this->colorFields as $colorField => $_) {
+            if (!array_key_exists($colorField, $extra) || $extra[$colorField] === null || $extra[$colorField] === '') {
+                continue;
+            }
+            if (!is_string($extra[$colorField])) {
+                throw new InvalidMenuTreeException(sprintf('Invalid hex color in extra.%s on menu item "%s".', $colorField, $nodeId));
+            }
+            $color = trim($extra[$colorField]);
+            if ($color !== '' && preg_match('/^#([0-9a-fA-F]{3}|[0-9a-fA-F]{4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})\z/', $color) !== 1) {
+                throw new InvalidMenuTreeException(sprintf('Invalid hex color in extra.%s on menu item "%s".', $colorField, $nodeId));
+            }
+        }
+
+        foreach ($this->selectOptions as $selectField => $allowedValues) {
+            if (!array_key_exists($selectField, $extra) || $extra[$selectField] === null || $extra[$selectField] === '') {
+                continue;
+            }
+            if (!is_string($extra[$selectField]) && !is_int($extra[$selectField])) {
+                throw new InvalidMenuTreeException(sprintf('Invalid option in extra.%s on menu item "%s".', $selectField, $nodeId));
+            }
+            $selected = (string) $extra[$selectField];
+            if (!isset($allowedValues[$selected])) {
+                throw new InvalidMenuTreeException(sprintf('Invalid option "%s" in extra.%s on menu item "%s".', $selected, $selectField, $nodeId));
             }
         }
     }
@@ -301,7 +404,8 @@ final class TreeValidator
             throw new InvalidMenuTreeException(sprintf('Too many HTML attributes on menu item "%s".', $nodeId));
         }
 
-        foreach ($attributes as $attrName => $attrVal) {
+        foreach ($attributes as $rawAttrName => $attrVal) {
+            $attrName = (string) $rawAttrName;
             $lower = strtolower($attrName);
             if (preg_match('/^[a-z][a-z0-9\-]{0,63}\z/', $lower) !== 1) {
                 throw new InvalidMenuTreeException(sprintf('Invalid HTML attribute name "%s" on menu item "%s".', $attrName, $nodeId));
@@ -357,7 +461,7 @@ final class TreeValidator
         }
 
         $trimmed = trim($raw);
-        if (preg_match('/^(\d{4})-(\d{2})-(\d{2})(?:[T ]\d{2}:\d{2}(?::\d{2})?(?:Z|[+-]\d{2}:\d{2})?)?\z/', $trimmed, $m) !== 1) {
+        if (preg_match('/^(\d{4})-(\d{2})-(\d{2})(?:[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d{1,6})?)?(?:Z|[+-]\d{2}:\d{2})?)?\z/', $trimmed, $m) !== 1) {
             throw new InvalidMenuTreeException(sprintf('Invalid %s datetime format on menu item "%s".', $field, $nodeId));
         }
 

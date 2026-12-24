@@ -258,7 +258,23 @@ export default class extends Controller {
         this.lastMenuBarSig = null;
         this.lastLocaleBarSig = null;
         this.lastInMenuSig = null;
-        this.items = this.normalizeNodeMaps(structuredClone(this.itemsValue || []));
+        this.lastInsertTargetSig = null;
+        this.lastFilterPillsSig = null;
+        let hydratedFromHidden = false;
+        let initialItems = this.itemsValue || [];
+        if (this.hasHiddenInputTarget && typeof this.hiddenInputTarget.value === 'string' && this.hiddenInputTarget.value.trim() !== '') {
+            try {
+                const parsedHidden = JSON.parse(this.hiddenInputTarget.value);
+                if (Array.isArray(parsedHidden)) {
+                    initialItems = this.sanitizeImportedTree(parsedHidden, this.maxDepthValue, MAX_SERVER_NODES);
+                    hydratedFromHidden = true;
+                }
+            } catch {
+                // Fall back to server-rendered itemsValue if hidden input contains invalid JSON.
+            }
+        }
+        this.items = hydratedFromHidden ? initialItems : this.normalizeNodeMaps(structuredClone(initialItems));
+        this.serverSnapshotItems = this.normalizeNodeMaps(structuredClone(this.itemsValue || []));
         this.menuTitle = (this.menuTitleValue || '').trim()
             || (this.hasMenuNameTarget ? (this.menuNameTarget.textContent || '').trim() : '')
             || this.humanizeCode(this.codeValue);
@@ -272,8 +288,12 @@ export default class extends Controller {
         this.contextMenuNodeId = null;
         this.history = [];
         this.future = [];
+        this.healthHistory = [];
+        this.healthFuture = [];
+        this.cleanSnapshotJson = JSON.stringify(this.items);
         this.dirty = false;
         this.mutationSeq = 0;
+        this.menuContextEpoch = 0;
         this.editorFieldHistoryKey = null;
         this.customRolesModeForId = null;
         this.searchQuery = '';
@@ -281,8 +301,10 @@ export default class extends Controller {
         this.insertTarget = 'root:bottom';
         this.openEditorId = null;
         this.collapsedIds = new Set();
-        this.brokenIds = new Set(this.brokenIdsValue || []);
+        this.brokenIds = new Set((this.brokenIdsValue || []).map(String));
         this.staleLabels = { ...(this.staleLabelsValue || {}) };
+        this.serverSnapshotBrokenIds = Array.from(this.brokenIds);
+        this.serverSnapshotStaleLabels = { ...this.staleLabels };
         this.localeSummaries = structuredClone(this.localesValue || []).map((s) => ({
             ...s,
             itemCount: Number(s.itemCount) || 0,
@@ -313,6 +335,9 @@ export default class extends Controller {
         this.iconPreviewAbortController = null;
         this.localeAbortController = null;
         this.revisionsAbortController = null;
+        this.cloneAbortController = null;
+        this.saveAbortController = null;
+        this.updateMenuAbortController = null;
         this.activeAbortControllers = new Set();
         this.inFlightDetachIds = new Set();
         this.inFlightSubtrees = new Set();
@@ -340,7 +365,6 @@ export default class extends Controller {
         this.moveModalQuery = '';
         this.compactMode = false;
         this.lastFilterState = null;
-        this.insertTargetOptionsRendered = false;
 
         this.boundPointerMove = this.onPointerMove.bind(this);
         this.boundPointerUp = this.onPointerUp.bind(this);
@@ -355,6 +379,29 @@ export default class extends Controller {
         this.boundBeforeUnload = this.onBeforeUnload.bind(this);
         this.boundDocumentClick = this.onDocumentClick.bind(this);
         this.boundContextDismiss = this.onContextDismiss.bind(this);
+        this.boundBeforeCache = () => {
+            this.flushPendingSync();
+            if (this.hasHiddenInputTarget) {
+                this.hiddenInputTarget.setAttribute('value', this.hiddenInputTarget.value);
+                this.syncIconValuesSnapshot([this.items]);
+            } else {
+                this.syncDomValuesSnapshot();
+            }
+            const needsCleanTreeRender = Boolean(
+                this.selectMode
+                || this.movingNodeId
+                || this.openEditorId
+                || this.searchQuery.trim() !== ''
+                || this.activeFilter !== 'all',
+            );
+            this.cleanupTransientDom();
+            if (needsCleanTreeRender) {
+                this.openEditorId = null;
+                this.customRolesModeForId = null;
+                this.closeIconPickerState();
+                this.renderTree(false);
+            }
+        };
         this.boundFormSubmit = () => this.flushPendingSync();
         this.boundElementKeyDown = (e) => {
             if (e.key === 'Enter' && this.hasHiddenInputTarget && e.target?.tagName === 'INPUT') {
@@ -364,6 +411,16 @@ export default class extends Controller {
                 }
             }
         };
+        this.boundTreeClick = this.onTreeRootClick.bind(this);
+        this.boundTreeChange = this.onTreeRootChange.bind(this);
+        this.boundTreePointerDown = this.onTreeRootPointerDown.bind(this);
+        this.boundTreeContextMenu = this.onTreeRootContextMenu.bind(this);
+        if (this.hasTreeRootTarget) {
+            this.treeRootTarget.addEventListener('click', this.boundTreeClick);
+            this.treeRootTarget.addEventListener('change', this.boundTreeChange);
+            this.treeRootTarget.addEventListener('pointerdown', this.boundTreePointerDown);
+            this.treeRootTarget.addEventListener('contextmenu', this.boundTreeContextMenu);
+        }
         this.hostForm = this.element.closest('form');
         if (this.hostForm) {
             this.hostForm.addEventListener('submit', this.boundFormSubmit, true);
@@ -371,9 +428,11 @@ export default class extends Controller {
         this.element.addEventListener('keydown', this.boundElementKeyDown);
         document.addEventListener('keydown', this.boundKeyDown);
         document.addEventListener('click', this.boundDocumentClick);
+        document.addEventListener('turbo:before-cache', this.boundBeforeCache);
         window.addEventListener('beforeunload', this.boundBeforeUnload);
         window.addEventListener('blur', this.boundWindowBlur);
 
+        this.cleanupTransientDom();
         this.checkLocalDraft();
         this.syncCurrentMenuInCatalog();
         this.initSources();
@@ -381,18 +440,97 @@ export default class extends Controller {
         this.syncHiddenInput(false);
     }
 
+    cleanupTransientDom() {
+        clearTimeout(this.toastTimer);
+        clearTimeout(this.filterTimer);
+        this.filterTimer = null;
+        this.lastModalTriggerEl = null;
+        this.lastModalTriggerNodeId = null;
+        this.cancelDrag();
+        this.closeMenuSwitcher();
+        this.closeContextMenu();
+        this.closeMoveModal();
+        this.closeUtilityModal();
+        this.compactMode = false;
+        this.selectMode = false;
+        this.selectedIds.clear();
+        this.movingNodeId = null;
+        this.searchQuery = '';
+        this.activeFilter = 'all';
+        this.lastFilterPillsSig = null;
+        this.lastInsertTargetSig = null;
+        if (this.hasTreeSearchInputTarget) {
+            this.treeSearchInputTarget.value = '';
+        }
+        if (this.hasMoveModalTarget) {
+            this.moveModalTarget.hidden = true;
+            this.moveModalTarget.innerHTML = '';
+            this.moveModalTarget.onclick = null;
+            this.moveModalTarget.onkeydown = null;
+        }
+        if (this.hasUtilityModalTarget) {
+            this.utilityModalTarget.hidden = true;
+            this.utilityModalTarget.innerHTML = '';
+            this.utilityModalTarget.onclick = null;
+            this.utilityModalTarget.onkeydown = null;
+        }
+        if (this.hasContextMenuTarget) {
+            this.contextMenuTarget.hidden = true;
+            this.contextMenuTarget.innerHTML = '';
+            this.contextMenuTarget.onkeydown = null;
+        }
+        if (this.hasBulkBarTarget) {
+            this.bulkBarTarget.hidden = true;
+            this.bulkBarTarget.innerHTML = '';
+        }
+        if (this.hasMoveBannerTarget) {
+            this.moveBannerTarget.hidden = true;
+            this.moveBannerTarget.innerHTML = '';
+        }
+        if (this.hasToastTarget) {
+            this.toastTarget.classList.remove('is-open');
+            this.toastTarget.textContent = '';
+        }
+        this.element.querySelectorAll('.lmb-drag-ghost').forEach((g) => g.remove());
+        this.element.classList.remove('is-compact');
+        if (this.hasCompactBtnTarget) {
+            this.compactBtnTarget.classList.remove('is-active');
+            this.compactBtnTarget.setAttribute('aria-pressed', 'false');
+        }
+        if (this.hasSelectModeBtnTarget) {
+            this.selectModeBtnTarget.classList.remove('is-active');
+            this.selectModeBtnTarget.setAttribute('aria-pressed', 'false');
+        }
+    }
+
     disconnect() {
         if (this.hostForm) {
             this.hostForm.removeEventListener('submit', this.boundFormSubmit, true);
             this.hostForm = null;
         }
+        if (this.hasTreeRootTarget) {
+            if (this.boundTreeClick) {
+                this.treeRootTarget.removeEventListener('click', this.boundTreeClick);
+            }
+            if (this.boundTreeChange) {
+                this.treeRootTarget.removeEventListener('change', this.boundTreeChange);
+            }
+            if (this.boundTreePointerDown) {
+                this.treeRootTarget.removeEventListener('pointerdown', this.boundTreePointerDown);
+            }
+            if (this.boundTreeContextMenu) {
+                this.treeRootTarget.removeEventListener('contextmenu', this.boundTreeContextMenu);
+            }
+        }
         this.element.removeEventListener('keydown', this.boundElementKeyDown);
         document.removeEventListener('keydown', this.boundKeyDown);
         document.removeEventListener('click', this.boundDocumentClick);
+        if (this.boundBeforeCache) {
+            document.removeEventListener('turbo:before-cache', this.boundBeforeCache);
+        }
         window.removeEventListener('beforeunload', this.boundBeforeUnload);
         window.removeEventListener('blur', this.boundWindowBlur);
-        this.cancelDrag();
-        this.closeMenuSwitcher();
+        this.cleanupTransientDom();
         window.removeEventListener('pointermove', this.boundPointerMove);
         window.removeEventListener('pointerup', this.boundPointerUp);
         window.removeEventListener('pointercancel', this.boundPointerCancel);
@@ -427,6 +565,15 @@ export default class extends Controller {
             this.revisionsAbortController.abort();
             this.revisionsAbortController = null;
         }
+        if (this.saveAbortController) {
+            this.saveAbortController.abort();
+            this.saveAbortController = null;
+        }
+        if (this.updateMenuAbortController) {
+            this.updateMenuAbortController.abort();
+            this.updateMenuAbortController = null;
+        }
+        this.abortPendingClone();
         this.activeAbortControllers.forEach((ctrl) => ctrl.abort());
         this.activeAbortControllers.clear();
         if (this.pendingFmCleanups) {
@@ -443,22 +590,17 @@ export default class extends Controller {
         }
         this.lastPointerEvent = null;
         this.lastModalTriggerEl = null;
-        if (this.hasMoveModalTarget) {
-            this.moveModalTarget.onclick = null;
-            this.moveModalTarget.onkeydown = null;
-        }
-        if (this.hasUtilityModalTarget) {
-            this.utilityModalTarget.onclick = null;
-            this.utilityModalTarget.onkeydown = null;
-        }
-        if (this.hasContextMenuTarget) {
-            this.contextMenuTarget.onkeydown = null;
-        }
         Object.values(this.searchTimers).forEach((t) => clearTimeout(t));
         Object.values(this.abortControllers).forEach((ctrl) => ctrl?.abort());
     }
 
     /* ---------------- Translation Helper ---------------- */
+    confirmAction(message) {
+        return typeof window !== 'undefined' && typeof window.confirm === 'function'
+            ? Boolean(window.confirm(message))
+            : false;
+    }
+
     t(key, fallback) {
         return (this.translationsValue && this.translationsValue[key]) || fallback;
     }
@@ -604,7 +746,8 @@ export default class extends Controller {
             st.page = data.page || page;
             st.hasMore = Boolean(data.hasMore);
             st.total = typeof data.total === 'number' ? data.total : (append ? st.total : null);
-            st.items = append ? [...st.items, ...(data.items || [])] : (data.items || []);
+            const incoming = Array.isArray(data.items) ? data.items : [];
+            st.items = append ? [...st.items, ...incoming] : incoming;
             this.renderSourceList(key);
         } catch (err) {
             if (err?.name === 'AbortError' || !this.element.isConnected || this.abortControllers[key] !== ctrl) {
@@ -613,8 +756,16 @@ export default class extends Controller {
             if (append) {
                 this.showToast(this.t('load_error', 'Yükleme başarısız'));
                 this.renderSourceList(key);
-            } else if (listEl) {
-                listEl.innerHTML = `<div class="lmb-loading-box">${this.escapeHtml(this.t('load_error', 'Yükleme başarısız'))}</div>`;
+            } else {
+                st.loaded = false;
+                st.page = 1;
+                st.hasMore = false;
+                st.total = null;
+                st.items = [];
+                this.updateSourceMeta(key);
+                if (listEl) {
+                    listEl.innerHTML = `<div class="lmb-loading-box">${this.escapeHtml(this.t('load_error', 'Yükleme başarısız'))}</div>`;
+                }
             }
         } finally {
             if (this.abortControllers[key] === ctrl) {
@@ -637,7 +788,7 @@ export default class extends Controller {
         const formatCount = (n) => Number(n).toLocaleString();
         const exactTotal = typeof st.total === 'number'
             ? st.total
-            : (!st.hasMore ? st.items.length : null);
+            : (st.loaded && !st.hasMore ? st.items.length : null);
 
         if (countBadge) {
             if (exactTotal !== null) {
@@ -699,7 +850,7 @@ export default class extends Controller {
         const formatCount = (n) => Number(n).toLocaleString();
         const exactTotal = typeof st.total === 'number'
             ? st.total
-            : (!st.hasMore ? st.items.length : null);
+            : (st.loaded && !st.hasMore ? st.items.length : null);
 
         this.updateSourceMeta(key);
 
@@ -841,6 +992,7 @@ export default class extends Controller {
 
         const startCode = this.codeValue;
         const startLocale = this.localeValue;
+        const epochAtStart = this.menuContextEpoch || 0;
         const controller = this.trackAbortController();
         this.inFlightSubtrees.add(flightKey);
         if (triggerBtn) {
@@ -860,7 +1012,7 @@ export default class extends Controller {
                 throw new Error('HTTP ' + response.status);
             }
             const data = await response.json();
-            if (!this.element.isConnected || this.codeValue !== startCode || this.localeValue !== startLocale) {
+            if (!this.element.isConnected || this.codeValue !== startCode || this.localeValue !== startLocale || (this.menuContextEpoch || 0) !== epochAtStart) {
                 return;
             }
             this.ingestServerIconMeta(data);
@@ -880,7 +1032,7 @@ export default class extends Controller {
             this.renderTree();
             this.showToast(`${totalAdded} ${this.t('items_added', 'öğe eklendi')}`);
         } catch (err) {
-            if (err.name === 'AbortError') {
+            if (err?.name === 'AbortError' || !this.element.isConnected || this.codeValue !== startCode || this.localeValue !== startLocale || (this.menuContextEpoch || 0) !== epochAtStart) {
                 return;
             }
             this.showToast(this.t('load_error', 'Yükleme başarısız oldu'));
@@ -916,7 +1068,7 @@ export default class extends Controller {
         this.showToast(`"${node.label}" (${this.t('dynamic_badge', 'Canlı')}) ${this.t('added', 'eklendi')}`);
     }
 
-    async detachDynamicNode(id) {
+    async detachDynamicNode(id, triggerBtn = null) {
         if (!this.dynamicUrlTemplateValue || this.inFlightDetachIds.has(id)) {
             return;
         }
@@ -932,11 +1084,17 @@ export default class extends Controller {
 
         const startCode = this.codeValue;
         const startLocale = this.localeValue;
+        const epochAtStart = this.menuContextEpoch || 0;
         const controller = this.trackAbortController();
         this.inFlightDetachIds.add(id);
+        if (triggerBtn) {
+            triggerBtn.disabled = true;
+        }
         const baseUrl = this.dynamicUrlTemplateValue.replace('__SOURCE__', encodeURIComponent(initialCtx.node.type));
         const sep = baseUrl.includes('?') ? '&' : '?';
-        const parentParam = initialCtx.node.entityId ? `&parentId=${encodeURIComponent(initialCtx.node.entityId)}` : '';
+        const parentParam = initialCtx.node.entityId !== null && initialCtx.node.entityId !== undefined && initialCtx.node.entityId !== ''
+            ? `&parentId=${encodeURIComponent(initialCtx.node.entityId)}`
+            : '';
         try {
             const response = await fetch(`${baseUrl}${sep}maxDepth=${remainingDepth}${parentParam}`, {
                 headers: { Accept: 'application/json', 'X-Requested-With': 'XMLHttpRequest' },
@@ -946,7 +1104,7 @@ export default class extends Controller {
                 throw new Error('HTTP ' + response.status);
             }
             const data = await response.json();
-            if (!this.element.isConnected || this.codeValue !== startCode || this.localeValue !== startLocale) {
+            if (!this.element.isConnected || this.codeValue !== startCode || this.localeValue !== startLocale || (this.menuContextEpoch || 0) !== epochAtStart) {
                 return;
             }
             this.ingestServerIconMeta(data);
@@ -966,15 +1124,19 @@ export default class extends Controller {
             ctx.node.children = [...fetched, ...(ctx.node.children || [])];
             this.collapsedIds.delete(ctx.node.id);
             this.renderTree();
+            this.restoreTreeFocus(id, `[data-editor-for="${this.escapeSelector(id)}"] [data-field="label"]`);
             this.showToast(this.t('detached_toast', 'Canlı menü statik öğelere dönüştürüldü'));
         } catch (err) {
-            if (err.name === 'AbortError') {
+            if (err?.name === 'AbortError' || !this.element.isConnected || this.codeValue !== startCode || this.localeValue !== startLocale || (this.menuContextEpoch || 0) !== epochAtStart) {
                 return;
             }
             this.showToast(this.t('load_error', 'Yükleme başarısız oldu'));
         } finally {
             this.releaseAbortController(controller);
             this.inFlightDetachIds.delete(id);
+            if (triggerBtn && triggerBtn.isConnected) {
+                triggerBtn.disabled = false;
+            }
         }
     }
 
@@ -995,7 +1157,7 @@ export default class extends Controller {
         this.pushHistory();
         this.insertNodes(created);
         st.selected.clear();
-        this.renderSourceList(key);
+        this.lastInMenuSig = null;
         this.renderTree();
         this.showToast(`${count} ${this.t('items_added', 'öğe eklendi')}`);
     }
@@ -1015,7 +1177,7 @@ export default class extends Controller {
         const urlInput = box.querySelector('[data-custom-field="url"]');
         const targetSelect = box.querySelector('[data-custom-field="target"]');
 
-        const label = String(labelInput?.value || '').trim().slice(0, 255);
+        const label = String(labelInput?.value || '').replace(/[\x00-\x1F\x7F]+/g, '').trim().slice(0, 255);
         const url = String(urlInput?.value || '').trim().slice(0, 2048);
         const target = ALLOWED_TARGETS.has(String(targetSelect?.value || '_self')) ? String(targetSelect.value) : '_self';
         if (!label) {
@@ -1060,6 +1222,7 @@ export default class extends Controller {
         }
         this.pushHistory();
         this.insertNodes([node]);
+        this.movingNodeId = null;
         this.closeIconPickerState();
         this.customRolesModeForId = null;
         this.openEditorId = node.id;
@@ -1107,10 +1270,21 @@ export default class extends Controller {
         return maxAddedDepth <= this.getRemainingDepthForInsertTarget();
     }
 
+    clearActiveFilterForInsertion() {
+        if (this.searchQuery.trim() !== '' || this.activeFilter !== 'all') {
+            this.searchQuery = '';
+            this.activeFilter = 'all';
+            if (this.hasTreeSearchInputTarget) {
+                this.treeSearchInputTarget.value = '';
+            }
+        }
+    }
+
     insertNodes(nodes) {
         if (!nodes.length || !this.canInsertNodes(nodes)) {
             return false;
         }
+        this.clearActiveFilterForInsertion();
         const target = this.insertTarget || 'root:bottom';
         if (target === 'root:top') {
             this.items.unshift(...nodes);
@@ -1135,25 +1309,33 @@ export default class extends Controller {
         if (!this.hasInsertTargetSelectTarget) {
             return;
         }
-        const options = [
-            `<option value="root:bottom">${this.escapeHtml(this.t('insert_root_bottom', 'Kök — En Alt'))}</option>`,
-            `<option value="root:top">${this.escapeHtml(this.t('insert_root_top', 'Kök — En Üst'))}</option>`,
-        ];
-        const insidePrefix = this.t('insert_inside_prefix', 'İçine');
+        const entries = [];
         const walk = (list, depth, trail) => {
             list.forEach((n) => {
                 if (n.type !== 'divider' && depth < this.maxDepthValue) {
-                    const indent = '— '.repeat(Math.max(0, depth - 1));
-                    const text = `${insidePrefix}: ${indent}${n.label}`;
-                    options.push(`<option value="inside:${this.escapeAttr(n.id)}" title="${this.escapeAttr([...trail, n.label].join(' › '))}">${this.escapeHtml(text)}</option>`);
+                    entries.push([n.id, depth, String(n.label ?? ''), [...trail, String(n.label ?? '')].join(' › ')]);
                 }
                 if (Array.isArray(n.children) && n.children.length) {
-                    walk(n.children, depth + 1, [...trail, n.label]);
+                    walk(n.children, depth + 1, [...trail, String(n.label ?? '')]);
                 }
             });
         };
         walk(this.items, 1, []);
-        this.insertTargetSelectTarget.innerHTML = options.join('');
+        const sig = `${this.maxDepthValue}\x1e${entries.map((e) => `${e[0]}\x1e${e[1]}\x1e${e[2]}`).join('\x1f')}`;
+        if (this.lastInsertTargetSig !== sig || this.insertTargetSelectTarget.options.length === 0) {
+            this.lastInsertTargetSig = sig;
+            const insidePrefix = this.t('insert_inside_prefix', 'İçine');
+            const options = [
+                `<option value="root:bottom">${this.escapeHtml(this.t('insert_root_bottom', 'Kök — En Alt'))}</option>`,
+                `<option value="root:top">${this.escapeHtml(this.t('insert_root_top', 'Kök — En Üst'))}</option>`,
+                ...entries.map(([id, depth, label, titleTrail]) => {
+                    const indent = '— '.repeat(Math.max(0, depth - 1));
+                    const text = `${insidePrefix}: ${indent}${label}`;
+                    return `<option value="inside:${this.escapeAttr(id)}" title="${this.escapeAttr(titleTrail)}">${this.escapeHtml(text)}</option>`;
+                }),
+            ];
+            this.insertTargetSelectTarget.innerHTML = options.join('');
+        }
         const validValues = new Set(Array.from(this.insertTargetSelectTarget.options).map((o) => o.value));
         if (!validValues.has(this.insertTarget)) {
             this.insertTarget = 'root:bottom';
@@ -1170,11 +1352,44 @@ export default class extends Controller {
         }, 120);
     }
 
+    restoreTreeFocus(preferredCardId = null, fallbackSelector = null) {
+        if (!this.element.isConnected || !this.hasTreeRootTarget) {
+            return;
+        }
+        if (fallbackSelector) {
+            const exact = this.treeRootTarget.querySelector(fallbackSelector);
+            if (exact && typeof exact.focus === 'function') {
+                exact.focus();
+                return;
+            }
+        }
+        if (preferredCardId) {
+            const card = this.treeRootTarget.querySelector(`[data-card-id="${this.escapeSelector(preferredCardId)}"]`);
+            if (card && typeof card.focus === 'function') {
+                card.focus();
+                return;
+            }
+        }
+        const firstCard = this.treeRootTarget.querySelector('.lmb-node-card');
+        if (firstCard && typeof firstCard.focus === 'function') {
+            firstCard.focus();
+            return;
+        }
+        if (this.hasTreeSearchInputTarget && typeof this.treeSearchInputTarget.focus === 'function') {
+            this.treeSearchInputTarget.focus();
+        } else if (this.hasUndoBtnTarget && !this.undoBtnTarget.disabled && typeof this.undoBtnTarget.focus === 'function') {
+            this.undoBtnTarget.focus();
+        }
+    }
+
     undo() {
         if (!this.history.length) {
             return;
         }
+        const activeCardId = document.activeElement?.closest?.('.lmb-node-card')?.dataset?.cardId || null;
+        const focusWasInTree = Boolean(this.hasTreeRootTarget && document.activeElement && this.treeRootTarget.contains(document.activeElement));
         this.cancelDrag();
+        this.closeMenuSwitcher();
         this.closeContextMenu();
         this.closeMoveModal();
         this.closeUtilityModal();
@@ -1182,21 +1397,38 @@ export default class extends Controller {
         this.closeIconPickerState();
         this.editorFieldHistoryKey = null;
         this.future.push(structuredClone(this.items));
+        this.healthFuture = this.healthFuture || [];
+        this.healthHistory = this.healthHistory || [];
+        this.healthFuture.push(this.captureHealthSnapshot());
         this.items = this.history.pop();
-        this.dirty = true;
+        if (this.healthHistory.length) {
+            this.restoreHealthSnapshot(this.healthHistory.pop());
+        }
+        const isClean = typeof this.cleanSnapshotJson === 'string' && JSON.stringify(this.items) === this.cleanSnapshotJson;
+        this.dirty = !isClean;
+        if (isClean) {
+            this.clearLocalDraft();
+            this.renderDraftBanner();
+        }
         this.mutationSeq++;
         this.customRolesModeForId = null;
         if (this.openEditorId && !this.findNodeContext(this.openEditorId)) {
             this.openEditorId = null;
         }
         this.renderTree();
+        if (focusWasInTree) {
+            this.restoreTreeFocus(activeCardId);
+        }
     }
 
     redo() {
         if (!this.future.length) {
             return;
         }
+        const activeCardId = document.activeElement?.closest?.('.lmb-node-card')?.dataset?.cardId || null;
+        const focusWasInTree = Boolean(this.hasTreeRootTarget && document.activeElement && this.treeRootTarget.contains(document.activeElement));
         this.cancelDrag();
+        this.closeMenuSwitcher();
         this.closeContextMenu();
         this.closeMoveModal();
         this.closeUtilityModal();
@@ -1204,14 +1436,28 @@ export default class extends Controller {
         this.closeIconPickerState();
         this.editorFieldHistoryKey = null;
         this.history.push(structuredClone(this.items));
+        this.healthHistory = this.healthHistory || [];
+        this.healthFuture = this.healthFuture || [];
+        this.healthHistory.push(this.captureHealthSnapshot());
         this.items = this.future.pop();
-        this.dirty = true;
+        if (this.healthFuture.length) {
+            this.restoreHealthSnapshot(this.healthFuture.pop());
+        }
+        const isClean = typeof this.cleanSnapshotJson === 'string' && JSON.stringify(this.items) === this.cleanSnapshotJson;
+        this.dirty = !isClean;
+        if (isClean) {
+            this.clearLocalDraft();
+            this.renderDraftBanner();
+        }
         this.mutationSeq++;
         this.customRolesModeForId = null;
         if (this.openEditorId && !this.findNodeContext(this.openEditorId)) {
             this.openEditorId = null;
         }
         this.renderTree();
+        if (focusWasInTree) {
+            this.restoreTreeFocus(activeCardId);
+        }
     }
 
     expandAll() {
@@ -1237,13 +1483,14 @@ export default class extends Controller {
         if (!this.items.length) {
             return;
         }
-        if (!window.confirm(this.t('confirm_clear', 'Tüm menü öğeleri temizlensin mi?'))) {
+        if (!this.confirmAction(this.t('confirm_clear', 'Tüm menü öğeleri temizlensin mi?'))) {
             return;
         }
         this.pushHistory();
         this.items = [];
         this.resetTransientUiState({ clearSearch: true, clearCollapsed: true });
         this.renderTree();
+        this.restoreTreeFocus();
     }
 
     async saveDraft() {
@@ -1254,6 +1501,20 @@ export default class extends Controller {
         const force = forceOverwrite === true;
         const draftMode = asDraft === true;
         this.flushPendingSync();
+        const invalidInput = this.hasTreeRootTarget ? this.treeRootTarget.querySelector('.lmb-node-editor .is-invalid') : null;
+        if (invalidInput) {
+            invalidInput.focus();
+            const invalidField = invalidInput.dataset?.field || invalidInput.dataset?.extraField || '';
+            const isUrlField = invalidField === 'url'
+                || invalidField === 'bannerUrl'
+                || invalidField === 'bannerImage'
+                || invalidInput.dataset?.extraType === 'url'
+                || invalidInput.dataset?.extraType === 'image';
+            this.showToast(isUrlField
+                ? this.t('unsafe_url', 'Geçersiz URL protokolü')
+                : this.t('save_error', 'Kaydetme hatası'));
+            return;
+        }
         if (!this.saveUrlValue) {
             this.syncHiddenInput(false);
             return;
@@ -1270,11 +1531,14 @@ export default class extends Controller {
             this.menuAbortController.abort();
             this.menuAbortController = null;
         }
+        this.abortPendingClone();
         this.isSaving = true;
         const seqAtStart = this.mutationSeq;
+        const epochAtStart = this.menuContextEpoch || 0;
         const codeAtStart = this.codeValue;
         const localeAtStart = this.localeValue;
-        const savedCountAtStart = this.countNodes(this.items);
+        const savedItemsAtStart = structuredClone(this.items);
+        const savedCountAtStart = this.countNodes(savedItemsAtStart);
 
         if (this.hasSaveBtnTarget) {
             this.saveBtnTarget.disabled = true;
@@ -1283,6 +1547,8 @@ export default class extends Controller {
             this.saveDraftBtnTarget.disabled = true;
         }
 
+        const ctrl = this.trackAbortController();
+        this.saveAbortController = ctrl;
         try {
             const response = await fetch(this.saveUrlValue, {
                 method: 'POST',
@@ -1302,13 +1568,22 @@ export default class extends Controller {
                     asDraft: draftMode,
                     items: this.items,
                 }),
+                signal: ctrl.signal,
             });
 
             const payload = await response.json().catch(() => ({}));
-            if (!this.element.isConnected || this.codeValue !== codeAtStart || this.localeValue !== localeAtStart) {
+            if (
+                !this.element.isConnected
+                || this.saveAbortController !== ctrl
+                || (this.menuContextEpoch || 0) !== epochAtStart
+                || this.codeValue !== codeAtStart
+                || this.localeValue !== localeAtStart
+            ) {
                 return;
             }
             if (response.status === 409 && payload.code === 'version_conflict' && !force) {
+                this.saveAbortController = null;
+                this.releaseAbortController(ctrl);
                 this.isSaving = false;
                 if (this.hasSaveBtnTarget) {
                     this.saveBtnTarget.disabled = false;
@@ -1316,7 +1591,7 @@ export default class extends Controller {
                 if (this.hasSaveDraftBtnTarget) {
                     this.saveDraftBtnTarget.disabled = false;
                 }
-                if (window.confirm(this.t('version_conflict_confirm', 'Bu menü başka bir oturumda değiştirilmiş. Yine de üzerine yazmak istiyor musunuz?'))) {
+                if (this.confirmAction(this.t('version_conflict_confirm', 'Bu menü başka bir oturumda değiştirilmiş. Yine de üzerine yazmak istiyor musunuz?'))) {
                     await this.save(true, draftMode);
                 }
                 return;
@@ -1329,19 +1604,28 @@ export default class extends Controller {
                 this.versionValue = payload.version;
             }
             this.hasDraftValue = Boolean(payload.hasDraft);
+            this.cleanSnapshotJson = JSON.stringify(savedItemsAtStart);
             if (this.mutationSeq === seqAtStart) {
                 this.dirty = false;
                 this.clearLocalDraft();
                 this.renderDraftBanner();
+                let brokenChanged = false;
                 if (Array.isArray(payload.brokenIds)) {
-                    this.brokenIds = new Set(payload.brokenIds);
+                    const nextBroken = new Set(payload.brokenIds.map(String));
+                    brokenChanged = nextBroken.size !== this.brokenIds.size
+                        || Array.from(nextBroken).some((id) => !this.brokenIds.has(id));
+                    this.brokenIds = nextBroken;
                 }
                 if (payload.staleLabels && typeof payload.staleLabels === 'object' && !Array.isArray(payload.staleLabels)) {
                     this.staleLabels = payload.staleLabels;
                 }
-                this.renderBrokenBanner();
-                this.renderStaleBanner();
-                this.renderFilterPills();
+                if (brokenChanged) {
+                    this.renderTree(false);
+                } else {
+                    this.renderBrokenBanner();
+                    this.renderStaleBanner();
+                    this.renderFilterPills();
+                }
             }
             const currentLoc = this.getEffectiveLocaleKey();
             this.localeSummaries.forEach((s) => {
@@ -1354,7 +1638,14 @@ export default class extends Controller {
             if (Array.isArray(payload.availableMenus)) {
                 this.availableMenus = payload.availableMenus;
             }
-            this.syncCurrentMenuInCatalog();
+            const savedHealth = {
+                brokenIds: Array.isArray(payload.brokenIds) ? payload.brokenIds.map(String) : undefined,
+                staleLabels: payload.staleLabels && typeof payload.staleLabels === 'object' && !Array.isArray(payload.staleLabels)
+                    ? payload.staleLabels
+                    : undefined,
+            };
+            this.syncCurrentMenuInCatalog(savedCountAtStart);
+            this.syncDomValuesSnapshot(savedItemsAtStart, savedHealth);
             this.renderMenuBar();
             this.renderServerDraftBanner();
             this.renderLocaleBar();
@@ -1362,16 +1653,29 @@ export default class extends Controller {
             this.showToast(draftMode
                 ? this.t('draft_saved_toast', 'Taslak kaydedildi (canlı menü değişmedi)')
                 : this.t('saved', 'Menü kaydedildi'));
-            this.dispatch('saved', { detail: { code: this.codeValue, asDraft: draftMode, items: this.items } });
+            this.dispatch('saved', { detail: { code: this.codeValue, asDraft: draftMode, items: savedItemsAtStart } });
         } catch (err) {
-            this.showToast(err.message || this.t('save_error', 'Kaydetme hatası'));
-        } finally {
-            this.isSaving = false;
-            if (this.hasSaveBtnTarget) {
-                this.saveBtnTarget.disabled = false;
+            if (
+                err?.name !== 'AbortError'
+                && this.element.isConnected
+                && this.saveAbortController === ctrl
+                && (this.menuContextEpoch || 0) === epochAtStart
+                && this.codeValue === codeAtStart
+                && this.localeValue === localeAtStart
+            ) {
+                this.showToast(err.message || this.t('save_error', 'Kaydetme hatası'));
             }
-            if (this.hasSaveDraftBtnTarget) {
-                this.saveDraftBtnTarget.disabled = false;
+        } finally {
+            this.releaseAbortController(ctrl);
+            if (this.saveAbortController === ctrl) {
+                this.saveAbortController = null;
+                this.isSaving = false;
+                if (this.hasSaveBtnTarget) {
+                    this.saveBtnTarget.disabled = false;
+                }
+                if (this.hasSaveDraftBtnTarget) {
+                    this.saveDraftBtnTarget.disabled = false;
+                }
             }
         }
     }
@@ -1379,6 +1683,9 @@ export default class extends Controller {
     async discardServerDraft(forceOverwrite = false) {
         const force = forceOverwrite === true;
         if (!this.saveUrlValue || this.isSaving || this.isManagingMenu) {
+            return;
+        }
+        if (!force && !this.confirmAction(this.t('discard_server_draft_confirm', 'Yayınlanmamış sunucu taslağı iptal edilip canlı menü geri yüklensin mi?'))) {
             return;
         }
         if (this.localeAbortController) {
@@ -1389,7 +1696,9 @@ export default class extends Controller {
             this.menuAbortController.abort();
             this.menuAbortController = null;
         }
+        this.abortPendingClone();
         this.isSaving = true;
+        const epochAtStart = this.menuContextEpoch || 0;
         const codeAtStart = this.codeValue;
         const localeAtStart = this.localeValue;
         if (this.hasSaveBtnTarget) {
@@ -1404,6 +1713,8 @@ export default class extends Controller {
             });
         }
 
+        const ctrl = this.trackAbortController();
+        this.saveAbortController = ctrl;
         try {
             const response = await fetch(this.saveUrlValue, {
                 method: 'POST',
@@ -1420,12 +1731,21 @@ export default class extends Controller {
                     expectedVersion: this.versionValue || null,
                     forceOverwrite: force,
                 }),
+                signal: ctrl.signal,
             });
             const payload = await response.json().catch(() => ({}));
-            if (!this.element.isConnected || this.codeValue !== codeAtStart || this.localeValue !== localeAtStart) {
+            if (
+                !this.element.isConnected
+                || this.saveAbortController !== ctrl
+                || (this.menuContextEpoch || 0) !== epochAtStart
+                || this.codeValue !== codeAtStart
+                || this.localeValue !== localeAtStart
+            ) {
                 return;
             }
             if (response.status === 409 && payload.code === 'version_conflict' && !force) {
+                this.saveAbortController = null;
+                this.releaseAbortController(ctrl);
                 this.isSaving = false;
                 if (this.hasSaveBtnTarget) {
                     this.saveBtnTarget.disabled = false;
@@ -1438,7 +1758,7 @@ export default class extends Controller {
                         b.disabled = false;
                     });
                 }
-                if (window.confirm(this.t('version_conflict_confirm', 'Bu menü başka bir sekmede veya kullanıcı tarafından güncellenmiş. Yine de üzerine yazılsın mı?'))) {
+                if (this.confirmAction(this.t('version_conflict_confirm', 'Bu menü başka bir sekmede veya kullanıcı tarafından güncellenmiş. Yine de üzerine yazılsın mı?'))) {
                     await this.discardServerDraft(true);
                 }
                 return;
@@ -1452,18 +1772,19 @@ export default class extends Controller {
             this.ingestServerIconMeta(payload);
             this.hasDraftValue = false;
             this.items = this.sanitizeImportedTree(Array.isArray(payload.items) ? payload.items : [], this.maxDepthValue, MAX_SERVER_NODES);
-            this.brokenIds = new Set(Array.isArray(payload.brokenIds) ? payload.brokenIds : []);
+            this.brokenIds = new Set(Array.isArray(payload.brokenIds) ? payload.brokenIds.map(String) : []);
             this.staleLabels = payload.staleLabels && typeof payload.staleLabels === 'object' && !Array.isArray(payload.staleLabels)
                 ? payload.staleLabels
                 : {};
-            this.history = [];
-            this.future = [];
+            this.clearHistoryStacks();
+            this.cleanSnapshotJson = JSON.stringify(this.items);
             this.dirty = false;
             this.mutationSeq++;
+            this.menuContextEpoch = (this.menuContextEpoch || 0) + 1;
             this.clearLocalDraft();
             this.renderDraftBanner();
-            this.resetTransientUiState({ clearSearch: false, clearCollapsed: false });
-            this.insertTargetOptionsRendered = false;
+            this.resetTransientUiState({ clearSearch: true, clearCollapsed: true });
+            this.lastInsertTargetSig = null;
             const currentLoc = this.getEffectiveLocaleKey();
             const liveCount = this.countNodes(this.items);
             this.localeSummaries.forEach((s) => {
@@ -1477,32 +1798,54 @@ export default class extends Controller {
                 this.availableMenus = payload.availableMenus;
             }
             this.syncCurrentMenuInCatalog();
+            this.syncDomValuesSnapshot(this.items, {
+                brokenIds: Array.from(this.brokenIds),
+                staleLabels: this.staleLabels,
+            });
             this.renderTree(false);
             this.refreshLoadedSources();
             this.syncHiddenInput(false);
             this.showToast(this.t('server_draft_discarded', 'Taslak iptal edildi, canlı menü yüklendi'));
         } catch (err) {
-            this.showToast(err.message || this.t('save_error', 'Kaydetme hatası'));
+            if (
+                err?.name !== 'AbortError'
+                && this.element.isConnected
+                && this.saveAbortController === ctrl
+                && (this.menuContextEpoch || 0) === epochAtStart
+                && this.codeValue === codeAtStart
+                && this.localeValue === localeAtStart
+            ) {
+                this.showToast(err.message || this.t('save_error', 'Kaydetme hatası'));
+            }
         } finally {
-            this.isSaving = false;
-            if (this.hasSaveBtnTarget) {
-                this.saveBtnTarget.disabled = false;
-            }
-            if (this.hasSaveDraftBtnTarget) {
-                this.saveDraftBtnTarget.disabled = false;
-            }
-            if (this.hasServerDraftBannerTarget) {
-                this.serverDraftBannerTarget.querySelectorAll('button').forEach((b) => {
-                    b.disabled = false;
-                });
+            this.releaseAbortController(ctrl);
+            if (this.saveAbortController === ctrl) {
+                this.saveAbortController = null;
+                this.isSaving = false;
+                if (this.hasSaveBtnTarget) {
+                    this.saveBtnTarget.disabled = false;
+                }
+                if (this.hasSaveDraftBtnTarget) {
+                    this.saveDraftBtnTarget.disabled = false;
+                }
+                if (this.hasServerDraftBannerTarget) {
+                    this.serverDraftBannerTarget.querySelectorAll('button').forEach((b) => {
+                        b.disabled = false;
+                    });
+                }
             }
         }
     }
 
     /* ---------------- Render Tree ---------------- */
     renderTree(emitChange = true) {
+        clearTimeout(this.filterTimer);
+        this.filterTimer = null;
         if (!this.hasTreeRootTarget) {
             return;
+        }
+        if (this.dragState) {
+            this.cancelDrag();
         }
 
         this.editorFieldHistoryKey = null;
@@ -1546,17 +1889,14 @@ export default class extends Controller {
         this.renderBrokenBanner();
         this.renderStaleBanner();
         this.renderDraftBanner();
-        this.renderBulkBar();
-        if (emitChange || !this.insertTargetOptionsRendered) {
-            this.renderInsertTargetOptions();
-            this.insertTargetOptionsRendered = true;
-        }
+        this.renderInsertTargetOptions();
 
         if (!this.items.length) {
             this.activeFilter = 'all';
             this.lastFilterState = null;
             this.duplicateKeys = new Map();
             this.renderFilterPills();
+            this.renderBulkBar();
             this.treeRootTarget.innerHTML = `<li class="lmb-empty"><strong>${this.escapeHtml(this.t('empty_title', 'Menü boş'))}</strong><br/><span style="font-size:12.5px;">${this.escapeHtml(this.t('empty_hint', 'Sol panelden bağlantı veya içerik ekleyin.'))}</span></li>`;
             this.updateMetaUI();
             if (emitChange) {
@@ -1573,6 +1913,12 @@ export default class extends Controller {
         this.lastFilterState = (trimmedQuery !== '' || this.activeFilter !== 'all')
             ? this.computeCombinedFilter(this.items, trimmedQuery, this.activeFilter)
             : null;
+        if (this.openEditorId && this.lastFilterState && !this.lastFilterState.visibleIds.has(this.openEditorId)) {
+            this.openEditorId = null;
+            this.customRolesModeForId = null;
+            this.closeIconPickerState();
+        }
+        this.renderBulkBar();
 
         if (this.lastFilterState && this.lastFilterState.matchIds.size === 0) {
             this.treeRootTarget.innerHTML = `<li class="lmb-empty"><strong>${this.escapeHtml(this.t('no_results', 'Sonuç bulunamadı'))}</strong></li>`;
@@ -1615,17 +1961,17 @@ export default class extends Controller {
         const isMatch = filterState ? filterState.matchIds.has(item.id) : false;
         const isDivider = item.type === 'divider';
         const isHeading = item.type === 'heading';
-        const sourceMeta = this.sourceMap.get(item.type);
+        const sourceMeta = this.sourceMap?.get(item.type);
         const typeLabel = isDivider
             ? this.t('type_divider', 'Ayırıcı')
             : (isHeading ? this.t('type_heading', 'Başlık') : (sourceMeta ? sourceMeta.label : this.t('type_custom', 'Özel Link')));
 
         const subtreeDepth = this.treeIndex?.subtreeDepthById.get(item.id) ?? this.getSubtreeDepth(item);
         const descCount = this.treeIndex ? ((this.treeIndex.countById.get(item.id) || 1) - 1) : this.countNodes(item.children || []);
-        const isFirst = index === 0;
-        const isLast = index >= siblingCount - 1;
+        const isFirst = filterState !== null || index === 0;
+        const isLast = filterState !== null || index >= siblingCount - 1;
         const canOutdent = depth > 1;
-        const canIndent = index > 0 && !prevIsDivider && (depth + subtreeDepth <= this.maxDepthValue);
+        const canIndent = filterState === null && index > 0 && !prevIsDivider && (depth + subtreeDepth <= this.maxDepthValue);
         const navState = { isFirst, isLast, canOutdent, canIndent };
 
         const isMovingSource = movingInfo !== null && item.id === movingInfo.id;
@@ -1658,12 +2004,12 @@ export default class extends Controller {
                         <button class="lmb-btn lmb-btn-icon lmb-btn-ghost" data-node-action="move-up" data-id="${this.escapeAttr(item.id)}" type="button" title="${this.escapeAttr(this.t('move_up', 'Yukarı'))}" aria-label="${this.escapeAttr(this.t('move_up', 'Yukarı'))}" ${isFirst ? 'disabled' : ''}>${this.svgIcon('arrow-up', 14)}</button>
                         <button class="lmb-btn lmb-btn-icon lmb-btn-ghost" data-node-action="move-down" data-id="${this.escapeAttr(item.id)}" type="button" title="${this.escapeAttr(this.t('move_down', 'Aşağı'))}" aria-label="${this.escapeAttr(this.t('move_down', 'Aşağı'))}" ${isLast ? 'disabled' : ''}>${this.svgIcon('arrow-down', 14)}</button>
                         <button class="lmb-btn lmb-btn-icon lmb-btn-ghost lmb-quick-indent" data-node-action="outdent" data-id="${this.escapeAttr(item.id)}" type="button" title="${this.escapeAttr(this.t('outdent', 'Üst seviyeye çıkar'))}" aria-label="${this.escapeAttr(this.t('outdent', 'Üst seviyeye çıkar'))}" ${!canOutdent ? 'disabled' : ''}>${this.svgIcon('outdent', 14)}</button>
-                        <button class="lmb-btn lmb-btn-icon lmb-btn-ghost lmb-quick-indent" data-node-action="indent" data-id="${this.escapeAttr(item.id)}" type="button" title="${this.escapeAttr(this.t('place_inside', 'Alt öğe yap'))}" aria-label="${this.escapeAttr(this.t('place_inside', 'Alt öğe yap'))}" ${!canIndent ? 'disabled' : ''}>${this.svgIcon('indent', 14)}</button>
+                        <button class="lmb-btn lmb-btn-icon lmb-btn-ghost lmb-quick-indent" data-node-action="indent" data-id="${this.escapeAttr(item.id)}" type="button" title="${this.escapeAttr(this.t('indent', 'Alt öğe yap'))}" aria-label="${this.escapeAttr(this.t('indent', 'Alt öğe yap'))}" ${!canIndent ? 'disabled' : ''}>${this.svgIcon('indent', 14)}</button>
                     </div>
                     <span class="lmb-action-sep" aria-hidden="true"></span>
                     <button class="lmb-btn lmb-btn-icon lmb-btn-ghost" data-node-action="open-move-modal" data-id="${this.escapeAttr(item.id)}" type="button" title="${this.escapeAttr(this.t('move_to', 'Konuma taşı...'))}" aria-label="${this.escapeAttr(this.t('move_to', 'Konuma taşı...'))}">${this.svgIcon('move', 14)}</button>
                     <button class="lmb-btn lmb-btn-icon lmb-btn-ghost" data-node-action="start-move" data-id="${this.escapeAttr(item.id)}" type="button" title="${this.escapeAttr(this.t('move_cut', 'Kes ve taşı'))}" aria-label="${this.escapeAttr(this.t('move_cut', 'Kes ve taşı'))}">${this.svgIcon('scissors', 14)}</button>
-                    <button class="lmb-btn lmb-btn-icon lmb-btn-ghost" data-node-action="toggle-edit" data-id="${this.escapeAttr(item.id)}" type="button" title="${this.escapeAttr(this.t('edit_item', 'Düzenle'))}" aria-label="${this.escapeAttr(this.t('edit_item', 'Düzenle'))}">${this.svgIcon('pencil', 14)}</button>
+                    <button class="lmb-btn lmb-btn-icon lmb-btn-ghost" data-node-action="toggle-edit" data-id="${this.escapeAttr(item.id)}" type="button" title="${this.escapeAttr(this.t('edit_item', 'Düzenle'))}" aria-label="${this.escapeAttr(this.t('edit_item', 'Düzenle'))}" aria-expanded="${isEditing ? 'true' : 'false'}">${this.svgIcon('pencil', 14)}</button>
                     <button class="lmb-btn lmb-btn-icon lmb-btn-danger-ghost" data-node-action="delete" data-id="${this.escapeAttr(item.id)}" type="button" title="${this.escapeAttr(this.t('delete_items', 'Sil'))}" aria-label="${this.escapeAttr(this.t('delete_items', 'Sil'))}">${this.svgIcon('trash', 14)}</button>
                 </div>
             `;
@@ -1703,8 +2049,11 @@ export default class extends Controller {
             )).join('')
             : '';
 
+        const editToggleAttrs = movingInfo === null
+            ? ` data-node-action="toggle-edit" data-id="${this.escapeAttr(item.id)}"`
+            : '';
         const mainBodyHtml = isDivider
-            ? `<div class="lmb-node-main lmb-divider-main" data-node-action="toggle-edit" data-id="${this.escapeAttr(item.id)}">
+            ? `<div class="lmb-node-main lmb-divider-main"${editToggleAttrs}>
                     <span class="lmb-divider-line"></span>
                     <span class="lmb-divider-tag">${this.escapeHtml(this.t('divider_label', 'Ayırıcı Çizgi'))}</span>
                     <span class="lmb-divider-line"></span>
@@ -1712,7 +2061,7 @@ export default class extends Controller {
                     ${item.hideOnMobile ? `<span class="lmb-badge-count" title="${this.escapeAttr(this.t('field_hide_mobile', 'Mobilde gizle'))}">${this.svgIcon('smartphone', 11)}</span>` : ''}
                     ${item.hideOnDesktop ? `<span class="lmb-badge-count" title="${this.escapeAttr(this.t('field_hide_desktop', 'Masaüstünde gizle'))}">${this.svgIcon('monitor', 11)}</span>` : ''}
                </div>`
-            : `<div class="lmb-node-main" data-node-action="toggle-edit" data-id="${this.escapeAttr(item.id)}">
+            : `<div class="lmb-node-main"${editToggleAttrs}>
                     <span class="lmb-node-icon-preview" data-card-icon-slot ${iconPreviewHtml ? '' : 'hidden'}>${iconPreviewHtml}</span>
                     <span class="lmb-node-title" title="${this.escapeAttr(item.label)}">${this.escapeHtml(item.label)}</span>
                     <span data-badge-slot>${this.renderBadgeHTML(item)}</span>
@@ -1727,7 +2076,7 @@ export default class extends Controller {
                     ${item.hideOnDesktop ? `<span class="lmb-badge-count" title="${this.escapeAttr(this.t('field_hide_desktop', 'Masaüstünde gizle'))}">${this.svgIcon('monitor', 11)}</span>` : ''}
                     ${!item.visible ? `<span class="lmb-badge-count">${this.escapeHtml(this.t('hidden', 'Gizli'))}</span>` : ''}
                     ${hasChildren && isCollapsed ? `<span class="lmb-badge-count">+${descCount}</span>` : ''}
-                    ${!isHeading ? `<span class="lmb-node-url">${this.escapeHtml(item.url || '')}</span>` : ''}
+                    ${!isHeading ? `<span class="lmb-node-url">${this.escapeHtml(item.url ?? '')}</span>` : ''}
                </div>`;
 
         return `
@@ -1739,8 +2088,8 @@ export default class extends Controller {
                             ${this.svgIcon('grip', 14)}
                         </div>
 
-                        ${hasChildren
-                            ? `<button class="lmb-collapse-btn ${isCollapsed ? 'is-collapsed' : ''}" data-node-action="collapse" data-id="${this.escapeAttr(item.id)}" type="button" aria-expanded="${!isCollapsed}" aria-label="${this.escapeAttr(this.displayLabel(item))}">
+                        ${hasChildren && (filterState === null || childrenHtml !== '')
+                            ? `<button class="lmb-collapse-btn ${isCollapsed ? 'is-collapsed' : ''}" data-node-action="collapse" data-id="${this.escapeAttr(item.id)}" type="button" aria-expanded="${!isCollapsed}" aria-label="${this.escapeAttr(this.displayLabel(item))}"${filterState !== null ? ' disabled' : ''}>
                                    ${this.svgIcon('chevron-down', 14)}
                                </button>`
                             : '<span class="lmb-collapse-placeholder"></span>'
@@ -1760,7 +2109,8 @@ export default class extends Controller {
     }
 
     renderBadgeHTML(item) {
-        if (!item?.badge) {
+        const badgeText = String(item?.badge ?? '').trim();
+        if (badgeText === '') {
             return '';
         }
         const variant = ALLOWED_BADGE_VARIANTS.has(item.badgeVariant) ? item.badgeVariant : 'new';
@@ -1770,7 +2120,7 @@ export default class extends Controller {
             const textColor = this.getContrastTextColor(safeBg);
             customStyle = ` style="background:${safeBg};color:${textColor};"`;
         }
-        return `<span class="lmb-badge lmb-badge-${variant}"${customStyle}>${this.escapeHtml(item.badge)}</span>`;
+        return `<span class="lmb-badge lmb-badge-${variant}"${customStyle}>${this.escapeHtml(badgeText)}</span>`;
     }
 
     getContrastTextColor(hex) {
@@ -1778,37 +2128,57 @@ export default class extends Controller {
         let r = 79;
         let g = 70;
         let b = 229;
+        let a = 1;
         if (clean.length === 3 || clean.length === 4) {
             r = parseInt(clean[0] + clean[0], 16);
             g = parseInt(clean[1] + clean[1], 16);
             b = parseInt(clean[2] + clean[2], 16);
+            if (clean.length === 4) {
+                a = parseInt(clean[3] + clean[3], 16) / 255;
+            }
         } else if (clean.length === 6 || clean.length === 8) {
             r = parseInt(clean.slice(0, 2), 16);
             g = parseInt(clean.slice(2, 4), 16);
             b = parseInt(clean.slice(4, 6), 16);
+            if (clean.length === 8) {
+                a = parseInt(clean.slice(6, 8), 16) / 255;
+            }
+        }
+        if (a < 1) {
+            r = Math.round((r * a) + (255 * (1 - a)));
+            g = Math.round((g * a) + (255 * (1 - a)));
+            b = Math.round((b * a) + (255 * (1 - a)));
         }
         const toLinear = (c) => {
             const s = c / 255;
             return s <= 0.03928 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4);
         };
         const lum = (0.2126 * toLinear(r)) + (0.7152 * toLinear(g)) + (0.0722 * toLinear(b));
-        return lum > 0.36 ? '#111827' : '#ffffff';
+        return lum > 0.1791 ? '#000000' : '#ffffff';
     }
 
-    renderMediaFieldHTML({ fieldName, label, value, placeholder }) {
-        const rawValue = String(value || '').trim();
+    editorFieldId(key) {
+        const uid = this.instanceUid || 'ed';
+        const cleanKey = String(key || 'field').replace(/[^a-zA-Z0-9_-]/g, '_');
+        return `lmb-${uid}-${cleanKey}`;
+    }
+
+    renderMediaFieldHTML({ fieldName, label, value, placeholder, inputId = null }) {
+        const displayValue = value === null || value === undefined || value === false ? '' : String(value);
+        const rawValue = displayValue.trim();
         const safeThumb = rawValue !== '' && this.isSafeUrl(rawValue, {
             allowRelative: true,
             allowMailtoTel: false,
             allowFragmentOnly: false,
         }) ? rawValue : '';
+        const fid = inputId || this.editorFieldId(`extra_${fieldName}`);
 
         return `
             <div>
-                <label class="lmb-label">${this.escapeHtml(label)}</label>
+                <label class="lmb-label" for="${this.escapeAttr(fid)}">${this.escapeHtml(label)}</label>
                 <div class="lmb-media-field">
                     <span class="lmb-media-thumb" data-media-thumb="${this.escapeAttr(fieldName)}">${safeThumb ? `<img src="${this.escapeAttr(safeThumb)}" alt="" loading="lazy" />` : this.svgIcon('image', 15)}</span>
-                    <input class="lmb-input" type="text" inputmode="url" maxlength="2048" data-extra-field="${this.escapeAttr(fieldName)}" data-extra-type="image" placeholder="${this.escapeAttr(placeholder || '')}" value="${this.escapeAttr(value || '')}" />
+                    <input id="${this.escapeAttr(fid)}" class="lmb-input" type="text" inputmode="url" maxlength="2048" data-extra-field="${this.escapeAttr(fieldName)}" data-extra-type="image" placeholder="${this.escapeAttr(placeholder ?? '')}" value="${this.escapeAttr(displayValue)}" />
                     ${this.fileManagerEnabledValue ? `<button class="lmb-btn lmb-btn-sm lmb-media-pick-btn" type="button" data-pick-media="${this.escapeAttr(fieldName)}">${this.svgIcon('folder', 13)} <span>${this.escapeHtml(this.t('pick_image', 'Dosya Seç'))}</span></button>` : ''}
                     <button class="lmb-btn lmb-btn-icon lmb-btn-ghost" type="button" data-clear-media="${this.escapeAttr(fieldName)}" title="${this.escapeAttr(this.t('clear_image', 'Görseli Kaldır'))}" aria-label="${this.escapeAttr(this.t('clear_image', 'Görseli Kaldır'))}" ${safeThumb ? '' : 'hidden'}>${this.svgIcon('x', 13)}</button>
                 </div>
@@ -1836,7 +2206,7 @@ export default class extends Controller {
             return;
         }
         const safeKey = this.escapeSelector(fieldKey);
-        const raw = String(value || '').trim();
+        const raw = (value === null || value === undefined || value === false ? '' : String(value)).trim();
         const safeThumb = raw !== '' && this.isSafeUrl(raw, {
             allowRelative: true,
             allowMailtoTel: false,
@@ -1863,6 +2233,7 @@ export default class extends Controller {
         }
         const startCode = this.codeValue;
         const startLocale = this.localeValue;
+        const epochAtStart = this.menuContextEpoch || 0;
 
         try {
             const files = await this.invokeLiveUXFileManager({
@@ -1872,7 +2243,7 @@ export default class extends Controller {
                 multiple: false,
                 type: 'image',
             });
-            if (!this.element.isConnected || this.codeValue !== startCode || this.localeValue !== startLocale) {
+            if (!this.element.isConnected || this.codeValue !== startCode || this.localeValue !== startLocale || (this.menuContextEpoch || 0) !== epochAtStart) {
                 return;
             }
             const freshCtx = this.findNodeContext(ctx.node.id);
@@ -1888,7 +2259,7 @@ export default class extends Controller {
                 ? picked
                 : (picked.url || picked.downloadUrl || (picked.path ? `/${String(picked.path).replace(/^\/+/, '')}` : ''));
             const candidate = String(rawUrl || '').trim();
-            if (!candidate || !this.isSafeUrl(candidate, { allowRelative: true, allowMailtoTel: false, allowFragmentOnly: false })) {
+            if (!candidate || candidate.length > 2048 || !this.isSafeUrl(candidate, { allowRelative: true, allowMailtoTel: false, allowFragmentOnly: false })) {
                 this.showToast(this.t('unsafe_url', 'Geçersiz URL protokolü'));
                 return;
             }
@@ -1907,6 +2278,7 @@ export default class extends Controller {
             if (input) {
                 input.value = candidate;
                 input.classList.remove('is-invalid');
+                input.removeAttribute('aria-invalid');
             }
             this.refreshMediaFieldPreview(activeEditor, fieldKey, candidate);
             this.updateMetaUI();
@@ -1972,6 +2344,21 @@ export default class extends Controller {
                 resolve([]);
                 return;
             }
+            const desiredProfile = options.profile || 'default';
+            if (host.getAttribute('data-liveux--file-manager-bundle--dialog-profile-value') !== desiredProfile) {
+                host.setAttribute('data-liveux--file-manager-bundle--dialog-profile-value', desiredProfile);
+            }
+            if (safeDialogUrl && this.isSafeUrl(safeDialogUrl, { allowRelative: true, allowMailtoTel: false, allowFragmentOnly: false })
+                && host.getAttribute('data-liveux--file-manager-bundle--dialog-frame-url-value') !== safeDialogUrl) {
+                host.setAttribute('data-liveux--file-manager-bundle--dialog-frame-url-value', safeDialogUrl);
+            }
+
+            const existingCtrl = (host.getAttribute('data-controller') || '').trim();
+            const hasDialogController = existingCtrl.split(/\s+/).includes('liveux--file-manager-bundle--dialog');
+            if (hasDialogController && host.dataset.lmbFmReadyFailed === '1') {
+                resolve([]);
+                return;
+            }
 
             let settled = false;
             if (!this.pendingFmCleanups) {
@@ -1990,7 +2377,7 @@ export default class extends Controller {
                 cleanup();
                 resolve([]);
             };
-            const finish = () => {
+            const finish = (timedOut = false) => {
                 if (settled) {
                     return;
                 }
@@ -2001,16 +2388,24 @@ export default class extends Controller {
                     return;
                 }
                 if (window.dispatchEvent(buildEvent())) {
+                    if (timedOut) {
+                        host.dataset.lmbFmReadyFailed = '1';
+                    }
                     resolve([]);
+                } else {
+                    delete host.dataset.lmbFmReadyFailed;
                 }
             };
-            const onReady = () => finish();
-            const timer = setTimeout(finish, 4000);
+            const onReady = () => {
+                delete host.dataset.lmbFmReadyFailed;
+                finish(false);
+            };
+            const timer = setTimeout(() => finish(true), 4000);
             this.pendingFmCleanups.add(abortPending);
             window.addEventListener('liveux:file-manager:dialog-ready', onReady);
 
-            const existingCtrl = (host.getAttribute('data-controller') || '').trim();
-            if (!existingCtrl.split(/\s+/).includes('liveux--file-manager-bundle--dialog')) {
+            if (!hasDialogController) {
+                delete host.dataset.lmbFmReadyFailed;
                 host.setAttribute('data-controller', existingCtrl ? `${existingCtrl} liveux--file-manager-bundle--dialog` : 'liveux--file-manager-bundle--dialog');
             }
         });
@@ -2019,7 +2414,7 @@ export default class extends Controller {
     renderInlineEditorHTML(item, navState = { isFirst: false, isLast: false, canOutdent: true, canIndent: true }, depth = 1) {
         const isDivider = item.type === 'divider';
         const isHeading = item.type === 'heading';
-        const sourceMeta = this.sourceMap.get(item.type);
+        const sourceMeta = this.sourceMap?.get(item.type);
         const supportsDynamic = Boolean(sourceMeta?.dynamic);
         const roles = Array.isArray(item.roles) ? item.roles : [];
         let accessPreset = 'everyone';
@@ -2035,20 +2430,28 @@ export default class extends Controller {
             accessPreset = 'custom';
         }
         const attrs = item.attributes && typeof item.attributes === 'object' && !Array.isArray(item.attributes) ? item.attributes : {};
-        const relTokens = String(attrs.rel || '').split(/\s+/).filter(Boolean);
+        const relTokens = String(attrs.rel || '').split(/\s+/).filter(Boolean).map((t) => t.toLowerCase());
         const extra = item.extra && typeof item.extra === 'object' && !Array.isArray(item.extra) ? item.extra : {};
         const configuredExtra = this.extraFieldsValue && typeof this.extraFieldsValue === 'object' && !Array.isArray(this.extraFieldsValue) ? this.extraFieldsValue : {};
         const hasCustomDescriptionConfig = Object.hasOwn(configuredExtra, 'description');
         const configuredExtraEntries = Object.entries(configuredExtra).filter(
             ([fieldName]) => !(depth === 1 && BUILTIN_MEGA_EXTRA_KEYS.has(fieldName)),
         );
-        const hasConfiguredExtraValue = configuredExtraEntries.some(([k]) => Object.hasOwn(extra, k) && extra[k] !== undefined && extra[k] !== '' && extra[k] !== false);
+        const extraText = (v) => (v === null || v === undefined || v === false ? '' : String(v));
+        const hasNonEmptyExtra = (v) => extraText(v).trim() !== '';
+        const hasConfiguredExtraValue = configuredExtraEntries.some(([k]) => Object.hasOwn(extra, k) && extra[k] !== undefined && extra[k] !== null && extra[k] !== '' && extra[k] !== false);
         const hasAdvanced = this.preservedEditorSections?.has('advanced') || this.customRolesModeForId === item.id || roles.length > 0 || Boolean(
             item.visibleFrom || item.visibleUntil || item.hideOnMobile || item.hideOnDesktop
             || item.syncLabel || item.syncBadge || item.dynamic || item.visibilityExpression
-            || attrs.rel || attrs.title || extra.description || hasConfiguredExtraValue
+            || attrs.rel || attrs.title || extraText(extra.description) !== '' || hasConfiguredExtraValue
         );
-        const hasMegaConfig = this.preservedEditorSections?.has('mega') || Boolean(extra.megaColumns || extra.bannerImage || extra.bannerTitle || extra.bannerText || extra.bannerUrl || extra.bannerCta);
+        const hasMegaConfig = this.preservedEditorSections?.has('mega')
+            || hasNonEmptyExtra(extra.megaColumns)
+            || hasNonEmptyExtra(extra.bannerImage)
+            || hasNonEmptyExtra(extra.bannerTitle)
+            || hasNonEmptyExtra(extra.bannerText)
+            || hasNonEmptyExtra(extra.bannerUrl)
+            || hasNonEmptyExtra(extra.bannerCta);
 
         const extraFieldsHtml = configuredExtraEntries.map(([fieldName, cfg]) => {
             const label = cfg?.label || fieldName;
@@ -2067,12 +2470,13 @@ export default class extends Controller {
             }
             if (type === 'select' && cfg?.options && typeof cfg.options === 'object') {
                 const opts = Object.entries(cfg.options).map(([optVal, optLabel]) => `
-                    <option value="${this.escapeAttr(optVal)}" ${String(val ?? '') === String(optVal) ? 'selected' : ''}>${this.escapeHtml(optLabel)}</option>
+                    <option value="${this.escapeAttr(optVal)}" ${extraText(val) === String(optVal) ? 'selected' : ''}>${this.escapeHtml(optLabel)}</option>
                 `).join('');
+                const fid = this.editorFieldId(`extra_${fieldName}`);
                 return `
                     <div>
-                        <label class="lmb-label">${this.escapeHtml(label)}</label>
-                        <select class="lmb-select" data-extra-field="${this.escapeAttr(fieldName)}" data-extra-type="select">
+                        <label class="lmb-label" for="${this.escapeAttr(fid)}">${this.escapeHtml(label)}</label>
+                        <select id="${this.escapeAttr(fid)}" class="lmb-select" data-extra-field="${this.escapeAttr(fieldName)}" data-extra-type="select">
                             <option value="">—</option>
                             ${opts}
                         </select>
@@ -2083,30 +2487,32 @@ export default class extends Controller {
                 return this.renderMediaFieldHTML({
                     fieldName,
                     label,
-                    value: val ?? '',
+                    value: extraText(val),
                     placeholder: placeholder || this.t('placeholder_banner_image', 'https://... or /uploads/...'),
                 });
             }
             const inputType = type === 'color' ? 'color' : 'text';
             const inputModeAttr = type === 'url' ? ' inputmode="url" maxlength="2048"' : '';
-            const inputValue = type === 'color' ? this.toHexColorInputValue(val || '#4f46e5') : (val ?? '');
+            const inputValue = type === 'color' ? this.toHexColorInputValue(val || '#4f46e5') : extraText(val);
+            const fid = this.editorFieldId(`extra_${fieldName}`);
             return `
                 <div>
-                    <label class="lmb-label">${this.escapeHtml(label)}</label>
-                    <input class="lmb-input" type="${inputType}"${inputModeAttr} data-extra-field="${this.escapeAttr(fieldName)}" data-extra-type="${this.escapeAttr(type)}" placeholder="${this.escapeAttr(placeholder)}" value="${this.escapeAttr(inputValue)}" />
+                    <label class="lmb-label" for="${this.escapeAttr(fid)}">${this.escapeHtml(label)}</label>
+                    <input id="${this.escapeAttr(fid)}" class="lmb-input" type="${inputType}"${inputModeAttr} data-extra-field="${this.escapeAttr(fieldName)}" data-extra-type="${this.escapeAttr(type)}" placeholder="${this.escapeAttr(placeholder)}" value="${this.escapeAttr(inputValue)}" />
                 </div>
             `;
         }).join('');
 
         const iconPickerPopoverHtml = this.iconPickerOpen ? this.renderIconPickerPopoverHTML(item.icon || '') : '';
+        const fid = (k) => this.escapeAttr(this.editorFieldId(k));
 
         return `
             <div class="lmb-node-editor" data-editor-for="${this.escapeAttr(item.id)}">
                 ${isDivider ? `
                     <div class="lmb-editor-grid">
                         <div>
-                            <label class="lmb-label">${this.escapeHtml(this.t('field_css_class', 'CSS Sınıfı'))}</label>
-                            <input class="lmb-input" data-field="cssClass" value="${this.escapeAttr(item.cssClass || '')}" />
+                            <label class="lmb-label" for="${fid('divider_cssClass')}">${this.escapeHtml(this.t('field_css_class', 'CSS Sınıfı'))}</label>
+                            <input id="${fid('divider_cssClass')}" class="lmb-input" maxlength="255" data-field="cssClass" value="${this.escapeAttr(item.cssClass || '')}" />
                         </div>
                         <div style="display:flex;align-items:flex-end;gap:14px;padding-bottom:6px;flex-wrap:wrap;">
                             <label class="lmb-toggle"><input type="checkbox" data-field="hideOnMobile" ${item.hideOnMobile ? 'checked' : ''} /> ${this.escapeHtml(this.t('field_hide_mobile', 'Mobilde gizle'))}</label>
@@ -2116,17 +2522,17 @@ export default class extends Controller {
                 ` : `
                     <div class="lmb-editor-grid">
                         <div>
-                            <label class="lmb-label">${this.escapeHtml(this.t('field_label', 'Başlık'))}</label>
-                            <input class="lmb-input" data-field="label" value="${this.escapeAttr(item.label)}" />
+                            <label class="lmb-label" for="${fid('label')}">${this.escapeHtml(this.t('field_label', 'Başlık'))}</label>
+                            <input id="${fid('label')}" class="lmb-input" maxlength="255" data-field="label" value="${this.escapeAttr(item.label)}" />
                         </div>
                         ${!isHeading ? `
                             <div>
-                                <label class="lmb-label">${this.escapeHtml(this.t('field_url', 'URL'))}</label>
-                                <input class="lmb-input" type="text" inputmode="url" maxlength="2048" data-field="url" value="${this.escapeAttr(item.url || '')}" />
+                                <label class="lmb-label" for="${fid('url')}">${this.escapeHtml(this.t('field_url', 'URL'))}</label>
+                                <input id="${fid('url')}" class="lmb-input" type="text" inputmode="url" maxlength="2048" data-field="url" value="${this.escapeAttr(item.url ?? '')}" />
                             </div>
                             <div>
-                                <label class="lmb-label">${this.escapeHtml(this.t('field_target', 'Hedef'))}</label>
-                                <select class="lmb-select" data-field="target">
+                                <label class="lmb-label" for="${fid('target')}">${this.escapeHtml(this.t('field_target', 'Hedef'))}</label>
+                                <select id="${fid('target')}" class="lmb-select" data-field="target">
                                     <option value="_self" ${item.target === '_self' ? 'selected' : ''}>_self</option>
                                     <option value="_blank" ${item.target === '_blank' ? 'selected' : ''}>_blank</option>
                                     <option value="_parent" ${item.target === '_parent' ? 'selected' : ''}>_parent</option>
@@ -2135,10 +2541,10 @@ export default class extends Controller {
                             </div>
                         ` : ''}
                         <div>
-                            <label class="lmb-label">${this.escapeHtml(this.t('field_badge', 'Rozet'))}</label>
+                            <label class="lmb-label" for="${fid('badge')}">${this.escapeHtml(this.t('field_badge', 'Rozet'))}</label>
                             <div style="display:flex;gap:6px;align-items:center;">
-                                <input class="lmb-input" data-field="badge" value="${this.escapeAttr(item.badge || '')}" />
-                                <select class="lmb-select" style="width:118px;" data-field="badgeVariant">
+                                <input id="${fid('badge')}" class="lmb-input" maxlength="64" data-field="badge" value="${this.escapeAttr(item.badge ?? '')}" />
+                                <select class="lmb-select" style="width:118px;" data-field="badgeVariant" aria-label="${this.escapeAttr(this.t('field_badge', 'Rozet'))}">
                                     <option value="new" ${item.badgeVariant === 'new' ? 'selected' : ''}>${this.escapeHtml(this.t('badge_new', 'Yeni'))}</option>
                                     <option value="promo" ${item.badgeVariant === 'promo' ? 'selected' : ''}>${this.escapeHtml(this.t('badge_promo', 'İndirim'))}</option>
                                     <option value="info" ${item.badgeVariant === 'info' ? 'selected' : ''}>${this.escapeHtml(this.t('badge_info', 'Bilgi'))}</option>
@@ -2147,30 +2553,30 @@ export default class extends Controller {
                                     <option value="dark" ${item.badgeVariant === 'dark' ? 'selected' : ''}>${this.escapeHtml(this.t('badge_dark', 'Koyu'))}</option>
                                     <option value="custom" ${item.badgeVariant === 'custom' ? 'selected' : ''}>${this.escapeHtml(this.t('badge_custom', 'Özel Renk'))}</option>
                                 </select>
-                                <input class="lmb-input" type="color" style="width:38px;padding:2px;flex-shrink:0;" data-field="badgeColor" data-badge-color-input title="${this.escapeAttr(this.t('field_badge_color', 'Özel Rozet Rengi'))}" value="${this.escapeAttr(this.toHexColorInputValue(item.badgeColor || '#4f46e5'))}" ${item.badgeVariant === 'custom' ? '' : 'hidden'} />
+                                <input class="lmb-input" type="color" style="width:38px;padding:2px;flex-shrink:0;" data-field="badgeColor" data-badge-color-input title="${this.escapeAttr(this.t('field_badge_color', 'Özel Rozet Rengi'))}" aria-label="${this.escapeAttr(this.t('field_badge_color', 'Özel Rozet Rengi'))}" value="${this.escapeAttr(this.toHexColorInputValue(item.badgeColor || '#4f46e5'))}" ${item.badgeVariant === 'custom' ? '' : 'hidden'} />
                             </div>
                         </div>
                         <div class="lmb-icon-field-wrap">
-                            <label class="lmb-label">${this.escapeHtml(this.t('field_icon', 'İkon (UX Icon / CSS)'))}</label>
+                            <label class="lmb-label" for="${fid('icon')}">${this.escapeHtml(this.t('field_icon', 'İkon (UX Icon / CSS)'))}</label>
                             <div class="lmb-icon-input-row">
                                 <span class="lmb-icon-input-preview" data-icon-live-preview>${this.renderIconPreview(item.icon || '', 15) || this.svgIcon('sparkles', 14)}</span>
-                                <input class="lmb-input" data-field="icon" placeholder="lucide:home" value="${this.escapeAttr(item.icon || '')}" />
+                                <input id="${fid('icon')}" class="lmb-input" maxlength="100" data-field="icon" placeholder="lucide:home" value="${this.escapeAttr(item.icon || '')}" />
                                 <button class="lmb-btn lmb-btn-sm" type="button" data-toggle-icon-picker aria-expanded="${this.iconPickerOpen ? 'true' : 'false'}">${this.escapeHtml(this.t('pick_icon', 'İkon Seç'))}</button>
                                 <span data-icon-lock-slot>${this.renderIconLockStatusHTML(item.icon || '')}</span>
                             </div>
                             ${iconPickerPopoverHtml}
                         </div>
                         <div>
-                            <label class="lmb-label">${this.escapeHtml(this.t('field_css_class', 'CSS Sınıfı'))}</label>
-                            <input class="lmb-input" data-field="cssClass" value="${this.escapeAttr(item.cssClass || '')}" />
+                            <label class="lmb-label" for="${fid('cssClass')}">${this.escapeHtml(this.t('field_css_class', 'CSS Sınıfı'))}</label>
+                            <input id="${fid('cssClass')}" class="lmb-input" maxlength="255" data-field="cssClass" value="${this.escapeAttr(item.cssClass || '')}" />
                         </div>
                     </div>
                     <details class="lmb-editor-advanced" data-editor-section="advanced" ${hasAdvanced ? 'open' : ''}>
                         <summary>${this.escapeHtml(this.t('advanced_settings', 'Gelişmiş: Erişim, Zamanlama & SEO'))}</summary>
                         <div class="lmb-editor-grid" style="margin-top:10px;">
                             <div>
-                                <label class="lmb-label">${this.escapeHtml(this.t('field_access', 'Erişim / Rol'))}</label>
-                                <select class="lmb-select" data-access-preset>
+                                <label class="lmb-label" for="${fid('access')}">${this.escapeHtml(this.t('field_access', 'Erişim / Rol'))}</label>
+                                <select id="${fid('access')}" class="lmb-select" data-access-preset>
                                     <option value="everyone" ${accessPreset === 'everyone' ? 'selected' : ''}>${this.escapeHtml(this.t('access_everyone', 'Herkes'))}</option>
                                     <option value="auth" ${accessPreset === 'auth' ? 'selected' : ''}>${this.escapeHtml(this.t('access_auth', 'Sadece Üyeler'))}</option>
                                     <option value="guest" ${accessPreset === 'guest' ? 'selected' : ''}>${this.escapeHtml(this.t('access_guest', 'Sadece Misafirler'))}</option>
@@ -2179,42 +2585,42 @@ export default class extends Controller {
                                 </select>
                             </div>
                             <div data-custom-roles-wrap ${accessPreset === 'custom' ? '' : 'hidden'}>
-                                <label class="lmb-label">${this.escapeHtml(this.t('field_roles_custom', 'Özel Roller (virgülle)'))}</label>
-                                <input class="lmb-input" data-custom-roles placeholder="${this.escapeAttr(this.t('placeholder_roles_custom', 'ROLE_EDITOR, ROLE_VIP'))}" value="${this.escapeAttr(roles.join(', '))}" />
+                                <label class="lmb-label" for="${fid('customRoles')}">${this.escapeHtml(this.t('field_roles_custom', 'Özel Roller (virgülle)'))}</label>
+                                <input id="${fid('customRoles')}" class="lmb-input" data-custom-roles placeholder="${this.escapeAttr(this.t('placeholder_roles_custom', 'ROLE_EDITOR, ROLE_VIP'))}" value="${this.escapeAttr(roles.join(', '))}" />
                             </div>
                             <div>
-                                <label class="lmb-label">${this.escapeHtml(this.t('field_visible_from', 'Yayın Başlangıcı'))}</label>
-                                <input class="lmb-input" type="datetime-local" data-field="visibleFrom" value="${this.escapeAttr(this.toDateTimeLocalValue(item.visibleFrom))}" />
+                                <label class="lmb-label" for="${fid('visibleFrom')}">${this.escapeHtml(this.t('field_visible_from', 'Yayın Başlangıcı'))}</label>
+                                <input id="${fid('visibleFrom')}" class="lmb-input" type="datetime-local" data-field="visibleFrom" value="${this.escapeAttr(this.toDateTimeLocalValue(item.visibleFrom))}" />
                             </div>
                             <div>
-                                <label class="lmb-label">${this.escapeHtml(this.t('field_visible_until', 'Yayın Bitişi'))}</label>
-                                <input class="lmb-input" type="datetime-local" data-field="visibleUntil" value="${this.escapeAttr(this.toDateTimeLocalValue(item.visibleUntil))}" />
+                                <label class="lmb-label" for="${fid('visibleUntil')}">${this.escapeHtml(this.t('field_visible_until', 'Yayın Bitişi'))}</label>
+                                <input id="${fid('visibleUntil')}" class="lmb-input" type="datetime-local" data-field="visibleUntil" value="${this.escapeAttr(this.toDateTimeLocalValue(item.visibleUntil, true))}" />
                             </div>
                             ${!hasCustomDescriptionConfig ? `
                                 <div>
-                                    <label class="lmb-label">${this.escapeHtml(this.t('field_description', 'Alt Açıklama (Mega Menü)'))}</label>
-                                    <input class="lmb-input" data-extra-field="description" value="${this.escapeAttr(extra.description || '')}" />
+                                    <label class="lmb-label" for="${fid('description')}">${this.escapeHtml(this.t('field_description', 'Alt Açıklama (Mega Menü)'))}</label>
+                                    <input id="${fid('description')}" class="lmb-input" data-extra-field="description" value="${this.escapeAttr(extraText(extra.description))}" />
                                 </div>
                             ` : ''}
                             ${!isHeading ? `
                                 <div>
-                                    <label class="lmb-label">${this.escapeHtml(this.t('field_title_attr', 'Link Title (Tooltip)'))}</label>
-                                    <input class="lmb-input" data-attr-field="title" value="${this.escapeAttr(attrs.title || '')}" />
+                                    <label class="lmb-label" for="${fid('titleAttr')}">${this.escapeHtml(this.t('field_title_attr', 'Link Title (Tooltip)'))}</label>
+                                    <input id="${fid('titleAttr')}" class="lmb-input" maxlength="512" data-attr-field="title" value="${this.escapeAttr(attrs.title || '')}" />
                                 </div>
                             ` : ''}
                             ${extraFieldsHtml}
                             ${this.expressionEnabledValue ? `
                                 <div style="grid-column:1 / -1;">
-                                    <label class="lmb-label">${this.escapeHtml(this.t('field_expression', 'Görünürlük İfadesi (Expression)'))}</label>
-                                    <input class="lmb-input" data-field="visibilityExpression" placeholder="is_granted('ROLE_VIP') and locale == 'tr'" value="${this.escapeAttr(item.visibilityExpression || '')}" />
+                                    <label class="lmb-label" for="${fid('visibilityExpression')}">${this.escapeHtml(this.t('field_expression', 'Görünürlük İfadesi (Expression)'))}</label>
+                                    <input id="${fid('visibilityExpression')}" class="lmb-input" maxlength="255" data-field="visibilityExpression" placeholder="is_granted('ROLE_VIP') and locale == 'tr'" value="${this.escapeAttr(item.visibilityExpression || '')}" />
                                 </div>
                             ` : ''}
                             <div style="grid-column:1 / -1;">
                                 <div class="lmb-rel-checks">
                                     <label class="lmb-toggle"><input type="checkbox" data-field="hideOnMobile" ${item.hideOnMobile ? 'checked' : ''} /> ${this.escapeHtml(this.t('field_hide_mobile', 'Mobilde gizle'))}</label>
                                     <label class="lmb-toggle"><input type="checkbox" data-field="hideOnDesktop" ${item.hideOnDesktop ? 'checked' : ''} /> ${this.escapeHtml(this.t('field_hide_desktop', 'Masaüstünde gizle'))}</label>
-                                    ${item.entityId ? `<label class="lmb-toggle"><input type="checkbox" data-field="syncLabel" ${item.syncLabel ? 'checked' : ''} /> ${this.escapeHtml(this.t('field_sync_label', 'Başlığı kaynaktan otomatik eşitle'))}</label>` : ''}
-                                    ${item.entityId ? `<label class="lmb-toggle"><input type="checkbox" data-field="syncBadge" ${item.syncBadge ? 'checked' : ''} /> ${this.escapeHtml(this.t('field_sync_badge', 'Rozeti kaynaktan otomatik eşitle'))}</label>` : ''}
+                                    ${item.entityId !== null && item.entityId !== undefined && item.entityId !== '' ? `<label class="lmb-toggle"><input type="checkbox" data-field="syncLabel" ${item.syncLabel ? 'checked' : ''} /> ${this.escapeHtml(this.t('field_sync_label', 'Başlığı kaynaktan otomatik eşitle'))}</label>` : ''}
+                                    ${item.entityId !== null && item.entityId !== undefined && item.entityId !== '' ? `<label class="lmb-toggle"><input type="checkbox" data-field="syncBadge" ${item.syncBadge ? 'checked' : ''} /> ${this.escapeHtml(this.t('field_sync_badge', 'Rozeti kaynaktan otomatik eşitle'))}</label>` : ''}
                                     ${supportsDynamic ? `<label class="lmb-toggle"><input type="checkbox" data-field="dynamic" ${item.dynamic ? 'checked' : ''} /> ${this.escapeHtml(this.t('field_dynamic', 'Alt öğeleri kaynaktan canlı doldur'))}</label>` : ''}
                                     ${supportsDynamic && item.dynamic && this.dynamicUrlTemplateValue ? `<button class="lmb-btn lmb-btn-sm" type="button" data-node-action="detach-dynamic" data-id="${this.escapeAttr(item.id)}">${this.svgIcon('git-branch', 12)} ${this.escapeHtml(this.t('detach_dynamic', 'Statik Öğelere Dönüştür'))}</button>` : ''}
                                 </div>
@@ -2236,8 +2642,8 @@ export default class extends Controller {
                             <summary>${this.escapeHtml(this.t('mega_settings', 'Mega Menü: Sütun & Promosyon Banner'))}</summary>
                             <div class="lmb-editor-grid" style="margin-top:10px;">
                                 <div>
-                                    <label class="lmb-label">${this.escapeHtml(this.t('field_mega_columns', 'Sütun Sayısı'))}</label>
-                                    <select class="lmb-select" data-extra-field="megaColumns" data-extra-type="select">
+                                    <label class="lmb-label" for="${fid('megaColumns')}">${this.escapeHtml(this.t('field_mega_columns', 'Sütun Sayısı'))}</label>
+                                    <select id="${fid('megaColumns')}" class="lmb-select" data-extra-field="megaColumns" data-extra-type="select">
                                         <option value="" ${!extra.megaColumns ? 'selected' : ''}>${this.escapeHtml(this.t('mega_cols_auto', 'Otomatik'))}</option>
                                         <option value="2" ${String(extra.megaColumns || '') === '2' ? 'selected' : ''}>2</option>
                                         <option value="3" ${String(extra.megaColumns || '') === '3' ? 'selected' : ''}>3</option>
@@ -2247,24 +2653,25 @@ export default class extends Controller {
                                 ${this.renderMediaFieldHTML({
                                     fieldName: 'bannerImage',
                                     label: this.t('field_banner_image', 'Banner Görsel URL'),
-                                    value: extra.bannerImage || '',
+                                    value: extraText(extra.bannerImage),
                                     placeholder: this.t('placeholder_banner_image', 'https://... or /uploads/...'),
+                                    inputId: this.editorFieldId('bannerImage'),
                                 })}
                                 <div>
-                                    <label class="lmb-label">${this.escapeHtml(this.t('field_banner_title', 'Banner Başlığı'))}</label>
-                                    <input class="lmb-input" data-extra-field="bannerTitle" value="${this.escapeAttr(extra.bannerTitle || '')}" />
+                                    <label class="lmb-label" for="${fid('bannerTitle')}">${this.escapeHtml(this.t('field_banner_title', 'Banner Başlığı'))}</label>
+                                    <input id="${fid('bannerTitle')}" class="lmb-input" data-extra-field="bannerTitle" value="${this.escapeAttr(extraText(extra.bannerTitle))}" />
                                 </div>
                                 <div>
-                                    <label class="lmb-label">${this.escapeHtml(this.t('field_banner_text', 'Banner Kısa Metin'))}</label>
-                                    <input class="lmb-input" data-extra-field="bannerText" value="${this.escapeAttr(extra.bannerText || '')}" />
+                                    <label class="lmb-label" for="${fid('bannerText')}">${this.escapeHtml(this.t('field_banner_text', 'Banner Kısa Metin'))}</label>
+                                    <input id="${fid('bannerText')}" class="lmb-input" data-extra-field="bannerText" value="${this.escapeAttr(extraText(extra.bannerText))}" />
                                 </div>
                                 <div>
-                                    <label class="lmb-label">${this.escapeHtml(this.t('field_banner_url', 'Banner Link URL'))}</label>
-                                    <input class="lmb-input" type="text" inputmode="url" maxlength="2048" data-extra-field="bannerUrl" placeholder="${this.escapeAttr(this.t('placeholder_banner_url', '/campaigns'))}" value="${this.escapeAttr(extra.bannerUrl || '')}" />
+                                    <label class="lmb-label" for="${fid('bannerUrl')}">${this.escapeHtml(this.t('field_banner_url', 'Banner Link URL'))}</label>
+                                    <input id="${fid('bannerUrl')}" class="lmb-input" type="text" inputmode="url" maxlength="2048" data-extra-field="bannerUrl" placeholder="${this.escapeAttr(this.t('placeholder_banner_url', '/campaigns'))}" value="${this.escapeAttr(extraText(extra.bannerUrl))}" />
                                 </div>
                                 <div>
-                                    <label class="lmb-label">${this.escapeHtml(this.t('field_banner_cta', 'Banner Buton Metni'))}</label>
-                                    <input class="lmb-input" data-extra-field="bannerCta" placeholder="${this.escapeAttr(this.t('placeholder_banner_cta', 'Explore'))}" value="${this.escapeAttr(extra.bannerCta || '')}" />
+                                    <label class="lmb-label" for="${fid('bannerCta')}">${this.escapeHtml(this.t('field_banner_cta', 'Banner Buton Metni'))}</label>
+                                    <input id="${fid('bannerCta')}" class="lmb-input" data-extra-field="bannerCta" placeholder="${this.escapeAttr(this.t('placeholder_banner_cta', 'Explore'))}" value="${this.escapeAttr(extraText(extra.bannerCta))}" />
                                 </div>
                             </div>
                         </details>
@@ -2276,7 +2683,7 @@ export default class extends Controller {
                     <button class="lmb-btn lmb-btn-sm" data-node-action="move-up" data-id="${this.escapeAttr(item.id)}" type="button" ${navState.isFirst ? 'disabled' : ''}>${this.svgIcon('arrow-up', 13)} ${this.escapeHtml(this.t('move_up', 'Yukarı'))}</button>
                     <button class="lmb-btn lmb-btn-sm" data-node-action="move-down" data-id="${this.escapeAttr(item.id)}" type="button" ${navState.isLast ? 'disabled' : ''}>${this.svgIcon('arrow-down', 13)} ${this.escapeHtml(this.t('move_down', 'Aşağı'))}</button>
                     <button class="lmb-btn lmb-btn-sm" data-node-action="outdent" data-id="${this.escapeAttr(item.id)}" type="button" title="${this.escapeAttr(this.t('outdent', 'Üst seviyeye çıkar'))}" aria-label="${this.escapeAttr(this.t('outdent', 'Üst seviyeye çıkar'))}" ${!navState.canOutdent ? 'disabled' : ''}>${this.svgIcon('outdent', 13)}</button>
-                    <button class="lmb-btn lmb-btn-sm" data-node-action="indent" data-id="${this.escapeAttr(item.id)}" type="button" title="${this.escapeAttr(this.t('place_inside', 'Alt öğe yap'))}" aria-label="${this.escapeAttr(this.t('place_inside', 'Alt öğe yap'))}" ${!navState.canIndent ? 'disabled' : ''}>${this.svgIcon('indent', 13)}</button>
+                    <button class="lmb-btn lmb-btn-sm" data-node-action="indent" data-id="${this.escapeAttr(item.id)}" type="button" title="${this.escapeAttr(this.t('indent', 'Alt öğe yap'))}" aria-label="${this.escapeAttr(this.t('indent', 'Alt öğe yap'))}" ${!navState.canIndent ? 'disabled' : ''}>${this.svgIcon('indent', 13)}</button>
                     <button class="lmb-btn lmb-btn-sm" data-node-action="open-move-modal" data-id="${this.escapeAttr(item.id)}" type="button">${this.svgIcon('move', 13)} ${this.escapeHtml(this.t('move_to', 'Konuma taşı...'))}</button>
                 </div>
                 <div class="lmb-editor-footer">
@@ -2286,108 +2693,168 @@ export default class extends Controller {
                     </label>
                     <div style="display:flex;gap:6px;">
                         <button class="lmb-btn lmb-btn-sm" data-node-action="duplicate" data-id="${this.escapeAttr(item.id)}" type="button">${this.escapeHtml(this.t('duplicate', 'Kopyala'))}</button>
-                        <button class="lmb-btn lmb-btn-sm lmb-btn-primary" data-node-action="close-edit" type="button">${this.escapeHtml(this.t('done', 'Tamam'))}</button>
+                        <button class="lmb-btn lmb-btn-sm lmb-btn-primary" data-node-action="close-edit" data-id="${this.escapeAttr(item.id)}" type="button">${this.escapeHtml(this.t('done', 'Tamam'))}</button>
                     </div>
                 </div>
             </div>
         `;
     }
 
+    onTreeRootClick(e) {
+        const placeBtn = e.target?.closest?.('[data-place-target]');
+        if (placeBtn && this.treeRootTarget.contains(placeBtn)) {
+            if (placeBtn.disabled || placeBtn.getAttribute('aria-disabled') === 'true') {
+                return;
+            }
+            e.stopPropagation();
+            this.closeContextMenu();
+            this.closeMenuSwitcher();
+            if (!this.movingNodeId) {
+                return;
+            }
+            const targetId = placeBtn.dataset.placeTarget;
+            const pos = placeBtn.dataset.placePos;
+            this.moveNodeRelativeTo(this.movingNodeId, targetId, pos);
+            return;
+        }
+
+        const el = e.target?.closest?.('[data-node-action]');
+        if (!el || !this.treeRootTarget.contains(el)) {
+            return;
+        }
+        if (el.disabled || el.getAttribute('aria-disabled') === 'true') {
+            return;
+        }
+        e.stopPropagation();
+        this.closeContextMenu();
+        this.closeMenuSwitcher();
+        const action = el.dataset.nodeAction;
+        const id = el.dataset.id;
+        if (this.movingNodeId !== null && action !== 'cancel-move' && action !== 'collapse') {
+            return;
+        }
+
+        if (action === 'toggle-edit') {
+            this.closeIconPickerState();
+            this.editorFieldHistoryKey = null;
+            this.customRolesModeForId = null;
+            const opening = this.openEditorId !== id;
+            this.openEditorId = opening ? id : null;
+            this.renderTree(false);
+            if (opening) {
+                this.restoreTreeFocus(id, `[data-editor-for="${this.escapeSelector(id)}"] [data-field="label"], [data-editor-for="${this.escapeSelector(id)}"] [data-field="cssClass"]`);
+            } else {
+                this.restoreTreeFocus(id, `button[data-node-action="toggle-edit"][data-id="${this.escapeSelector(id)}"]`);
+            }
+        } else if (action === 'close-edit') {
+            const closedId = id || this.openEditorId;
+            this.closeIconPickerState();
+            this.editorFieldHistoryKey = null;
+            this.customRolesModeForId = null;
+            this.openEditorId = null;
+            this.renderTree(false);
+            if (closedId) {
+                this.restoreTreeFocus(closedId, `button[data-node-action="toggle-edit"][data-id="${this.escapeSelector(closedId)}"]`);
+            }
+        } else if (action === 'detach-dynamic') {
+            this.detachDynamicNode(id, el);
+        } else if (action === 'collapse') {
+            if (this.lastFilterState !== null) {
+                return;
+            }
+            if (this.collapsedIds.has(id)) {
+                this.collapsedIds.delete(id);
+            } else {
+                this.collapsedIds.add(id);
+            }
+            this.renderTree(false);
+            this.restoreTreeFocus(id, `[data-node-action="collapse"][data-id="${this.escapeSelector(id)}"]`);
+        } else if (action === 'delete') {
+            const ctx = this.findNodeContext(id);
+            if (!ctx) {
+                return;
+            }
+            const nextSiblingId = ctx.list[ctx.index + 1]?.id || ctx.list[ctx.index - 1]?.id || ctx.parent?.id || null;
+            this.pushHistory();
+            ctx.list.splice(ctx.index, 1);
+            if (this.openEditorId && !this.findNodeContext(this.openEditorId)) {
+                this.openEditorId = null;
+                this.customRolesModeForId = null;
+                this.closeIconPickerState();
+            }
+            this.renderTree();
+            this.restoreTreeFocus(nextSiblingId);
+        } else if (action === 'duplicate') {
+            this.duplicateNodeById(id);
+        } else if (action === 'indent') {
+            this.indentNode(id);
+        } else if (action === 'outdent') {
+            this.outdentNode(id);
+        } else if (action === 'start-move') {
+            this.startMoveMode(id);
+        } else if (action === 'cancel-move') {
+            this.cancelMoveMode();
+        } else if (action === 'open-move-modal') {
+            this.openMoveModal(id);
+        } else if (action === 'move-root-top') {
+            this.moveNodeToRootEdge(id, 'top');
+        } else if (action === 'move-root-bottom') {
+            this.moveNodeToRootEdge(id, 'bottom');
+        } else if (action === 'move-up') {
+            this.moveSibling(id, -1);
+        } else if (action === 'move-down') {
+            this.moveSibling(id, 1);
+        }
+    }
+
+    onTreeRootChange(e) {
+        const cb = e.target?.closest?.('[data-bulk-check]');
+        if (!cb || !this.treeRootTarget.contains(cb)) {
+            return;
+        }
+        e.stopPropagation();
+        const id = cb.dataset.bulkCheck;
+        if (cb.checked) {
+            this.selectedIds.add(id);
+        } else {
+            this.selectedIds.delete(id);
+        }
+        const card = this.treeRootTarget.querySelector(`[data-card-id="${this.escapeSelector(id)}"]`);
+        if (card) {
+            card.classList.toggle('is-bulk-selected', cb.checked);
+        }
+        this.renderBulkBar();
+    }
+
+    onTreeRootPointerDown(e) {
+        const handle = e.target?.closest?.('[data-drag-handle]');
+        if (!handle || !this.treeRootTarget.contains(handle)) {
+            return;
+        }
+        this.onPointerDown(e, handle);
+    }
+
+    onTreeRootContextMenu(e) {
+        if (this.movingNodeId !== null) {
+            return;
+        }
+        const card = e.target?.closest?.('.lmb-node-card');
+        if (!card || !this.treeRootTarget.contains(card) || e.target?.closest?.('.lmb-node-editor')) {
+            return;
+        }
+        e.preventDefault();
+        if (this.dragState) {
+            this.cancelDrag();
+            return;
+        }
+        this.openContextMenu(card.dataset.cardId, e.clientX, e.clientY);
+    }
+
     bindTreeEvents() {
+        if (!this.hasTreeRootTarget) {
+            return;
+        }
         const root = this.treeRootTarget;
-
-        root.querySelectorAll('[data-node-action]').forEach((el) => {
-            el.addEventListener('click', (e) => {
-                e.stopPropagation();
-                const action = el.dataset.nodeAction;
-                const id = el.dataset.id;
-
-                if (action === 'toggle-edit') {
-                    this.closeIconPickerState();
-                    this.editorFieldHistoryKey = null;
-                    this.customRolesModeForId = null;
-                    this.openEditorId = this.openEditorId === id ? null : id;
-                    this.renderTree(false);
-                } else if (action === 'close-edit') {
-                    this.closeIconPickerState();
-                    this.editorFieldHistoryKey = null;
-                    this.customRolesModeForId = null;
-                    this.openEditorId = null;
-                    this.renderTree(false);
-                } else if (action === 'detach-dynamic') {
-                    this.detachDynamicNode(id);
-                } else if (action === 'collapse') {
-                    if (this.collapsedIds.has(id)) {
-                        this.collapsedIds.delete(id);
-                    } else {
-                        this.collapsedIds.add(id);
-                    }
-                    this.renderTree(false);
-                } else if (action === 'delete') {
-                    const ctx = this.findNodeContext(id);
-                    if (!ctx) {
-                        return;
-                    }
-                    this.pushHistory();
-                    ctx.list.splice(ctx.index, 1);
-                    if (this.openEditorId && !this.findNodeContext(this.openEditorId)) {
-                        this.openEditorId = null;
-                        this.customRolesModeForId = null;
-                        this.closeIconPickerState();
-                    }
-                    this.renderTree();
-                } else if (action === 'duplicate') {
-                    this.duplicateNodeById(id);
-                } else if (action === 'indent') {
-                    this.indentNode(id);
-                } else if (action === 'outdent') {
-                    this.outdentNode(id);
-                } else if (action === 'start-move') {
-                    this.startMoveMode(id);
-                } else if (action === 'cancel-move') {
-                    this.cancelMoveMode();
-                } else if (action === 'open-move-modal') {
-                    this.openMoveModal(id);
-                } else if (action === 'move-root-top') {
-                    this.moveNodeToRootEdge(id, 'top');
-                } else if (action === 'move-root-bottom') {
-                    this.moveNodeToRootEdge(id, 'bottom');
-                } else if (action === 'move-up') {
-                    this.moveSibling(id, -1);
-                } else if (action === 'move-down') {
-                    this.moveSibling(id, 1);
-                }
-            });
-        });
-
-        root.querySelectorAll('[data-place-target]').forEach((btn) => {
-            btn.addEventListener('click', (e) => {
-                e.stopPropagation();
-                if (!this.movingNodeId) {
-                    return;
-                }
-                const targetId = btn.dataset.placeTarget;
-                const pos = btn.dataset.placePos;
-                this.moveNodeRelativeTo(this.movingNodeId, targetId, pos);
-            });
-        });
-
-        root.querySelectorAll('[data-bulk-check]').forEach((cb) => {
-            cb.addEventListener('change', (e) => {
-                e.stopPropagation();
-                const id = cb.dataset.bulkCheck;
-                if (cb.checked) {
-                    this.selectedIds.add(id);
-                } else {
-                    this.selectedIds.delete(id);
-                }
-                const card = root.querySelector(`[data-card-id="${this.escapeSelector(id)}"]`);
-                if (card) {
-                    card.classList.toggle('is-bulk-selected', cb.checked);
-                }
-                this.renderBulkBar();
-            });
-        });
 
         const editor = root.querySelector('.lmb-node-editor');
         if (editor) {
@@ -2418,19 +2885,64 @@ export default class extends Controller {
                             const rawUrl = String(input.value || '').trim();
                             if (rawUrl !== '' && !this.isSafeUrl(rawUrl)) {
                                 input.classList.add('is-invalid');
+                                input.setAttribute('aria-invalid', 'true');
                                 this.showToast(this.t('unsafe_url', 'Geçersiz URL protokolü'));
                                 return;
                             }
                             input.classList.remove('is-invalid');
+                            input.removeAttribute('aria-invalid');
+                        } else if (field === 'label') {
+                            const rawLabel = String(input.value || '');
+                            if ((ctx.node.type !== 'divider' && rawLabel.trim() === '') || /[\x00-\x1F\x7F]/.test(rawLabel)) {
+                                input.classList.add('is-invalid');
+                                input.setAttribute('aria-invalid', 'true');
+                                return;
+                            }
+                            input.classList.remove('is-invalid');
+                            input.removeAttribute('aria-invalid');
+                        } else if (field === 'badge') {
+                            if (/[\x00-\x1F\x7F]/.test(String(input.value || ''))) {
+                                input.classList.add('is-invalid');
+                                input.setAttribute('aria-invalid', 'true');
+                                return;
+                            }
+                            input.classList.remove('is-invalid');
+                            input.removeAttribute('aria-invalid');
+                        } else if (field === 'cssClass') {
+                            const rawCss = String(input.value || '').trim();
+                            if (rawCss !== '' && !/^[a-zA-Z0-9_\- :\/\[\]]+$/.test(rawCss)) {
+                                input.classList.add('is-invalid');
+                                input.setAttribute('aria-invalid', 'true');
+                                return;
+                            }
+                            input.classList.remove('is-invalid');
+                            input.removeAttribute('aria-invalid');
+                        } else if (field === 'icon') {
+                            const rawIcon = String(input.value || '').trim();
+                            if (rawIcon !== '' && (rawIcon.includes('..') || !/^[a-zA-Z0-9:_\- \.]+$/.test(rawIcon))) {
+                                input.classList.add('is-invalid');
+                                input.setAttribute('aria-invalid', 'true');
+                                return;
+                            }
+                            input.classList.remove('is-invalid');
+                            input.removeAttribute('aria-invalid');
                         }
+                        let normalizedSiblingSchedule = undefined;
+                        let siblingScheduleField = null;
                         if (field === 'visibleFrom' || field === 'visibleUntil') {
-                            const nextFrom = field === 'visibleFrom' ? (input.value || null) : ctx.node.visibleFrom;
-                            const nextUntil = field === 'visibleUntil' ? (input.value || null) : ctx.node.visibleUntil;
+                            const tzSuffixRe = /(?:Z|[+-]\d{2}:\d{2})$/i;
+                            siblingScheduleField = field === 'visibleFrom' ? 'visibleUntil' : 'visibleFrom';
+                            const rawSibling = ctx.node[siblingScheduleField];
+                            normalizedSiblingSchedule = typeof rawSibling === 'string' && tzSuffixRe.test(rawSibling.trim())
+                                ? (this.toDateTimeLocalValue(rawSibling, siblingScheduleField === 'visibleUntil') || null)
+                                : rawSibling;
+                            const nextFrom = field === 'visibleFrom' ? (input.value || null) : normalizedSiblingSchedule;
+                            const nextUntil = field === 'visibleUntil' ? (input.value || null) : normalizedSiblingSchedule;
                             const dFrom = this.parseScheduleDate(nextFrom);
-                            const dUntil = this.parseScheduleDate(nextUntil);
+                            const dUntil = this.parseScheduleDate(nextUntil, true);
                             if (dFrom && dUntil && dFrom > dUntil) {
                                 this.showToast(this.t('invalid_schedule', 'Yayın başlangıcı bitiş tarihinden sonra olamaz'));
-                                input.value = this.toDateTimeLocalValue(ctx.node[field]);
+                                input.value = this.toDateTimeLocalValue(ctx.node[field], field === 'visibleUntil');
                                 return;
                             }
                         }
@@ -2438,6 +2950,9 @@ export default class extends Controller {
                         recordFieldHistory(field, evt === 'change');
                         if (field === 'visibleFrom' || field === 'visibleUntil' || field === 'visibilityExpression' || field === 'badgeColor') {
                             ctx.node[field] = input.value ? input.value : null;
+                            if (siblingScheduleField && normalizedSiblingSchedule !== ctx.node[siblingScheduleField]) {
+                                ctx.node[siblingScheduleField] = normalizedSiblingSchedule;
+                            }
                         } else {
                             ctx.node[field] = input.type === 'checkbox' ? input.checked : input.value;
                         }
@@ -2510,19 +3025,33 @@ export default class extends Controller {
                                 const refocusField = field;
                                 this.renderTree();
                                 this.scheduleFocus(() => {
-                                    if (this.hasTreeRootTarget) {
-                                        this.treeRootTarget.querySelector(`.lmb-node-editor[data-editor-for="${this.escapeSelector(id)}"] [data-field="${this.escapeSelector(refocusField)}"]`)?.focus();
+                                    const refocusEl = this.hasTreeRootTarget
+                                        ? this.treeRootTarget.querySelector(`.lmb-node-editor[data-editor-for="${this.escapeSelector(id)}"] [data-field="${this.escapeSelector(refocusField)}"]`)
+                                        : null;
+                                    if (refocusEl) {
+                                        refocusEl.focus();
+                                    } else {
+                                        this.restoreTreeFocus(id);
                                     }
                                 });
                                 return;
                             }
                         }
                         this.updateMetaUI();
-                        this.scheduleHiddenInputSync();
+                        if (evt === 'change') {
+                            this.syncHiddenInput();
+                        } else {
+                            this.scheduleHiddenInputSync();
+                        }
                     });
 
                     if (evt === 'input') {
                         input.addEventListener('blur', () => {
+                            if (input.classList.contains('is-invalid')) {
+                                input.value = String(ctx.node[input.dataset.field] ?? '');
+                                input.classList.remove('is-invalid');
+                                input.removeAttribute('aria-invalid');
+                            }
                             this.editorFieldHistoryKey = null;
                             this.flushPendingSync();
                             if (input.dataset.field === 'label') {
@@ -2554,6 +3083,8 @@ export default class extends Controller {
                                 this.treeRootTarget.querySelector('[data-icon-search]')?.focus();
                             }
                         });
+                    } else {
+                        this.restoreTreeFocus(id, `[data-editor-for="${this.escapeSelector(id)}"] [data-toggle-icon-picker]`);
                     }
                 });
 
@@ -2585,6 +3116,7 @@ export default class extends Controller {
                     ctx.node.icon = null;
                     this.closeIconPickerState();
                     this.renderTree();
+                    this.restoreTreeFocus(id, `[data-editor-for="${this.escapeSelector(id)}"] [data-toggle-icon-picker]`);
                 });
 
                 const accessSelect = editor.querySelector('[data-access-preset]');
@@ -2607,7 +3139,7 @@ export default class extends Controller {
                         } else if (preset === 'admin') {
                             ctx.node.roles = ['ROLE_ADMIN'];
                         } else if (preset === 'custom' && customRolesInput) {
-                            const parsed = customRolesInput.value.split(',').map((r) => r.trim().toUpperCase()).filter((r) => /^[A-Z][A-Z0-9_]{1,63}$/.test(r));
+                            const parsed = customRolesInput.value.split(',').map((r) => r.trim().toUpperCase()).filter((r) => /^[A-Z][A-Z0-9_]{1,63}$/.test(r)).slice(0, 20);
                             ctx.node.roles = parsed;
                         }
                         if (customRolesInput && preset !== 'custom') {
@@ -2656,7 +3188,8 @@ export default class extends Controller {
                         if (!key || FORBIDDEN_MAP_KEYS.has(key.toLowerCase())) {
                             return;
                         }
-                        if ((key === 'bannerUrl' || key === 'bannerImage' || extraType === 'url' || extraType === 'image') && String(input.value || '').trim() !== '') {
+                        const isUrlOrImage = key === 'bannerUrl' || key === 'bannerImage' || extraType === 'url' || extraType === 'image';
+                        if (isUrlOrImage && String(input.value || '').trim() !== '') {
                             const isImageField = key === 'bannerImage' || extraType === 'image';
                             const urlValid = this.isSafeUrl(input.value, {
                                 allowRelative: true,
@@ -2665,12 +3198,15 @@ export default class extends Controller {
                             });
                             if (!urlValid) {
                                 input.classList.add('is-invalid');
+                                input.setAttribute('aria-invalid', 'true');
                                 this.showToast(this.t('unsafe_url', 'Geçersiz URL protokolü'));
                                 return;
                             }
                             input.classList.remove('is-invalid');
+                            input.removeAttribute('aria-invalid');
                         } else {
                             input.classList.remove('is-invalid');
+                            input.removeAttribute('aria-invalid');
                         }
                         recordFieldHistory(`extra:${key}`, evt === 'change');
                         ctx.node.extra = ctx.node.extra && typeof ctx.node.extra === 'object' && !Array.isArray(ctx.node.extra) ? ctx.node.extra : {};
@@ -2683,16 +3219,27 @@ export default class extends Controller {
                         } else if (String(input.value || '').trim() === '') {
                             delete ctx.node.extra[key];
                         } else {
-                            ctx.node.extra[key] = input.value;
+                            ctx.node.extra[key] = isUrlOrImage ? String(input.value).trim() : input.value;
                         }
                         if (key === 'bannerImage' || extraType === 'image') {
-                            this.refreshMediaFieldPreview(editor, key, String(ctx.node.extra[key] || ''));
+                            this.refreshMediaFieldPreview(editor, key, ctx.node.extra[key] ?? '');
                         }
                         this.updateMetaUI();
-                        this.scheduleHiddenInputSync();
+                        if (evt === 'change') {
+                            this.syncHiddenInput();
+                        } else {
+                            this.scheduleHiddenInputSync();
+                        }
                     });
                     if (evt === 'input') {
                         input.addEventListener('blur', () => {
+                            if (input.classList.contains('is-invalid')) {
+                                const key = input.dataset.extraField;
+                                const savedVal = key && ctx.node.extra ? ctx.node.extra[key] : '';
+                                input.value = savedVal === null || savedVal === undefined || savedVal === false ? '' : String(savedVal);
+                                input.classList.remove('is-invalid');
+                                input.removeAttribute('aria-invalid');
+                            }
                             this.editorFieldHistoryKey = null;
                             this.flushPendingSync();
                         });
@@ -2727,6 +3274,7 @@ export default class extends Controller {
                         if (targetInput) {
                             targetInput.value = '';
                             targetInput.classList.remove('is-invalid');
+                            targetInput.removeAttribute('aria-invalid');
                         }
                         this.refreshMediaFieldPreview(editor, fieldKey, '');
                         this.updateMetaUI();
@@ -2760,7 +3308,12 @@ export default class extends Controller {
                     cb.addEventListener('change', () => {
                         this.pushHistory();
                         ctx.node.attributes = ctx.node.attributes && typeof ctx.node.attributes === 'object' && !Array.isArray(ctx.node.attributes) ? ctx.node.attributes : {};
-                        const tokens = Array.from(editor.querySelectorAll('[data-rel-token]:checked')).map((el) => el.dataset.relToken);
+                        const managed = new Set(['nofollow', 'sponsored', 'ugc']);
+                        const kept = String(ctx.node.attributes.rel || '')
+                            .split(/\s+/)
+                            .filter((t) => t && !managed.has(t.toLowerCase()));
+                        const checkedSeo = Array.from(editor.querySelectorAll('[data-rel-token]:checked')).map((el) => el.dataset.relToken);
+                        const tokens = [...kept, ...checkedSeo];
                         if (tokens.length === 0) {
                             delete ctx.node.attributes.rel;
                         } else {
@@ -2772,40 +3325,33 @@ export default class extends Controller {
                 });
             }
         }
-
-        root.querySelectorAll('[data-drag-handle]').forEach((handle) => {
-            handle.addEventListener('pointerdown', (e) => this.onPointerDown(e));
-        });
-
-        root.querySelectorAll('.lmb-node-card').forEach((card) => {
-            card.addEventListener('contextmenu', (e) => {
-                if (e.target.closest('.lmb-node-editor')) {
-                    return;
-                }
-                e.preventDefault();
-                this.openContextMenu(card.dataset.cardId, e.clientX, e.clientY);
-            });
-        });
     }
 
     /* ---------------- Pointer Drag & Drop Engine ---------------- */
-    onPointerDown(e) {
-        if (e.isPrimary === false || e.button !== 0 || this.dragState || !this.hasTreeRootTarget) {
+    onPointerDown(e, handleEl = null) {
+        if (e.isPrimary === false || e.button !== 0 || this.dragState || this.movingNodeId !== null || !this.hasTreeRootTarget) {
+            return;
+        }
+        const handle = handleEl || e.currentTarget;
+        const id = handle?.dataset?.dragHandle;
+        if (!id) {
             return;
         }
         e.preventDefault();
         this.closeContextMenu();
-        const id = e.currentTarget.dataset.dragHandle;
+        this.closeMenuSwitcher();
         const ctx = this.findNodeContext(id);
         if (!ctx) {
             return;
         }
 
         if (this.openEditorId !== null) {
+            const prevEditorId = this.openEditorId;
             this.flushPendingSync();
             this.closeIconPickerState();
             this.customRolesModeForId = null;
             this.openEditorId = null;
+            this.treeRootTarget.querySelector(`button[data-node-action="toggle-edit"][data-id="${this.escapeSelector(prevEditorId)}"]`)?.setAttribute('aria-expanded', 'false');
             this.treeRootTarget.querySelector('.lmb-node-editor')?.remove();
             this.renderInsertTargetOptions();
             this.renderStaleBanner();
@@ -2818,17 +3364,29 @@ export default class extends Controller {
         ghost.className = 'lmb-drag-ghost';
         ghost.innerHTML = `${this.svgIcon('grip', 14)} <span>${this.escapeHtml(this.displayLabel(ctx.node))}</span>`;
         this.element.appendChild(ghost);
+        const ghostOrigin = typeof ghost.getBoundingClientRect === 'function'
+            ? ghost.getBoundingClientRect()
+            : { left: 0, top: 0 };
 
         if (cardEl) {
             cardEl.classList.add('is-dragging-source');
         }
 
+        try {
+            handle.setPointerCapture?.(e.pointerId);
+        } catch {
+            // Pointer capture may fail for synthetic events or detached targets.
+        }
+
         this.dragState = {
             id,
             pointerId: e.pointerId,
+            handle,
             node: ctx.node,
-            subtreeDepth: this.getSubtreeDepth(ctx.node),
+            subtreeDepth: this.treeIndex?.subtreeDepthById?.get(ctx.node.id) || this.getSubtreeDepth(ctx.node),
             ghost,
+            ghostOriginX: ghostOrigin.left || 0,
+            ghostOriginY: ghostOrigin.top || 0,
             hoveredCard: null,
             isRtl: getComputedStyle(this.element).direction === 'rtl',
             scrollContainer: this.findScrollContainer(this.treeRootTarget),
@@ -2847,9 +3405,11 @@ export default class extends Controller {
         if (!this.dragState || (this.dragState.pointerId !== undefined && e.pointerId !== this.dragState.pointerId)) {
             return;
         }
+        if (e.pointerType === 'mouse' && e.buttons === 0) {
+            this.cancelDrag();
+            return;
+        }
         this.lastPointerEvent = { clientX: e.clientX, clientY: e.clientY };
-        this.moveGhost(e.clientX, e.clientY);
-        this.updateAutoScroll(e.clientY);
 
         if (this.dragRafId !== null) {
             return;
@@ -2859,7 +3419,10 @@ export default class extends Controller {
             if (!this.dragState || !this.lastPointerEvent) {
                 return;
             }
-            this.evaluateDropTarget(this.lastPointerEvent.clientX, this.lastPointerEvent.clientY);
+            const { clientX, clientY } = this.lastPointerEvent;
+            this.moveGhost(clientX, clientY);
+            this.updateAutoScroll(clientY);
+            this.evaluateDropTarget(clientX, clientY);
         });
     }
 
@@ -3035,6 +3598,11 @@ export default class extends Controller {
         window.removeEventListener('pointermove', this.boundPointerMove);
         window.removeEventListener('pointerup', this.boundPointerUp);
         window.removeEventListener('pointercancel', this.boundPointerCancel);
+        try {
+            this.dragState.handle?.releasePointerCapture?.(this.dragState.pointerId);
+        } catch {
+            // Ignore if capture was already released.
+        }
         this.dragState.ghost.remove();
         this.clearDropClasses();
         if (this.hasTreeRootTarget) {
@@ -3055,13 +3623,18 @@ export default class extends Controller {
         if (this.dragRafId !== null) {
             cancelAnimationFrame(this.dragRafId);
             this.dragRafId = null;
-            if (e && typeof e.clientX === 'number' && typeof e.clientY === 'number') {
-                this.evaluateDropTarget(e.clientX, e.clientY);
-            }
+        }
+        if (this.lastPointerEvent !== null && e && typeof e.clientX === 'number' && typeof e.clientY === 'number') {
+            this.evaluateDropTarget(e.clientX, e.clientY);
         }
         window.removeEventListener('pointermove', this.boundPointerMove);
         window.removeEventListener('pointerup', this.boundPointerUp);
         window.removeEventListener('pointercancel', this.boundPointerCancel);
+        try {
+            this.dragState.handle?.releasePointerCapture?.(this.dragState.pointerId);
+        } catch {
+            // Ignore if capture was already released.
+        }
 
         this.dragState.ghost.remove();
         this.clearDropClasses();
@@ -3158,8 +3731,16 @@ export default class extends Controller {
             if (this.iconPickerOpen) {
                 e.preventDefault();
                 e.stopImmediatePropagation();
+                const restoreEditorId = this.openEditorId;
                 this.closeIconPickerState();
                 this.renderTree(false);
+                if (restoreEditorId) {
+                    this.scheduleFocus(() => {
+                        if (this.hasTreeRootTarget) {
+                            this.treeRootTarget.querySelector(`.lmb-node-editor[data-editor-for="${this.escapeSelector(restoreEditorId)}"] [data-toggle-icon-picker]`)?.focus();
+                        }
+                    });
+                }
                 return;
             }
         }
@@ -3173,7 +3754,12 @@ export default class extends Controller {
         const activeTag = activeEl?.tagName;
         const isFormField = ['INPUT', 'TEXTAREA', 'SELECT'].includes(activeTag) || Boolean(activeEl?.isContentEditable);
         if (e.key === '/' && !e.ctrlKey && !e.metaKey && !e.altKey && !isFormField && this.hasTreeSearchInputTarget) {
-            if (!activeEl || activeEl === document.body || this.element.contains(activeEl)) {
+            if (
+                !this.menuSwitcherOpen
+                && !(this.hasContextMenuTarget && !this.contextMenuTarget.hidden)
+                && !document.querySelector('.lmb-modal-backdrop:not([hidden])')
+                && (!activeEl || activeEl === document.body || this.element.contains(activeEl))
+            ) {
                 e.preventDefault();
                 this.treeSearchInputTarget.focus();
                 this.treeSearchInputTarget.select();
@@ -3192,7 +3778,7 @@ export default class extends Controller {
             return;
         }
         const activeCard = activeEl.closest?.('.lmb-node-card');
-        if (e.altKey && activeCard && !isFormField) {
+        if (e.altKey && activeCard && !isFormField && this.movingNodeId === null && !this.dragState && !e.ctrlKey && !e.metaKey) {
             const nodeId = activeCard.dataset.cardId;
             const isRtl = getComputedStyle(this.element).direction === 'rtl';
             if (e.key === 'ArrowRight') {
@@ -3257,6 +3843,9 @@ export default class extends Controller {
 
     /* ---------------- Helpers ---------------- */
     indentNode(id) {
+        if (this.lastFilterState !== null) {
+            return;
+        }
         const ctx = this.findNodeContext(id);
         if (!ctx || ctx.index === 0) {
             return;
@@ -3299,6 +3888,9 @@ export default class extends Controller {
     }
 
     moveSibling(id, delta) {
+        if (this.lastFilterState !== null) {
+            return;
+        }
         const ctx = this.findNodeContext(id);
         if (!ctx) {
             return;
@@ -3316,12 +3908,44 @@ export default class extends Controller {
         }
     }
 
+    captureHealthSnapshot() {
+        return {
+            brokenIds: Array.from(this.brokenIds || []),
+            staleLabels: this.staleLabels && typeof this.staleLabels === 'object' && !Array.isArray(this.staleLabels)
+                ? structuredClone(this.staleLabels)
+                : {},
+        };
+    }
+
+    restoreHealthSnapshot(snap) {
+        if (!snap || typeof snap !== 'object') {
+            return;
+        }
+        this.brokenIds = new Set(Array.isArray(snap.brokenIds) ? snap.brokenIds.map(String) : []);
+        this.staleLabels = snap.staleLabels && typeof snap.staleLabels === 'object' && !Array.isArray(snap.staleLabels)
+            ? structuredClone(snap.staleLabels)
+            : {};
+    }
+
+    clearHistoryStacks() {
+        this.history = [];
+        this.future = [];
+        this.healthHistory = [];
+        this.healthFuture = [];
+    }
+
     pushHistory() {
         this.history.push(structuredClone(this.items));
+        this.healthHistory = this.healthHistory || [];
+        this.healthHistory.push(this.captureHealthSnapshot());
         if (this.history.length > 40) {
             this.history.shift();
+            if (this.healthHistory.length > 40) {
+                this.healthHistory.shift();
+            }
         }
         this.future = [];
+        this.healthFuture = [];
         this.dirty = true;
         this.mutationSeq++;
     }
@@ -3331,11 +3955,11 @@ export default class extends Controller {
             type: key,
             entityId: entityKey,
             label: item?.label,
-            url: item?.url || '',
+            url: item?.url ?? '',
             route: item?.route || null,
             routeParams: item?.routeParams,
             icon: item?.icon || null,
-            badge: item?.badge || null,
+            badge: item?.badge ?? null,
         };
         const [sanitized] = this.sanitizeImportedTree([candidate], 1, 1);
         if (sanitized) {
@@ -3434,8 +4058,26 @@ export default class extends Controller {
     }
 
     isDescendant(potentialParentId, draggedNode) {
+        if (!draggedNode) {
+            return false;
+        }
         if (draggedNode.id === potentialParentId) {
             return true;
+        }
+        if (
+            this.treeIndex?.parentById?.has(potentialParentId)
+            && this.treeIndex?.byId?.get(draggedNode.id) === draggedNode
+        ) {
+            let cur = this.treeIndex.parentById.get(potentialParentId);
+            let hops = 0;
+            while (cur && hops < 64) {
+                if (cur.id === draggedNode.id) {
+                    return true;
+                }
+                cur = this.treeIndex.parentById.get(cur.id);
+                hops += 1;
+            }
+            return false;
         }
         return (draggedNode.children || []).some((c) => this.isDescendant(potentialParentId, c));
     }
@@ -3454,10 +4096,9 @@ export default class extends Controller {
         if (!this.dragState) {
             return;
         }
-        const left = Math.max(8, Math.min(x + 14, window.innerWidth - 200));
-        const top = Math.max(8, Math.min(y - 18, window.innerHeight - 48));
-        this.dragState.ghost.style.left = `${left}px`;
-        this.dragState.ghost.style.top = `${top}px`;
+        const left = Math.max(8, Math.min(x + 14, window.innerWidth - 200)) - (this.dragState.ghostOriginX || 0);
+        const top = Math.max(8, Math.min(y - 18, window.innerHeight - 48)) - (this.dragState.ghostOriginY || 0);
+        this.dragState.ghost.style.transform = `translate3d(${left}px, ${top}px, 0)`;
     }
 
     clearDropClasses() {
@@ -3483,7 +4124,16 @@ export default class extends Controller {
         this.closeIconPickerState();
         this.customRolesModeForId = null;
         this.openEditorId = null;
-        this.movingNodeId = this.movingNodeId === id ? null : id;
+        const nextMovingId = this.movingNodeId === id ? null : id;
+        if (nextMovingId !== null && this.selectMode) {
+            this.selectMode = false;
+            this.selectedIds.clear();
+            if (this.hasSelectModeBtnTarget) {
+                this.selectModeBtnTarget.classList.remove('is-active');
+                this.selectModeBtnTarget.setAttribute('aria-pressed', 'false');
+            }
+        }
+        this.movingNodeId = nextMovingId;
         this.renderTree(false);
     }
 
@@ -3491,8 +4141,10 @@ export default class extends Controller {
         if (!this.movingNodeId) {
             return;
         }
+        const prevId = this.movingNodeId;
         this.movingNodeId = null;
         this.renderTree(false);
+        this.restoreTreeFocus(prevId);
     }
 
     renderMoveBanner(movingInfo) {
@@ -3545,7 +4197,10 @@ export default class extends Controller {
             return;
         }
         const active = document.activeElement;
-        this.lastModalTriggerEl = active instanceof HTMLElement && active !== document.body && active !== document.documentElement ? active : null;
+        this.closeMenuSwitcher();
+        this.closeContextMenu();
+        this.closeUtilityModal();
+        this.lastModalTriggerEl = active instanceof HTMLElement && active !== document.body && active !== document.documentElement && active.isConnected ? active : null;
         this.lastModalTriggerNodeId = id;
         const hadMoveMode = this.movingNodeId !== null;
         this.movingNodeId = null;
@@ -3589,7 +4244,10 @@ export default class extends Controller {
             return;
         }
 
-        const childCount = this.countNodes(ctx.node.children || []);
+        const indexedTotal = this.treeIndex?.countById?.get(ctx.node.id);
+        const childCount = typeof indexedTotal === 'number'
+            ? Math.max(0, indexedTotal - 1)
+            : this.countNodes(ctx.node.children || []);
         this.moveModalTarget.hidden = false;
         this.moveModalTarget.innerHTML = `
             <div class="lmb-modal" role="dialog" aria-modal="true" aria-label="${this.escapeAttr(this.t('move_modal_title', 'Konuma Taşı'))}">
@@ -3631,12 +4289,16 @@ export default class extends Controller {
     }
 
     renderMoveTargetList(movingCtx) {
+        if (!this.hasMoveModalTarget) {
+            return;
+        }
         const listEl = this.moveModalTarget.querySelector('[data-move-target-list]');
         if (!listEl) {
             return;
         }
 
-        const movingSubtreeDepth = this.getSubtreeDepth(movingCtx.node);
+        const movingSubtreeDepth = this.treeIndex?.subtreeDepthById?.get(movingCtx.node.id)
+            || this.getSubtreeDepth(movingCtx.node);
         const allTargets = this.collectMoveTargets(this.items, movingCtx.node, movingSubtreeDepth);
         const q = this.moveModalQuery.trim().toLowerCase();
         const filtered = q === ''
@@ -3672,30 +4334,31 @@ export default class extends Controller {
 
         listEl.innerHTML = quickRootRows + targetRows;
 
-        listEl.querySelectorAll('[data-modal-root]').forEach((btn) => {
-            btn.addEventListener('click', () => {
+        listEl.onclick = (e) => {
+            const rootBtn = e.target?.closest?.('[data-modal-root]');
+            if (rootBtn && listEl.contains(rootBtn)) {
                 const id = movingCtx.node.id;
-                const edge = btn.dataset.modalRoot;
+                const edge = rootBtn.dataset.modalRoot;
                 this.closeMoveModal();
                 this.moveNodeToRootEdge(id, edge);
-            });
-        });
-
-        listEl.querySelector('[data-modal-lift-root]')?.addEventListener('click', () => {
-            const id = movingCtx.node.id;
-            this.closeMoveModal();
-            this.moveNodeToRoot(id);
-        });
-
-        listEl.querySelectorAll('[data-modal-place]').forEach((btn) => {
-            btn.addEventListener('click', () => {
+                return;
+            }
+            const liftBtn = e.target?.closest?.('[data-modal-lift-root]');
+            if (liftBtn && listEl.contains(liftBtn)) {
+                const id = movingCtx.node.id;
+                this.closeMoveModal();
+                this.moveNodeToRoot(id);
+                return;
+            }
+            const placeBtn = e.target?.closest?.('[data-modal-place]');
+            if (placeBtn && listEl.contains(placeBtn)) {
                 const sourceId = movingCtx.node.id;
-                const targetId = btn.dataset.modalPlace;
-                const pos = btn.dataset.modalPos;
+                const targetId = placeBtn.dataset.modalPlace;
+                const pos = placeBtn.dataset.modalPos;
                 this.closeMoveModal();
                 this.moveNodeRelativeTo(sourceId, targetId, pos);
-            });
-        });
+            }
+        };
     }
 
     collectMoveTargets(list, movingNode, movingSubtreeDepth, trail = [], depth = 1, out = []) {
@@ -3740,8 +4403,13 @@ export default class extends Controller {
             || (position === 'after' && srcCtx.list === preTargetCtx.list && srcCtx.index === preTargetCtx.index + 1)
             || (position === 'inside' && srcCtx.parent?.id === preTargetCtx.node.id && srcCtx.index === srcCtx.list.length - 1);
         if (isNoOp) {
-            this.movingNodeId = null;
-            this.renderTree(false);
+            if (this.movingNodeId !== null) {
+                this.movingNodeId = null;
+                this.renderTree(false);
+                if (this.hasTreeRootTarget) {
+                    this.treeRootTarget.querySelector(`[data-card-id="${this.escapeSelector(sourceId)}"]`)?.focus();
+                }
+            }
             return;
         }
         const subtreeDepth = this.getSubtreeDepth(srcCtx.node);
@@ -3783,8 +4451,13 @@ export default class extends Controller {
             || (edge !== 'top' && ctx.index === this.items.length - 1)
         );
         if (isAlreadyAtEdge) {
-            this.movingNodeId = null;
-            this.renderTree(false);
+            if (this.movingNodeId !== null) {
+                this.movingNodeId = null;
+                this.renderTree(false);
+                if (this.hasTreeRootTarget) {
+                    this.treeRootTarget.querySelector(`[data-card-id="${this.escapeSelector(id)}"]`)?.focus();
+                }
+            }
             return;
         }
         this.pushHistory();
@@ -3824,6 +4497,9 @@ export default class extends Controller {
     }
 
     moveSiblingEdge(id, edge) {
+        if (this.lastFilterState !== null) {
+            return;
+        }
         const ctx = this.findNodeContext(id);
         if (!ctx || ctx.list.length < 2) {
             return;
@@ -3860,7 +4536,8 @@ export default class extends Controller {
         if (!card) {
             return;
         }
-        card.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+        const reducedMotion = typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches;
+        card.scrollIntoView({ behavior: reducedMotion ? 'auto' : 'smooth', block: 'nearest' });
         card.classList.add('is-just-moved');
         card.focus({ preventScroll: true });
         clearTimeout(this.highlightTimer);
@@ -3900,7 +4577,9 @@ export default class extends Controller {
 
     toggleSelectMode() {
         this.selectMode = !this.selectMode;
-        if (!this.selectMode) {
+        if (this.selectMode) {
+            this.movingNodeId = null;
+        } else {
             this.selectedIds.clear();
         }
         if (this.hasSelectModeBtnTarget) {
@@ -3915,10 +4594,11 @@ export default class extends Controller {
             return;
         }
         const byId = this.treeIndex?.byId || null;
-        // Prune IDs no longer in tree.
+        const visibleIds = this.lastFilterState ? this.lastFilterState.visibleIds : null;
+        // Prune IDs no longer in tree or hidden by active search/filter.
         Array.from(this.selectedIds).forEach((id) => {
             const exists = byId ? byId.has(id) : (this.findNodeContext(id) !== null);
-            if (!exists) {
+            if (!exists || (visibleIds && !visibleIds.has(id))) {
                 this.selectedIds.delete(id);
             }
         });
@@ -3959,21 +4639,31 @@ export default class extends Controller {
             return;
         }
         const index = this.treeIndex || this.buildTreeIndex(this.items);
-        const validIds = ids.filter((id) => index.byId.has(id));
+        const visibleIds = this.lastFilterState ? this.lastFilterState.visibleIds : null;
+        const validIds = ids.filter((id) => index.byId.has(id) && (!visibleIds || visibleIds.has(id)));
         if (!validIds.length) {
             this.selectedIds.clear();
             this.renderTree(false);
             return;
         }
-        this.pushHistory();
         if (op === 'show' || op === 'hide') {
+            const targetVisible = op === 'show';
+            const hasChange = validIds.some((id) => {
+                const node = index.byId.get(id);
+                return node && Boolean(node.visible) !== targetVisible;
+            });
+            if (!hasChange) {
+                return;
+            }
+            this.pushHistory();
             validIds.forEach((id) => {
                 const node = index.byId.get(id);
                 if (node) {
-                    node.visible = op === 'show';
+                    node.visible = targetVisible;
                 }
             });
         } else if (op === 'delete') {
+            this.pushHistory();
             const deleteSet = new Set(validIds);
             this.items = this.removeNodesByIds(this.items, deleteSet);
             this.selectedIds.clear();
@@ -3993,6 +4683,16 @@ export default class extends Controller {
                 }
                 return true;
             }));
+            // Check whether every top-most selected node is already positioned at the target root edge.
+            const topMostCount = topMostSet.size;
+            const alreadyAtEdge = topMostCount > 0 && topMostCount <= this.items.length
+                && (op === 'top'
+                    ? this.items.slice(0, topMostCount).every((n) => topMostSet.has(n.id))
+                    : this.items.slice(this.items.length - topMostCount).every((n) => topMostSet.has(n.id)));
+            if (alreadyAtEdge) {
+                return;
+            }
+            this.pushHistory();
             // Extract top-most selected nodes in document order (single pass).
             const extracted = [];
             const extractPass = (list) => {
@@ -4017,6 +4717,9 @@ export default class extends Controller {
             }
         }
         this.renderTree();
+        if (op === 'delete') {
+            this.restoreTreeFocus();
+        }
     }
 
     renderBrokenBanner() {
@@ -4048,8 +4751,19 @@ export default class extends Controller {
         this.pushHistory();
         const idSet = new Set(ids);
         let removed = 0;
-        this.items = this.removeNodesByIds(this.items, idSet, () => {
-            removed++;
+        const countBrokenInSubtree = (node) => {
+            if (!node) {
+                return;
+            }
+            if (idSet.has(node.id)) {
+                removed++;
+            }
+            if (Array.isArray(node.children)) {
+                node.children.forEach(countBrokenInSubtree);
+            }
+        };
+        this.items = this.removeNodesByIds(this.items, idSet, (removedNode) => {
+            countBrokenInSubtree(removedNode);
         });
         if (this.openEditorId && !this.findNodeContext(this.openEditorId)) {
             this.openEditorId = null;
@@ -4057,6 +4771,7 @@ export default class extends Controller {
             this.closeIconPickerState();
         }
         this.renderTree();
+        this.restoreTreeFocus();
         this.showToast(`${removed} ${this.t('broken_cleaned', 'kırık öğe temizlendi')}`);
     }
 
@@ -4134,7 +4849,8 @@ export default class extends Controller {
         if (item.entityId !== null && item.entityId !== undefined && item.entityId !== '') {
             return `entity:${item.type}:${item.entityId}`;
         }
-        const url = String(item.url || '').trim().toLowerCase().replace(/\/+$/, '');
+        const rawUrl = String(item.url ?? '').trim().toLowerCase();
+        const url = rawUrl.replace(/\/+$/, '') || (rawUrl.startsWith('/') ? '/' : '');
         if (url && url !== '#') {
             return `url:${url}`;
         }
@@ -4178,7 +4894,8 @@ export default class extends Controller {
         if (this.lockedIcons.has(name)) {
             return `<span class="lmb-icon-locked-pill" title="${this.escapeAttr(this.t('icon_locked_badge', 'Kilitli'))}">${this.svgIcon('lock', 11)} ${this.escapeHtml(this.t('icon_locked_badge', 'Kilitli'))}</span>`;
         }
-        return `<button class="lmb-btn lmb-btn-sm" type="button" data-lock-current-icon="${this.escapeAttr(name)}" title="${this.escapeAttr(this.t('icon_lock_option', 'Seçilen ikonu projeye import et (kilitle)'))}">${this.svgIcon('lock', 12)} ${this.escapeHtml(this.t('icon_lock_btn', 'Kilitle'))}</button>`;
+        const isLocking = Boolean(this.inFlightIconLocks?.has(name));
+        return `<button class="lmb-btn lmb-btn-sm" type="button" data-lock-current-icon="${this.escapeAttr(name)}" ${isLocking ? 'disabled' : ''} title="${this.escapeAttr(this.t('icon_lock_option', 'Seçilen ikonu projeye import et (kilitle)'))}">${this.svgIcon('lock', 12)} ${this.escapeHtml(this.t('icon_lock_btn', 'Kilitle'))}</button>`;
     }
 
     updateIconLockSlot(editor, rawIcon) {
@@ -4354,13 +5071,20 @@ export default class extends Controller {
             }
             return true;
         } catch (err) {
-            if (err?.name !== 'AbortError') {
+            if (err?.name !== 'AbortError' && this.element.isConnected) {
                 this.showToast(err.message || this.t('icon_lock_error', 'İkon import edilemedi'));
             }
             return false;
         } finally {
             this.inFlightIconLocks.delete(name);
             this.releaseAbortController(ctrl);
+            if (this.element.isConnected && this.hasTreeRootTarget) {
+                const editor = this.treeRootTarget.querySelector('.lmb-node-editor');
+                const iconInput = editor?.querySelector('[data-field="icon"]');
+                if (editor && iconInput && iconInput.value.trim() === name) {
+                    this.updateIconLockSlot(editor, iconInput.value);
+                }
+            }
         }
     }
 
@@ -4368,6 +5092,8 @@ export default class extends Controller {
         if (!this.useServerIconPicker()) {
             return;
         }
+        clearTimeout(this.iconSearchTimer);
+        this.iconSearchTimer = null;
         const st = this.iconPickerState;
         const q = (this.iconPickerQuery || '').trim();
 
@@ -4464,7 +5190,14 @@ export default class extends Controller {
         }
         const prefixEl = popover.querySelector('[data-icon-prefix-bar]');
         if (prefixEl) {
+            const activePrefixBtn = typeof document !== 'undefined' && document.activeElement instanceof HTMLElement && prefixEl.contains(document.activeElement)
+                ? document.activeElement.closest('[data-icon-prefix]')
+                : null;
+            const focusedPrefix = activePrefixBtn?.dataset?.iconPrefix ?? null;
             prefixEl.innerHTML = this.renderIconPrefixBarInnerHTML();
+            if (focusedPrefix !== null) {
+                prefixEl.querySelector(`[data-icon-prefix="${this.escapeSelector(focusedPrefix)}"]`)?.focus();
+            }
         }
         const gridEl = popover.querySelector('[data-icon-picker-grid]');
         if (gridEl) {
@@ -4481,9 +5214,9 @@ export default class extends Controller {
             return '';
         }
         return `
-            <button class="lmb-icon-prefix-chip ${st.prefix === '' ? 'is-active' : ''}" type="button" data-icon-prefix="">${this.escapeHtml(this.t('icon_all_sets', 'Tümü'))}</button>
+            <button class="lmb-icon-prefix-chip ${st.prefix === '' ? 'is-active' : ''}" type="button" data-icon-prefix="" aria-pressed="${st.prefix === '' ? 'true' : 'false'}">${this.escapeHtml(this.t('icon_all_sets', 'Tümü'))}</button>
             ${sets.map((set) => `
-                <button class="lmb-icon-prefix-chip ${st.prefix === set ? 'is-active' : ''}" type="button" data-icon-prefix="${this.escapeAttr(set)}">${this.escapeHtml(set)}</button>
+                <button class="lmb-icon-prefix-chip ${st.prefix === set ? 'is-active' : ''}" type="button" data-icon-prefix="${this.escapeAttr(set)}" aria-pressed="${st.prefix === set ? 'true' : 'false'}">${this.escapeHtml(set)}</button>
             `).join('')}
         `;
     }
@@ -4543,7 +5276,7 @@ export default class extends Controller {
                 const isLocked = Boolean(it.locked || this.lockedIcons.has(iconName));
                 const svgMarkup = it.svg || this.renderIconPreview(iconName, 18);
                 return `
-                    <button class="lmb-icon-picker-btn ${active ? 'is-selected' : ''}" type="button" data-pick-icon="${this.escapeAttr(iconName)}" title="${this.escapeAttr(iconName)}">
+                    <button class="lmb-icon-picker-btn ${active ? 'is-selected' : ''}" type="button" data-pick-icon="${this.escapeAttr(iconName)}" aria-pressed="${active ? 'true' : 'false'}" title="${this.escapeAttr(iconName)}">
                         ${isLocked ? `<span class="lmb-icon-tile-lock" title="${this.escapeAttr(this.t('icon_locked_badge', 'Kilitli'))}">${this.svgIcon('lock', 10)}</span>` : ''}
                         ${svgMarkup}
                         <span>${this.escapeHtml(shortLabel)}</span>
@@ -4561,7 +5294,7 @@ export default class extends Controller {
             const shortLabel = iconName.startsWith('lucide:') ? iconName.slice(7) : iconName;
             const active = currentIcon === iconName || currentIcon === shortLabel;
             return `
-                <button class="lmb-icon-picker-btn ${active ? 'is-selected' : ''}" type="button" data-pick-icon="${this.escapeAttr(iconName)}" title="${this.escapeAttr(iconName)}">
+                <button class="lmb-icon-picker-btn ${active ? 'is-selected' : ''}" type="button" data-pick-icon="${this.escapeAttr(iconName)}" aria-pressed="${active ? 'true' : 'false'}" title="${this.escapeAttr(iconName)}">
                     ${this.renderIconPreview(iconName, 16)}
                     <span>${this.escapeHtml(shortLabel)}</span>
                 </button>
@@ -4581,12 +5314,18 @@ export default class extends Controller {
         editor.querySelectorAll('[data-icon-prefix]').forEach((btn) => {
             btn.addEventListener('click', (e) => {
                 e.stopPropagation();
-                this.iconPickerState.prefix = btn.dataset.iconPrefix || '';
+                const prefix = btn.dataset.iconPrefix || '';
+                this.iconPickerState.prefix = prefix;
                 if ((this.iconPickerQuery || '').trim().length >= 2) {
                     this.fetchIcons();
                 } else {
                     this.updateIconPickerBodyDOM();
                 }
+                this.scheduleFocus(() => {
+                    if (this.hasTreeRootTarget) {
+                        this.treeRootTarget.querySelector(`[data-icon-prefix="${this.escapeSelector(prefix)}"]`)?.focus();
+                    }
+                });
             });
         });
 
@@ -4598,6 +5337,7 @@ export default class extends Controller {
                 const input = editor.querySelector('[data-icon-search]');
                 if (input) {
                     input.value = word;
+                    input.focus();
                 }
                 this.fetchIcons();
             });
@@ -4617,6 +5357,7 @@ export default class extends Controller {
                 freshCtx.node.icon = picked;
                 this.closeIconPickerState();
                 this.renderTree();
+                this.restoreTreeFocus(freshCtx.node.id, `[data-editor-for="${this.escapeSelector(freshCtx.node.id)}"] [data-toggle-icon-picker]`);
                 if (this.iconAutoLock && this.canLockIconName(picked) && !this.lockedIcons.has(picked)) {
                     await this.lockServerIcon(picked);
                     if (!this.element.isConnected || !this.hasTreeRootTarget) {
@@ -4670,6 +5411,10 @@ export default class extends Controller {
     persistLocalDraft() {
         if (!this.saveUrlValue || this.hasHiddenInputTarget || !this.dirty) {
             return;
+        }
+        if (this.pendingDraft) {
+            this.pendingDraft = null;
+            this.renderDraftBanner();
         }
         try {
             window.localStorage?.setItem(this.draftStorageKey(), JSON.stringify({
@@ -4739,7 +5484,7 @@ export default class extends Controller {
             this.pendingDraft = null;
             this.brokenIds.clear();
             this.staleLabels = {};
-            this.resetTransientUiState();
+            this.resetTransientUiState({ clearSearch: true, clearCollapsed: true });
             this.renderTree();
             this.showToast(this.t('draft_restored_toast', 'Taslak geri yüklendi'));
         });
@@ -4754,7 +5499,10 @@ export default class extends Controller {
             return;
         }
         const active = document.activeElement;
-        this.lastModalTriggerEl = active instanceof HTMLElement && active !== document.body && active !== document.documentElement ? active : null;
+        this.closeMenuSwitcher();
+        this.closeContextMenu();
+        this.closeMoveModal();
+        this.lastModalTriggerEl = active instanceof HTMLElement && active !== document.body && active !== document.documentElement && active.isConnected ? active : null;
         this.previewPreset = 'navbar';
         this.previewRole = 'all';
         this.previewDate = '';
@@ -4763,6 +5511,9 @@ export default class extends Controller {
     }
 
     renderPreviewModal() {
+        if (!this.hasUtilityModalTarget) {
+            return;
+        }
         const now = this.previewDate ? (this.parseScheduleDate(this.previewDate) || new Date()) : new Date();
         const isMobile = this.previewPreset === 'mobile';
         const isRoleVisible = (item) => {
@@ -4771,13 +5522,17 @@ export default class extends Controller {
                 return true;
             }
             if (this.previewRole === 'guest') {
-                return roles.includes('IS_GUEST');
+                return roles.includes('IS_GUEST') || roles.includes('PUBLIC_ACCESS');
             }
             if (this.previewRole === 'auth') {
-                return roles.includes('IS_AUTHENTICATED_FULLY') || roles.includes('IS_AUTHENTICATED_REMEMBERED');
+                return roles.includes('IS_AUTHENTICATED_FULLY')
+                    || roles.includes('IS_AUTHENTICATED_REMEMBERED')
+                    || roles.includes('IS_AUTHENTICATED')
+                    || roles.includes('ROLE_USER')
+                    || roles.includes('PUBLIC_ACCESS');
             }
             if (this.previewRole === 'admin') {
-                return !roles.includes('IS_GUEST');
+                return roles.some((r) => r !== 'IS_GUEST');
             }
             return true;
         };
@@ -4801,8 +5556,7 @@ export default class extends Controller {
                 }
             }
             if (item.visibleUntil) {
-                const rawUntil = String(item.visibleUntil).trim();
-                const untilDate = this.parseScheduleDate(/^\d{4}-\d{2}-\d{2}$/.test(rawUntil) ? `${rawUntil}T23:59:59` : rawUntil);
+                const untilDate = this.parseScheduleDate(item.visibleUntil, true);
                 if (!untilDate || now > untilDate) {
                     return false;
                 }
@@ -4824,7 +5578,7 @@ export default class extends Controller {
                 }
                 return `
                     <li class="lmb-preview-li">
-                        <span class="lmb-preview-link" tabindex="0">
+                        <span class="lmb-preview-link" role="button" tabindex="0">
                             ${n.icon ? this.renderIconPreview(n.icon, 13) : ''}
                             <span>${this.escapeHtml(n.label)}</span>
                             ${this.renderBadgeHTML(n)}
@@ -4844,15 +5598,19 @@ export default class extends Controller {
             const activeRoot = roots[safeIdx];
             const cols = (activeRoot.children || []).filter((c) => isLiveVisible(c) && c.type !== 'divider');
             const extra = activeRoot.extra && typeof activeRoot.extra === 'object' && !Array.isArray(activeRoot.extra) ? activeRoot.extra : {};
-            const rawImg = String(extra.bannerImage || '').trim();
-            const safeImg = rawImg && this.isSafeUrl(rawImg, { allowRelative: true, allowMailtoTel: false, allowFragmentOnly: false }) ? rawImg : '';
-            const rawBannerUrl = String(extra.bannerUrl || '').trim();
-            const safeBannerUrl = rawBannerUrl && this.isSafeUrl(rawBannerUrl, { allowRelative: true, allowMailtoTel: true, allowFragmentOnly: true }) ? rawBannerUrl : '';
-            const hasBanner = Boolean(extra.bannerTitle || safeImg || extra.bannerText || (safeBannerUrl && extra.bannerCta));
-            const colCount = ['2', '3', '4'].includes(String(extra.megaColumns || '')) ? String(extra.megaColumns) : '3';
+            const extraText = (v) => (v === null || v === undefined || v === false ? '' : String(v));
+            const rawImg = extraText(extra.bannerImage).trim();
+            const safeImg = rawImg !== '' && this.isSafeUrl(rawImg, { allowRelative: true, allowMailtoTel: false, allowFragmentOnly: false }) ? rawImg : '';
+            const rawBannerUrl = extraText(extra.bannerUrl).trim();
+            const safeBannerUrl = rawBannerUrl !== '' && this.isSafeUrl(rawBannerUrl, { allowRelative: true, allowMailtoTel: true, allowFragmentOnly: true }) ? rawBannerUrl : '';
+            const bannerTitle = extraText(extra.bannerTitle).trim();
+            const bannerText = extraText(extra.bannerText).trim();
+            const bannerCta = extraText(extra.bannerCta).trim();
+            const hasBanner = Boolean(bannerTitle !== '' || safeImg !== '' || bannerText !== '' || (safeBannerUrl !== '' && bannerCta !== ''));
+            const colCount = ['2', '3', '4'].includes(String(extra.megaColumns ?? '')) ? String(extra.megaColumns) : '3';
 
             const tabs = roots.map((r, idx) => `
-                <button class="lmb-btn lmb-btn-sm ${idx === safeIdx ? 'is-active' : 'lmb-btn-ghost'}" type="button" data-preview-mega-idx="${idx}">
+                <button class="lmb-btn lmb-btn-sm ${idx === safeIdx ? 'is-active' : 'lmb-btn-ghost'}" type="button" data-preview-mega-idx="${idx}" aria-pressed="${idx === safeIdx ? 'true' : 'false'}">
                     ${r.icon ? this.renderIconPreview(r.icon, 13) : ''}${this.escapeHtml(r.label)} ${this.renderBadgeHTML(r)}
                 </button>
             `).join('');
@@ -4873,10 +5631,10 @@ export default class extends Controller {
 
             const bannerHtml = hasBanner ? `
                 <aside class="lmb-preview-banner">
-                    ${safeImg ? `<img src="${this.escapeAttr(safeImg)}" alt="${this.escapeAttr(extra.bannerTitle || activeRoot.label)}" />` : ''}
-                    ${extra.bannerTitle ? `<div class="lmb-preview-banner-title">${this.escapeHtml(extra.bannerTitle)}</div>` : ''}
-                    ${extra.bannerText ? `<p class="lmb-preview-banner-text">${this.escapeHtml(extra.bannerText)}</p>` : ''}
-                    ${extra.bannerCta ? `<span class="lmb-preview-banner-cta">${this.escapeHtml(extra.bannerCta)}</span>` : ''}
+                    ${safeImg !== '' ? `<img src="${this.escapeAttr(safeImg)}" alt="${this.escapeAttr(bannerTitle !== '' ? bannerTitle : activeRoot.label)}" />` : ''}
+                    ${bannerTitle !== '' ? `<div class="lmb-preview-banner-title">${this.escapeHtml(bannerTitle)}</div>` : ''}
+                    ${bannerText !== '' ? `<p class="lmb-preview-banner-text">${this.escapeHtml(bannerText)}</p>` : ''}
+                    ${safeBannerUrl !== '' && bannerCta !== '' ? `<span class="lmb-preview-banner-cta">${this.escapeHtml(bannerCta)}</span>` : ''}
                 </aside>
             ` : '';
 
@@ -4920,12 +5678,12 @@ export default class extends Controller {
                     return '<div class="lmb-preview-divider" role="separator"></div>';
                 }
                 return `
-                    <div class="lmb-preview-mobile-item ${n.type === 'heading' ? 'is-heading' : ''}" style="padding-inline-start:${(depth - 1) * 16}px;">
+                    <div class="lmb-preview-mobile-item ${n.type === 'heading' ? 'is-heading' : ''}" style="padding-inline-start:${depth > 1 ? 16 : 0}px;">
                         <div class="lmb-preview-mobile-row">
                             <span style="display:inline-flex;align-items:center;gap:6px;">${n.icon ? this.renderIconPreview(n.icon, 13) : ''}${this.escapeHtml(n.label)}</span>
                             ${this.renderBadgeHTML(n)}
                         </div>
-                        ${n.extra?.description ? `<div class="lmb-preview-mobile-desc">${this.escapeHtml(n.extra.description)}</div>` : ''}
+                        ${(n.extra?.description !== null && n.extra?.description !== undefined && n.extra?.description !== false && String(n.extra.description) !== '') ? `<div class="lmb-preview-mobile-desc">${this.escapeHtml(String(n.extra.description))}</div>` : ''}
                         ${n.children?.length ? renderMobileList(n.children, depth + 1) : ''}
                     </div>
                 `;
@@ -4940,7 +5698,7 @@ export default class extends Controller {
         } else if (this.previewPreset === 'footer') {
             contentHtml = renderFooterPreview();
         } else {
-            contentHtml = `<nav class="lmb-preview-navbar">${renderDesktopList(this.items) || `<div class="lmb-loading-box">${this.escapeHtml(this.t('empty_title', 'Menü boş'))}</div>`}</nav>`;
+            contentHtml = `<nav class="lmb-preview-navbar" aria-label="${this.escapeAttr(this.menuTitle || this.codeValue || this.t('preview', 'Önizle'))}">${renderDesktopList(this.items) || `<div class="lmb-loading-box">${this.escapeHtml(this.t('empty_title', 'Menü boş'))}</div>`}</nav>`;
         }
 
         const bindMegaTabs = (container) => {
@@ -4948,6 +5706,9 @@ export default class extends Controller {
                 btn.addEventListener('click', () => {
                     this.previewMegaIndex = Number(btn.dataset.previewMegaIdx) || 0;
                     this.renderPreviewModal();
+                    if (this.hasUtilityModalTarget) {
+                        this.utilityModalTarget.querySelector(`[data-preview-mega-idx="${this.escapeSelector(String(this.previewMegaIndex))}"]`)?.focus();
+                    }
                 });
             });
         };
@@ -4959,7 +5720,9 @@ export default class extends Controller {
         if (existingBody) {
             existingBody.innerHTML = contentHtml;
             this.utilityModalTarget.querySelectorAll('[data-preview-preset]').forEach((btn) => {
-                btn.classList.toggle('is-active', btn.dataset.previewPreset === this.previewPreset);
+                const isActive = btn.dataset.previewPreset === this.previewPreset;
+                btn.classList.toggle('is-active', isActive);
+                btn.setAttribute('aria-pressed', isActive ? 'true' : 'false');
             });
             const dateInput = this.utilityModalTarget.querySelector('[data-preview-date]');
             if (dateInput && dateInput.value !== this.previewDate) {
@@ -4982,10 +5745,10 @@ export default class extends Controller {
                 </div>
                 <div class="lmb-preview-sim-bar">
                     <div class="lmb-preview-sim-group">
-                        <button class="lmb-btn lmb-btn-sm ${this.previewPreset === 'navbar' ? 'is-active' : ''}" type="button" data-preview-preset="navbar">${this.escapeHtml(this.t('preview_preset_navbar', 'Navbar'))}</button>
-                        <button class="lmb-btn lmb-btn-sm ${this.previewPreset === 'mega' ? 'is-active' : ''}" type="button" data-preview-preset="mega">${this.escapeHtml(this.t('preview_preset_mega', 'Mega Menü'))}</button>
-                        <button class="lmb-btn lmb-btn-sm ${this.previewPreset === 'footer' ? 'is-active' : ''}" type="button" data-preview-preset="footer">${this.escapeHtml(this.t('preview_preset_footer', 'Footer'))}</button>
-                        <button class="lmb-btn lmb-btn-sm ${this.previewPreset === 'mobile' ? 'is-active' : ''}" type="button" data-preview-preset="mobile">${this.escapeHtml(this.t('preview_preset_mobile', 'Mobil'))}</button>
+                        <button class="lmb-btn lmb-btn-sm ${this.previewPreset === 'navbar' ? 'is-active' : ''}" type="button" data-preview-preset="navbar" aria-pressed="${this.previewPreset === 'navbar' ? 'true' : 'false'}">${this.escapeHtml(this.t('preview_preset_navbar', 'Navbar'))}</button>
+                        <button class="lmb-btn lmb-btn-sm ${this.previewPreset === 'mega' ? 'is-active' : ''}" type="button" data-preview-preset="mega" aria-pressed="${this.previewPreset === 'mega' ? 'true' : 'false'}">${this.escapeHtml(this.t('preview_preset_mega', 'Mega Menü'))}</button>
+                        <button class="lmb-btn lmb-btn-sm ${this.previewPreset === 'footer' ? 'is-active' : ''}" type="button" data-preview-preset="footer" aria-pressed="${this.previewPreset === 'footer' ? 'true' : 'false'}">${this.escapeHtml(this.t('preview_preset_footer', 'Footer'))}</button>
+                        <button class="lmb-btn lmb-btn-sm ${this.previewPreset === 'mobile' ? 'is-active' : ''}" type="button" data-preview-preset="mobile" aria-pressed="${this.previewPreset === 'mobile' ? 'true' : 'false'}">${this.escapeHtml(this.t('preview_preset_mobile', 'Mobil'))}</button>
                     </div>
                     <label class="lmb-preview-sim-group">
                         <span>${this.escapeHtml(this.t('preview_role', 'Rol'))}:</span>
@@ -5008,7 +5771,7 @@ export default class extends Controller {
             </div>
         `;
 
-        this.bindUtilityModalChrome();
+        this.bindUtilityModalChrome('preview');
         this.utilityModalTarget.querySelectorAll('[data-preview-preset]').forEach((btn) => {
             btn.addEventListener('click', () => {
                 this.previewPreset = btn.dataset.previewPreset;
@@ -5026,6 +5789,7 @@ export default class extends Controller {
         this.utilityModalTarget.querySelector('[data-preview-date-reset]')?.addEventListener('click', () => {
             this.previewDate = '';
             this.renderPreviewModal();
+            this.utilityModalTarget.querySelector('[data-preview-date]')?.focus();
         });
         bindMegaTabs(this.utilityModalTarget);
     }
@@ -5035,7 +5799,10 @@ export default class extends Controller {
             return;
         }
         const active = document.activeElement;
-        this.lastModalTriggerEl = active instanceof HTMLElement && active !== document.body && active !== document.documentElement ? active : null;
+        this.closeMenuSwitcher();
+        this.closeContextMenu();
+        this.closeMoveModal();
+        this.lastModalTriggerEl = active instanceof HTMLElement && active !== document.body && active !== document.documentElement && active.isConnected ? active : null;
         if (this.revisionsAbortController) {
             this.revisionsAbortController.abort();
         }
@@ -5056,7 +5823,7 @@ export default class extends Controller {
                 </div>
             </div>
         `;
-        this.bindUtilityModalChrome();
+        this.bindUtilityModalChrome('revisions');
 
         try {
             const urlObj = new URL(this.revisionsUrlValue, window.location.origin);
@@ -5121,7 +5888,7 @@ export default class extends Controller {
                                 </div>
                             </div>
                             <div class="lmb-toolbar-group">
-                                ${hasDiffLines ? `<button class="lmb-btn lmb-btn-sm lmb-btn-ghost" type="button" data-toggle-rev-diff="${idx}">${this.escapeHtml(this.t('diff_details', 'Detay'))}</button>` : ''}
+                                ${hasDiffLines ? `<button class="lmb-btn lmb-btn-sm lmb-btn-ghost" type="button" data-toggle-rev-diff="${idx}" aria-expanded="false">${this.escapeHtml(this.t('diff_details', 'Detay'))}</button>` : ''}
                                 <button class="lmb-btn lmb-btn-sm" type="button" data-restore-rev="${idx}">${this.escapeHtml(this.t('restore_revision', 'Bu Sürüme Dön'))}</button>
                             </div>
                         </div>
@@ -5135,6 +5902,7 @@ export default class extends Controller {
                     const panel = body.querySelector(`[data-rev-details="${this.escapeSelector(btn.dataset.toggleRevDiff)}"]`);
                     if (panel) {
                         panel.hidden = !panel.hidden;
+                        btn.setAttribute('aria-expanded', panel.hidden ? 'false' : 'true');
                     }
                 });
             });
@@ -5149,7 +5917,7 @@ export default class extends Controller {
                     this.items = this.sanitizeImportedTree(rev.items, this.maxDepthValue, MAX_SERVER_NODES);
                     this.brokenIds.clear();
                     this.staleLabels = {};
-                    this.resetTransientUiState();
+                    this.resetTransientUiState({ clearSearch: true, clearCollapsed: true });
                     this.renderTree();
                     this.showToast(this.t('restored_toast', 'Sürüm geri yüklendi'));
                 });
@@ -5169,7 +5937,11 @@ export default class extends Controller {
         }
     }
 
-    bindUtilityModalChrome() {
+    bindUtilityModalChrome(modalType = null) {
+        if (!this.hasUtilityModalTarget) {
+            return;
+        }
+        this.activeUtilityModalType = modalType;
         const modal = this.utilityModalTarget;
         modal.onclick = (e) => {
             if (e.target === modal) {
@@ -5177,9 +5949,9 @@ export default class extends Controller {
             }
         };
         modal.onkeydown = (e) => this.handleModalTabTrap(e, modal);
-        const closeBtn = modal.querySelector('[data-utility-close]');
-        closeBtn?.addEventListener('click', () => this.closeUtilityModal());
-        this.scheduleFocus(() => closeBtn?.focus());
+        const closeBtns = modal.querySelectorAll('[data-utility-close]');
+        closeBtns.forEach((btn) => btn.addEventListener('click', () => this.closeUtilityModal()));
+        this.scheduleFocus(() => closeBtns[0]?.focus());
     }
 
     handleModalTabTrap(e, modal) {
@@ -5207,6 +5979,10 @@ export default class extends Controller {
 
     closeUtilityModal() {
         const wasOpen = this.hasUtilityModalTarget && !this.utilityModalTarget.hidden;
+        if (this.activeUtilityModalType === 'clone') {
+            this.abortPendingClone();
+        }
+        this.activeUtilityModalType = null;
         if (this.revisionsAbortController) {
             this.revisionsAbortController.abort();
             this.revisionsAbortController = null;
@@ -5235,13 +6011,14 @@ export default class extends Controller {
         };
         const flatten = (list, parentId = null, map = new Map()) => {
             list.forEach((n, idx) => {
-                map.set(n.id, {
+                const nodeId = String(n.id ?? '');
+                map.set(nodeId, {
                     parentId,
                     type: n.type || 'custom',
                     label: this.displayLabel(n),
-                    url: n.url || '',
+                    url: String(n.url ?? ''),
                     visible: Boolean(n.visible),
-                    badge: n.badge || '',
+                    badge: String(n.badge ?? ''),
                     badgeVariant: n.badgeVariant || 'new',
                     badgeColor: n.badgeColor || '',
                     icon: n.icon || '',
@@ -5261,7 +6038,7 @@ export default class extends Controller {
                     index: idx,
                 });
                 if (Array.isArray(n.children) && n.children.length) {
-                    flatten(n.children, n.id, map);
+                    flatten(n.children, nodeId, map);
                 }
             });
             return map;
@@ -5330,10 +6107,11 @@ export default class extends Controller {
         if (!ctx) {
             return;
         }
+        this.closeMenuSwitcher();
         this.contextMenuNodeId = nodeId;
         const canAddChild = ctx.node.type !== 'divider' && ctx.depth < this.maxDepthValue;
         const hasSortableChildren = Array.isArray(ctx.node.children) && ctx.node.children.length >= 2;
-        const rawUrl = String(ctx.node.url || '').trim();
+        const rawUrl = String(ctx.node.url ?? '').trim();
         const safeOpenUrl = ctx.node.type !== 'divider'
             && ctx.node.type !== 'heading'
             && rawUrl !== ''
@@ -5355,12 +6133,18 @@ export default class extends Controller {
             <button class="lmb-ctx-item is-danger" role="menuitem" type="button" data-ctx-action="delete">${this.svgIcon('trash', 13)} ${this.escapeHtml(this.t('delete_items', 'Sil'))}</button>
         `;
 
+        this.contextMenuTarget.style.left = '0px';
+        this.contextMenuTarget.style.top = '0px';
         const rect = this.contextMenuTarget.getBoundingClientRect();
         const left = Math.max(8, Math.min(clientX, window.innerWidth - rect.width - 12));
         const top = Math.max(8, Math.min(clientY, window.innerHeight - rect.height - 12));
         this.contextMenuTarget.style.left = `${left}px`;
         this.contextMenuTarget.style.top = `${top}px`;
         this.contextMenuTarget.onkeydown = (e) => {
+            if (e.key === 'Tab') {
+                this.closeContextMenu();
+                return;
+            }
             const items = Array.from(this.contextMenuTarget.querySelectorAll('[role="menuitem"]:not(:disabled)'));
             if (!items.length) {
                 return;
@@ -5408,16 +6192,19 @@ export default class extends Controller {
                     this.pushHistory();
                     freshCtx.node.visible = !freshCtx.node.visible;
                     this.renderTree();
+                    this.restoreTreeFocus(nodeId);
                 } else if (action === 'duplicate') {
                     this.duplicateNodeById(nodeId);
                 } else if (action === 'move-modal') {
                     this.openMoveModal(nodeId);
                 } else if (action === 'open-link') {
-                    const freshUrl = String(freshCtx.node.url || '').trim();
+                    const freshUrl = String(freshCtx.node.url ?? '').trim();
                     if (freshUrl && this.isSafeUrl(freshUrl, { allowRelative: true, allowMailtoTel: false, allowFragmentOnly: false })) {
                         window.open(freshUrl, '_blank', 'noopener,noreferrer');
                     }
+                    this.restoreTreeFocus(nodeId);
                 } else if (action === 'delete') {
+                    const nextSiblingId = freshCtx.list[freshCtx.index + 1]?.id || freshCtx.list[freshCtx.index - 1]?.id || freshCtx.parent?.id || null;
                     this.pushHistory();
                     freshCtx.list.splice(freshCtx.index, 1);
                     if (this.openEditorId && !this.findNodeContext(this.openEditorId)) {
@@ -5426,6 +6213,7 @@ export default class extends Controller {
                         this.closeIconPickerState();
                     }
                     this.renderTree();
+                    this.restoreTreeFocus(nextSiblingId);
                 }
             });
         });
@@ -5463,9 +6251,11 @@ export default class extends Controller {
             return;
         }
         this.pushHistory();
+        this.clearActiveFilterForInsertion();
         const child = this.createNode({ type: 'custom', label: this.t('type_custom', 'Yeni Bağlantı'), url: '/' });
         ctx.node.children = ctx.node.children || [];
         ctx.node.children.push(child);
+        this.movingNodeId = null;
         this.collapsedIds.delete(parentId);
         this.closeIconPickerState();
         this.customRolesModeForId = null;
@@ -5480,8 +6270,10 @@ export default class extends Controller {
             return;
         }
         this.pushHistory();
+        this.clearActiveFilterForInsertion();
         const sibling = this.createNode({ type: 'custom', label: this.t('type_custom', 'Yeni Bağlantı'), url: '/' });
         ctx.list.splice(ctx.index + 1, 0, sibling);
+        this.movingNodeId = null;
         this.closeIconPickerState();
         this.customRolesModeForId = null;
         this.openEditorId = sibling.id;
@@ -5499,12 +6291,14 @@ export default class extends Controller {
         if (!changed) {
             this.collapsedIds.delete(parentId);
             this.renderTree(false);
+            this.restoreTreeFocus(parentId);
             return;
         }
         this.pushHistory();
         ctx.node.children.splice(0, ctx.node.children.length, ...sorted);
         this.collapsedIds.delete(parentId);
         this.renderTree();
+        this.restoreTreeFocus(parentId);
         this.showToast(`${ctx.node.children.length} ${this.t('sorted_toast', 'öğe sıralandı')}`);
     }
 
@@ -5525,7 +6319,7 @@ export default class extends Controller {
 
     getSortedByLabel(list, direction = 'asc') {
         const factor = direction === 'desc' ? -1 : 1;
-        return [...list].sort((a, b) => factor * String(a.label || '').localeCompare(String(b.label || ''), undefined, { numeric: true, sensitivity: 'base' }));
+        return [...list].sort((a, b) => factor * String(a.label ?? '').localeCompare(String(b.label ?? ''), undefined, { numeric: true, sensitivity: 'base' }));
     }
 
     matchesStatusFilter(node, filterKey) {
@@ -5557,8 +6351,8 @@ export default class extends Controller {
             let anyVisible = false;
             nodes.forEach((node) => {
                 const queryOk = q === ''
-                    || (node.label || '').toLowerCase().includes(q)
-                    || (node.url || '').toLowerCase().includes(q);
+                    || this.displayLabel(node).toLowerCase().includes(q)
+                    || String(node.url ?? '').toLowerCase().includes(q);
                 const statusOk = filterKey === 'all' || this.matchesStatusFilter(node, filterKey);
                 const selfMatch = queryOk && statusOk;
                 if (selfMatch) {
@@ -5605,15 +6399,24 @@ export default class extends Controller {
 
         if (!defs.length) {
             this.activeFilter = 'all';
-            this.filterPillsTarget.hidden = true;
-            this.filterPillsTarget.innerHTML = '';
+            if (this.lastFilterPillsSig !== 'empty' || !this.filterPillsTarget.hidden) {
+                this.lastFilterPillsSig = 'empty';
+                this.filterPillsTarget.hidden = true;
+                this.filterPillsTarget.innerHTML = '';
+            }
             return;
         }
 
+        const pillsSig = `${this.activeFilter}|${defs.map((d) => `${d.key}:${d.count}`).join(',')}`;
+        if (this.lastFilterPillsSig === pillsSig && !this.filterPillsTarget.hidden && this.filterPillsTarget.innerHTML !== '') {
+            return;
+        }
+        this.lastFilterPillsSig = pillsSig;
+
         this.filterPillsTarget.hidden = false;
         this.filterPillsTarget.innerHTML = [
-            `<button class="lmb-filter-pill ${this.activeFilter === 'all' ? 'is-active' : ''}" type="button" data-status-filter="all">${this.escapeHtml(this.t('filter_all', 'Tümü'))}</button>`,
-            ...defs.map((d) => `<button class="lmb-filter-pill ${this.activeFilter === d.key ? 'is-active' : ''}" type="button" data-status-filter="${this.escapeAttr(d.key)}">${this.escapeHtml(d.label)} <span class="lmb-badge-count">${d.count}</span></button>`),
+            `<button class="lmb-filter-pill ${this.activeFilter === 'all' ? 'is-active' : ''}" type="button" data-status-filter="all" aria-pressed="${this.activeFilter === 'all' ? 'true' : 'false'}">${this.escapeHtml(this.t('filter_all', 'Tümü'))}</button>`,
+            ...defs.map((d) => `<button class="lmb-filter-pill ${this.activeFilter === d.key ? 'is-active' : ''}" type="button" data-status-filter="${this.escapeAttr(d.key)}" aria-pressed="${this.activeFilter === d.key ? 'true' : 'false'}">${this.escapeHtml(d.label)} <span class="lmb-badge-count">${d.count}</span></button>`),
         ].join('');
 
         this.filterPillsTarget.querySelectorAll('[data-status-filter]').forEach((btn) => {
@@ -5657,11 +6460,11 @@ export default class extends Controller {
                 : (typeof s.savedItemCount === 'number' ? s.savedItemCount : (Number(s.itemCount) || 0));
             const hasDraft = isActive ? this.hasDraftValue : Boolean(s.hasDraft);
             return `
-                <button class="lmb-locale-tab ${isActive ? 'is-active' : ''}" type="button" data-switch-locale="${this.escapeAttr(loc)}">
+                <button class="lmb-locale-tab ${isActive ? 'is-active' : ''}" type="button" data-switch-locale="${this.escapeAttr(loc)}" aria-pressed="${isActive ? 'true' : 'false'}">
                     ${this.svgIcon('globe', 12)}
                     <span>${this.escapeHtml(loc.toUpperCase())}</span>
                     <span class="lmb-badge-count">${displayCount}</span>
-                    ${hasDraft ? `<span class="lmb-locale-draft-dot" title="${this.escapeAttr(this.t('server_draft_badge', 'Taslak'))}" aria-hidden="true"></span>` : ''}
+                    ${hasDraft ? `<span class="lmb-locale-draft-dot" title="${this.escapeAttr(this.t('draft_mode_badge', 'Taslak'))}" aria-hidden="true"></span>` : ''}
                 </button>
             `;
         }).join('');
@@ -5669,9 +6472,17 @@ export default class extends Controller {
         this.localeBarTarget.querySelectorAll('[data-switch-locale]').forEach((btn) => {
             btn.addEventListener('click', () => {
                 const targetLocale = btn.dataset.switchLocale;
-                if (targetLocale && targetLocale !== currentLoc) {
-                    this.switchLocale(targetLocale);
+                if (!targetLocale) {
+                    return;
                 }
+                if (targetLocale === currentLoc) {
+                    if (this.localeAbortController) {
+                        this.localeAbortController.abort();
+                        this.localeAbortController = null;
+                    }
+                    return;
+                }
+                this.switchLocale(targetLocale);
             });
         });
     }
@@ -5717,7 +6528,7 @@ export default class extends Controller {
         if (!this.loadUrlTemplateValue || this.isSaving || this.isManagingMenu) {
             return;
         }
-        if (this.dirty && !window.confirm(this.t('locale_switch_confirm', 'Kaydedilmemiş değişiklikler var. Dil değiştirilsin mi?'))) {
+        if (this.dirty && !this.confirmAction(this.t('locale_switch_confirm', 'Kaydedilmemiş değişiklikler var. Dil değiştirilsin mi?'))) {
             return;
         }
         if (this.menuAbortController) {
@@ -5727,10 +6538,13 @@ export default class extends Controller {
         if (this.localeAbortController) {
             this.localeAbortController.abort();
         }
+        this.abortPendingClone();
         const ctrl = new AbortController();
         this.localeAbortController = ctrl;
         const codeAtStart = this.codeValue;
+        const seqAtStart = this.mutationSeq;
 
+        this.closeMenuSwitcher();
         this.closeContextMenu();
         this.closeMoveModal();
         this.closeUtilityModal();
@@ -5757,6 +6571,10 @@ export default class extends Controller {
             if (!this.element.isConnected || this.localeAbortController !== ctrl || this.codeValue !== codeAtStart || this.isSaving || this.isManagingMenu) {
                 return;
             }
+            if (this.mutationSeq !== seqAtStart && this.dirty && !this.confirmAction(this.t('locale_switch_confirm', 'Kaydedilmemiş değişiklikler var. Dil değiştirilsin mi?'))) {
+                this.renderLocaleBar();
+                return;
+            }
             this.localeValue = targetLocale;
             this.versionValue = data.version || '';
             this.hasDraftValue = Boolean(data.hasDraft);
@@ -5764,7 +6582,7 @@ export default class extends Controller {
                 this.maxDepthValue = data.maxDepth;
             }
             this.items = this.sanitizeImportedTree(Array.isArray(data.items) ? data.items : [], this.maxDepthValue, MAX_SERVER_NODES);
-            this.brokenIds = new Set(Array.isArray(data.brokenIds) ? data.brokenIds : []);
+            this.brokenIds = new Set(Array.isArray(data.brokenIds) ? data.brokenIds.map(String) : []);
             this.staleLabels = data.staleLabels && typeof data.staleLabels === 'object' && !Array.isArray(data.staleLabels) ? data.staleLabels : {};
             this.ingestServerIconMeta(data);
             if (typeof data.name === 'string' && data.name.trim() !== '') {
@@ -5793,15 +6611,20 @@ export default class extends Controller {
                     }
                 });
             }
-            this.history = [];
-            this.future = [];
+            this.clearHistoryStacks();
+            this.cleanSnapshotJson = JSON.stringify(this.items);
             this.dirty = false;
             this.mutationSeq++;
+            this.menuContextEpoch = (this.menuContextEpoch || 0) + 1;
             this.resetTransientUiState({ clearSearch: true, clearCollapsed: true });
             this.insertTarget = 'root:bottom';
-            this.insertTargetOptionsRendered = false;
+            this.lastInsertTargetSig = null;
             this.checkLocalDraft();
             this.syncCurrentMenuInCatalog();
+            this.syncDomValuesSnapshot(this.items, {
+                brokenIds: Array.from(this.brokenIds),
+                staleLabels: this.staleLabels,
+            });
             this.renderTree(false);
             this.refreshLoadedSources();
             this.syncHiddenInput(false);
@@ -5823,7 +6646,10 @@ export default class extends Controller {
             return;
         }
         const active = document.activeElement;
-        this.lastModalTriggerEl = active instanceof HTMLElement && active !== document.body && active !== document.documentElement ? active : null;
+        this.closeMenuSwitcher();
+        this.closeContextMenu();
+        this.closeMoveModal();
+        this.lastModalTriggerEl = active instanceof HTMLElement && active !== document.body && active !== document.documentElement && active.isConnected ? active : null;
         const currentLoc = this.getEffectiveLocaleKey();
         const menus = (this.availableMenus || []).filter((m) => !(m.code === this.codeValue && (m.locale || '') === currentLoc));
         this.utilityModalTarget.hidden = false;
@@ -5850,7 +6676,7 @@ export default class extends Controller {
                 </div>
             </div>
         `;
-        this.bindUtilityModalChrome();
+        this.bindUtilityModalChrome('clone');
         this.utilityModalTarget.querySelectorAll('[data-clone-idx]').forEach((btn) => {
             btn.addEventListener('click', () => {
                 const chosen = menus[Number(btn.dataset.cloneIdx)];
@@ -5873,20 +6699,24 @@ export default class extends Controller {
             Ç: 'c', Ğ: 'g', İ: 'i', I: 'i', Ö: 'o', Ş: 's', Ü: 'u',
         };
         const mapped = String(input || '').replace(/[çğıöşüÇĞİIÖŞÜ]/g, (ch) => trMap[ch] || ch);
-        return mapped
+        const slug = mapped
             .toLowerCase()
             .replace(/[^a-z0-9_-]+/g, '_')
             .replace(/^[_-]+|[_-]+$/g, '')
             .replace(/[_-]{2,}/g, '_')
             .slice(0, 64);
+        if (/^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])$/i.test(slug)) {
+            return `${slug}_menu`;
+        }
+        return slug;
     }
 
-    syncCurrentMenuInCatalog() {
+    syncCurrentMenuInCatalog(itemCountOverride = null) {
         if (!Array.isArray(this.availableMenus)) {
             this.availableMenus = [];
         }
         const currentLoc = this.localeValue || null;
-        const currentCount = this.countNodes(this.items);
+        const currentCount = typeof itemCountOverride === 'number' ? itemCountOverride : this.countNodes(this.items);
         const existingIdx = this.availableMenus.findIndex(
             (m) => m && m.code === this.codeValue && (m.locale || null) === currentLoc,
         );
@@ -6032,6 +6862,7 @@ export default class extends Controller {
                     class="lmb-menu-option ${isActive ? 'is-active' : ''} ${isHighlighted ? 'is-highlighted' : ''}"
                     type="button"
                     role="option"
+                    tabindex="-1"
                     aria-selected="${isActive ? 'true' : 'false'}"
                     data-switch-menu="${this.escapeAttr(m.code)}"
                 >
@@ -6039,7 +6870,7 @@ export default class extends Controller {
                     <span class="lmb-menu-option-name">${this.escapeHtml(m.name)}</span>
                     <code class="lmb-menu-code-pill">${this.escapeHtml(m.code)}</code>
                     <span class="lmb-badge-count">${m.itemCount}</span>
-                    ${m.hasDraft ? `<span class="lmb-locale-draft-dot" title="${this.escapeAttr(this.t('server_draft_badge', 'Taslak'))}" aria-hidden="true"></span>` : ''}
+                    ${m.hasDraft ? `<span class="lmb-locale-draft-dot" title="${this.escapeAttr(this.t('draft_mode_badge', 'Taslak'))}" aria-hidden="true"></span>` : ''}
                 </button>
             `;
         }).join('');
@@ -6059,8 +6890,8 @@ export default class extends Controller {
             btn.addEventListener('click', (e) => {
                 e.stopPropagation();
                 const targetCode = btn.dataset.switchMenu;
-                this.closeMenuSwitcher();
-                this.switchMenu(targetCode);
+                this.closeMenuSwitcher(true);
+                this.switchMenu(targetCode, { restoreSwitcherFocus: true });
             });
         });
     }
@@ -6072,7 +6903,9 @@ export default class extends Controller {
         if (this.hasMenuNameTarget) {
             this.menuNameTarget.textContent = this.menuTitle || this.humanizeCode(this.codeValue);
         }
-        this.element.setAttribute('aria-label', this.menuTitle || this.codeValue);
+        const effectiveLabel = this.menuTitle || this.codeValue;
+        this.element.setAttribute?.('aria-label', effectiveLabel);
+        this.element.querySelector?.('.lmb-tree-panel')?.setAttribute('aria-label', effectiveLabel);
 
         if (!this.hasMenuBarTarget) {
             return;
@@ -6121,7 +6954,7 @@ export default class extends Controller {
                         <span class="lmb-menu-switcher-name">${this.escapeHtml(activeEntry.name)}</span>
                         <code class="lmb-menu-code-pill">${this.escapeHtml(activeEntry.code)}</code>
                         <span class="lmb-badge-count">${activeEntry.itemCount}</span>
-                        ${activeEntry.hasDraft ? `<span class="lmb-locale-draft-dot" title="${this.escapeAttr(this.t('server_draft_badge', 'Taslak'))}" aria-hidden="true"></span>` : ''}
+                        ${activeEntry.hasDraft ? `<span class="lmb-locale-draft-dot" title="${this.escapeAttr(this.t('draft_mode_badge', 'Taslak'))}" aria-hidden="true"></span>` : ''}
                         <span class="lmb-menu-switcher-chevron" aria-hidden="true">${this.svgIcon('chevron-down', 14)}</span>
                     </button>
                     <div class="lmb-menu-popover" data-menu-popover ${this.menuSwitcherOpen ? '' : 'hidden'}>
@@ -6151,6 +6984,7 @@ export default class extends Controller {
             </div>
         `;
 
+        const switcherEl = this.menuBarTarget.querySelector('[data-menu-switcher]');
         const switcherBtn = this.menuBarTarget.querySelector('[data-toggle-menu-switcher]');
         const popover = this.menuBarTarget.querySelector('[data-menu-popover]');
         const searchInput = this.menuBarTarget.querySelector('[data-menu-switcher-search]');
@@ -6167,9 +7001,22 @@ export default class extends Controller {
                 searchInput.removeAttribute('aria-activedescendant');
             }
         };
+        if (this.menuSwitcherOpen) {
+            syncActiveDescendant();
+        }
+        switcherEl?.addEventListener('focusout', (e) => {
+            if (!this.menuSwitcherOpen) {
+                return;
+            }
+            const nextTarget = e.relatedTarget;
+            if (nextTarget && !switcherEl.contains(nextTarget)) {
+                this.closeMenuSwitcher();
+            }
+        });
 
         switcherBtn?.addEventListener('click', (e) => {
             e.stopPropagation();
+            this.closeContextMenu();
             if (this.menuSwitcherOpen) {
                 this.closeMenuSwitcher();
                 return;
@@ -6237,8 +7084,8 @@ export default class extends Controller {
                 const pickedBtn = opts[currentIdx];
                 const targetCode = pickedBtn?.dataset?.switchMenu;
                 if (targetCode) {
-                    this.closeMenuSwitcher();
-                    this.switchMenu(targetCode);
+                    this.closeMenuSwitcher(true);
+                    this.switchMenu(targetCode, { restoreSwitcherFocus: true });
                 }
             }
         });
@@ -6273,7 +7120,7 @@ export default class extends Controller {
                 const candidate = this.editorUrlTemplateValue.replace('__CODE__', encodeURIComponent(this.codeValue));
                 const urlObj = new URL(candidate, window.location.origin);
                 if (urlObj.origin === window.location.origin) {
-                    window.history.replaceState(null, '', urlObj.pathname + urlObj.search + urlObj.hash);
+                    window.history.replaceState(window.history.state, '', urlObj.pathname + urlObj.search + urlObj.hash);
                 }
             } catch {
                 // Ignore invalid URL templates.
@@ -6296,7 +7143,7 @@ export default class extends Controller {
             this.maxDepthValue = data.maxDepth;
         }
         this.items = this.sanitizeImportedTree(Array.isArray(data.items) ? data.items : [], this.maxDepthValue, MAX_SERVER_NODES);
-        this.brokenIds = new Set(Array.isArray(data.brokenIds) ? data.brokenIds : []);
+        this.brokenIds = new Set(Array.isArray(data.brokenIds) ? data.brokenIds.map(String) : []);
         this.staleLabels = data.staleLabels && typeof data.staleLabels === 'object' && !Array.isArray(data.staleLabels)
             ? data.staleLabels
             : {};
@@ -6327,28 +7174,114 @@ export default class extends Controller {
                 }
             });
         }
-        this.history = [];
-        this.future = [];
+        this.clearHistoryStacks();
+        this.cleanSnapshotJson = JSON.stringify(this.items);
         this.dirty = false;
         this.mutationSeq++;
+        this.menuContextEpoch = (this.menuContextEpoch || 0) + 1;
         this.resetTransientUiState({ clearSearch: true, clearCollapsed: true });
         this.insertTarget = 'root:bottom';
-        this.insertTargetOptionsRendered = false;
+        this.lastInsertTargetSig = null;
         this.checkLocalDraft();
         this.syncCurrentMenuInCatalog();
+        this.syncDomValuesSnapshot(this.items);
         this.renderTree(false);
         this.refreshLoadedSources();
         this.syncHiddenInput(false);
         this.syncBrowserEditorUrl();
     }
 
-    async switchMenu(targetCode, { skipConfirm = false } = {}) {
-        const cleanCode = String(targetCode || '').trim();
-        if (!cleanCode || cleanCode === this.codeValue || !this.loadUrlTemplateValue || this.isSaving || this.isManagingMenu) {
+    syncIconValuesSnapshot(itemLists = [this.items]) {
+        this.lockedIconsValue = Array.from(this.lockedIcons || []);
+        if (!(this.svgCache instanceof Map) || this.svgCache.size === 0) {
+            this.iconSvgsValue = {};
             return;
         }
-        if (!skipConfirm && this.dirty && !window.confirm(this.t('menu_switch_confirm', 'Kaydedilmemiş değişiklikler var. Başka menüye geçilsin mi?'))) {
+        const usedIcons = new Set();
+        const collectIcons = (list) => {
+            if (!Array.isArray(list)) {
+                return;
+            }
+            for (const node of list) {
+                if (node && typeof node === 'object') {
+                    if (typeof node.icon === 'string' && node.icon.trim() !== '') {
+                        usedIcons.add(node.icon.trim());
+                    }
+                    if (Array.isArray(node.children)) {
+                        collectIcons(node.children);
+                    }
+                }
+            }
+        };
+        itemLists.forEach((list) => collectIcons(list));
+        const iconSvgs = {};
+        usedIcons.forEach((iconName) => {
+            if (this.svgCache.has(iconName)) {
+                iconSvgs[iconName] = this.svgCache.get(iconName);
+            }
+        });
+        this.iconSvgsValue = iconSvgs;
+    }
+
+    syncDomValuesSnapshot(itemsSnapshot = null, healthOverride = null) {
+        if (Array.isArray(itemsSnapshot)) {
+            this.serverSnapshotItems = structuredClone(itemsSnapshot);
+            this.serverSnapshotBrokenIds = Array.isArray(healthOverride?.brokenIds)
+                ? healthOverride.brokenIds.map(String)
+                : Array.from(this.brokenIds || []);
+            this.serverSnapshotStaleLabels = healthOverride?.staleLabels && typeof healthOverride.staleLabels === 'object' && !Array.isArray(healthOverride.staleLabels)
+                ? { ...healthOverride.staleLabels }
+                : (this.staleLabels && typeof this.staleLabels === 'object' ? { ...this.staleLabels } : {});
+        }
+        const snapshotItems = Array.isArray(this.serverSnapshotItems) ? this.serverSnapshotItems : this.items;
+        this.itemsValue = snapshotItems;
+        this.menuTitleValue = this.menuTitle || '';
+        this.availableMenusValue = Array.isArray(this.availableMenus) ? this.availableMenus : [];
+        this.localesValue = Array.isArray(this.localeSummaries)
+            ? this.localeSummaries.map((s) => ({
+                locale: s.locale,
+                itemCount: Number(s.savedItemCount ?? s.itemCount) || 0,
+                hasDraft: Boolean(s.hasDraft),
+            }))
+            : [];
+        this.brokenIdsValue = Array.isArray(this.serverSnapshotBrokenIds)
+            ? [...this.serverSnapshotBrokenIds]
+            : Array.from(this.brokenIds || []);
+        this.staleLabelsValue = this.serverSnapshotStaleLabels && typeof this.serverSnapshotStaleLabels === 'object'
+            ? { ...this.serverSnapshotStaleLabels }
+            : {};
+        this.syncIconValuesSnapshot([snapshotItems, this.items]);
+    }
+
+    abortPendingClone() {
+        if (this.cloneAbortController) {
+            this.cloneAbortController.abort();
+            this.cloneAbortController = null;
+        }
+    }
+
+    async switchMenu(targetCode, { skipConfirm = false, allowDuringManage = false, restoreSwitcherFocus = false } = {}) {
+        const cleanCode = String(targetCode || '').trim();
+        if (!cleanCode) {
+            return;
+        }
+        if (cleanCode === this.codeValue) {
+            if (this.menuAbortController) {
+                this.menuAbortController.abort();
+                this.menuAbortController = null;
+            }
+            return;
+        }
+        if (!this.loadUrlTemplateValue || this.isSaving || (!allowDuringManage && this.isManagingMenu)) {
+            return false;
+        }
+        if (!skipConfirm && this.dirty && !this.confirmAction(this.t('menu_switch_confirm', 'Kaydedilmemiş değişiklikler var. Başka menüye geçilsin mi?'))) {
             this.renderMenuBar();
+            if (restoreSwitcherFocus && this.hasMenuBarTarget) {
+                this.scheduleFocus(() => {
+                    this.menuBarTarget.querySelector('[data-toggle-menu-switcher]')?.focus();
+                });
+            }
             return;
         }
         if (this.localeAbortController) {
@@ -6358,9 +7291,12 @@ export default class extends Controller {
         if (this.menuAbortController) {
             this.menuAbortController.abort();
         }
+        this.abortPendingClone();
         const ctrl = new AbortController();
         this.menuAbortController = ctrl;
+        const seqAtStart = this.mutationSeq;
 
+        this.closeMenuSwitcher();
         this.closeContextMenu();
         this.closeMoveModal();
         this.closeUtilityModal();
@@ -6389,15 +7325,34 @@ export default class extends Controller {
                 throw new Error('HTTP ' + response.status);
             }
             const data = await response.json();
-            if (!this.element.isConnected || this.menuAbortController !== ctrl || this.isSaving || this.isManagingMenu) {
+            if (!this.element.isConnected || this.menuAbortController !== ctrl || this.isSaving || (!allowDuringManage && this.isManagingMenu)) {
+                return false;
+            }
+            if (!skipConfirm && this.mutationSeq !== seqAtStart && this.dirty && !this.confirmAction(this.t('menu_switch_confirm', 'Kaydedilmemiş değişiklikler var. Başka menüye geçilsin mi?'))) {
+                this.renderMenuBar();
+                if (restoreSwitcherFocus && this.hasMenuBarTarget) {
+                    this.scheduleFocus(() => {
+                        this.menuBarTarget.querySelector('[data-toggle-menu-switcher]')?.focus();
+                    });
+                }
                 return false;
             }
             this.applyLoadedMenuPayload(data, cleanCode);
+            if (restoreSwitcherFocus && this.hasMenuBarTarget) {
+                this.scheduleFocus(() => {
+                    this.menuBarTarget.querySelector('[data-toggle-menu-switcher]')?.focus();
+                });
+            }
             this.showToast(`"${this.menuTitle}" ${this.t('menu_switched_toast', 'menüsü yüklendi')}`);
             return true;
         } catch (err) {
             if (err?.name !== 'AbortError' && this.element.isConnected && this.menuAbortController === ctrl) {
                 this.showToast(this.t('load_error', 'Yükleme başarısız oldu'));
+                if (restoreSwitcherFocus && this.hasMenuBarTarget) {
+                    this.scheduleFocus(() => {
+                        this.menuBarTarget.querySelector('[data-toggle-menu-switcher]')?.focus();
+                    });
+                }
             }
             return false;
         } finally {
@@ -6408,11 +7363,14 @@ export default class extends Controller {
     }
 
     openCreateMenuModal() {
-        if (!this.hasUtilityModalTarget || !this.createMenuUrlValue || this.isManagingMenu) {
+        if (!this.hasUtilityModalTarget || !this.createMenuUrlValue || this.isSaving || this.isManagingMenu) {
             return;
         }
         const active = document.activeElement;
-        this.lastModalTriggerEl = active instanceof HTMLElement && active !== document.body && active !== document.documentElement ? active : null;
+        this.closeMenuSwitcher();
+        this.closeContextMenu();
+        this.closeMoveModal();
+        this.lastModalTriggerEl = active instanceof HTMLElement && active !== document.body && active !== document.documentElement && active.isConnected ? active : null;
         const maxCeiling = Math.min(10, Math.max(1, Number(this.configuredMaxDepthValue) || this.maxDepthValue || 4));
         const defaultDepth = Math.min(maxCeiling, Math.max(1, Number(this.maxDepthValue) || maxCeiling));
         const depthOptions = Array.from({ length: maxCeiling }, (_, i) => i + 1);
@@ -6456,7 +7414,7 @@ export default class extends Controller {
                                 `).join('')}
                             </select>
                         </div>
-                        <div class="lmb-notice-banner lmb-notice-warning" data-menu-form-error hidden></div>
+                        <div class="lmb-notice-banner lmb-notice-warning" role="alert" data-menu-form-error hidden></div>
                         <div class="lmb-modal-actions">
                             <button class="lmb-btn lmb-btn-sm lmb-btn-ghost" type="button" data-utility-close>${this.escapeHtml(this.t('cancel', 'İptal'))}</button>
                             <button class="lmb-btn lmb-btn-sm lmb-btn-primary" type="button" data-create-submit>${this.svgIcon('plus', 13)} ${this.escapeHtml(this.t('create_menu_submit', 'Menüyü Oluştur'))}</button>
@@ -6465,7 +7423,7 @@ export default class extends Controller {
                 </div>
             </div>
         `;
-        this.bindUtilityModalChrome();
+        this.bindUtilityModalChrome('create');
 
         const nameInput = this.utilityModalTarget.querySelector('[data-create-name]');
         const codeInput = this.utilityModalTarget.querySelector('[data-create-code]');
@@ -6525,22 +7483,24 @@ export default class extends Controller {
         const name = String(formState.name || '').trim();
         const code = String(formState.code || '').trim();
         const showFormError = (msg) => {
-            if (formState.errorBox) {
+            if (formState.errorBox && formState.errorBox.isConnected) {
                 formState.errorBox.textContent = msg;
                 formState.errorBox.hidden = false;
+            } else {
+                this.showToast(msg);
             }
         };
         if (!name) {
-            showFormError(this.t('field_menu_name', 'Menü Başlığı'));
+            showFormError(this.t('menu_name_required', 'Menü başlığı zorunludur'));
             formState.nameInput?.focus();
             return;
         }
-        if (!/^[a-zA-Z0-9_-]{1,64}$/.test(code)) {
+        if (!/^[a-zA-Z0-9_-]{1,64}$/.test(code) || /^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])$/i.test(code)) {
             showFormError(this.t('invalid_menu_code', 'Geçersiz menü kodu (yalnızca a-z, 0-9, - ve _ kullanın)'));
             formState.codeInput?.focus();
             return;
         }
-        if (this.dirty && !window.confirm(this.t('menu_switch_confirm', 'Kaydedilmemiş değişiklikler var. Başka menüye geçilsin mi?'))) {
+        if (this.dirty && !this.confirmAction(this.t('menu_switch_confirm', 'Kaydedilmemiş değişiklikler var. Başka menüye geçilsin mi?'))) {
             return;
         }
 
@@ -6552,6 +7512,7 @@ export default class extends Controller {
             this.menuAbortController.abort();
             this.menuAbortController = null;
         }
+        this.abortPendingClone();
         if (formState.errorBox) {
             formState.errorBox.hidden = true;
         }
@@ -6594,11 +7555,16 @@ export default class extends Controller {
             if (!response.ok) {
                 throw new Error(data.error || 'HTTP ' + response.status);
             }
-            this.closeUtilityModal();
+            if (this.activeUtilityModalType === 'create') {
+                this.closeUtilityModal();
+            }
             this.applyLoadedMenuPayload(data, code);
+            if (this.hasMenuBarTarget && (!document.activeElement || document.activeElement === document.body || document.activeElement === document.documentElement)) {
+                (this.menuBarTarget.querySelector('[data-open-create-menu]') || this.menuBarTarget.querySelector('[data-toggle-menu-switcher]'))?.focus();
+            }
             this.showToast(`"${this.menuTitle}" ${this.t('menu_created_toast', 'menüsü oluşturuldu')}`);
         } catch (err) {
-            if (err?.name !== 'AbortError') {
+            if (err?.name !== 'AbortError' && this.element.isConnected) {
                 showFormError(err.message || this.t('save_error', 'Kaydedilirken bir hata oluştu'));
             }
         } finally {
@@ -6615,7 +7581,10 @@ export default class extends Controller {
             return;
         }
         const active = document.activeElement;
-        this.lastModalTriggerEl = active instanceof HTMLElement && active !== document.body && active !== document.documentElement ? active : null;
+        this.closeMenuSwitcher();
+        this.closeContextMenu();
+        this.closeMoveModal();
+        this.lastModalTriggerEl = active instanceof HTMLElement && active !== document.body && active !== document.documentElement && active.isConnected ? active : null;
         const currentTreeDepth = this.items.length ? Math.max(...this.items.map((n) => this.getSubtreeDepth(n))) : 0;
         const maxCeiling = Math.min(10, Math.max(1, Number(this.configuredMaxDepthValue) || 4, Number(this.maxDepthValue) || 4));
         const currentDepth = Math.min(maxCeiling, Math.max(1, Number(this.maxDepthValue) || maxCeiling));
@@ -6651,7 +7620,7 @@ export default class extends Controller {
                                 <button class="lmb-btn lmb-btn-sm" type="button" data-copy-snippet>${this.svgIcon('copy', 12)} ${this.escapeHtml(this.t('copy_snippet', 'Kopyala'))}</button>
                             </div>
                         </div>
-                        <div class="lmb-notice-banner lmb-notice-warning" data-menu-form-error hidden></div>
+                        <div class="lmb-notice-banner lmb-notice-warning" role="alert" data-menu-form-error hidden></div>
                         <div class="lmb-modal-actions">
                             <button class="lmb-btn lmb-btn-sm lmb-btn-ghost" type="button" data-utility-close>${this.escapeHtml(this.t('cancel', 'İptal'))}</button>
                             <button class="lmb-btn lmb-btn-sm lmb-btn-primary" type="button" data-edit-submit>${this.svgIcon('check', 13)} ${this.escapeHtml(this.t('save_menu_settings', 'Ayarları Kaydet'))}</button>
@@ -6669,7 +7638,7 @@ export default class extends Controller {
                 </div>
             </div>
         `;
-        this.bindUtilityModalChrome();
+        this.bindUtilityModalChrome('edit');
 
         const nameInput = this.utilityModalTarget.querySelector('[data-edit-name]');
         const depthSelect = this.utilityModalTarget.querySelector('[data-edit-depth]');
@@ -6701,18 +7670,20 @@ export default class extends Controller {
     }
 
     async submitUpdateMenu(formState, submitBtn, forceOverwrite = false) {
-        if (!this.updateMenuUrlValue || this.isSaving || (this.isManagingMenu && !forceOverwrite)) {
+        if (!this.updateMenuUrlValue || this.isSaving || this.isManagingMenu) {
             return;
         }
         const name = String(formState.name || '').trim();
         const showFormError = (msg) => {
-            if (formState.errorBox) {
+            if (formState.errorBox && formState.errorBox.isConnected) {
                 formState.errorBox.textContent = msg;
                 formState.errorBox.hidden = false;
+            } else {
+                this.showToast(msg);
             }
         };
         if (!name) {
-            showFormError(this.t('field_menu_name', 'Menü Başlığı'));
+            showFormError(this.t('menu_name_required', 'Menü başlığı zorunludur'));
             formState.nameInput?.focus();
             return;
         }
@@ -6730,6 +7701,7 @@ export default class extends Controller {
             this.menuAbortController.abort();
             this.menuAbortController = null;
         }
+        this.abortPendingClone();
         if (formState.errorBox) {
             formState.errorBox.hidden = true;
         }
@@ -6737,9 +7709,12 @@ export default class extends Controller {
         if (submitBtn) {
             submitBtn.disabled = true;
         }
+        const force = forceOverwrite === true;
+        const epochAtStart = this.menuContextEpoch || 0;
         const codeAtStart = this.codeValue;
         const localeAtStart = this.localeValue;
         const ctrl = this.trackAbortController();
+        this.updateMenuAbortController = ctrl;
 
         try {
             const response = await fetch(this.updateMenuUrlValue, {
@@ -6756,16 +7731,23 @@ export default class extends Controller {
                     name,
                     maxDepth: formState.maxDepth,
                     expectedVersion: this.versionValue || null,
-                    forceOverwrite,
+                    forceOverwrite: force,
                 }),
                 signal: ctrl.signal,
             });
             const data = await response.json().catch(() => ({}));
-            if (!this.element.isConnected || this.codeValue !== codeAtStart || this.localeValue !== localeAtStart) {
+            if (
+                !this.element.isConnected
+                || this.updateMenuAbortController !== ctrl
+                || (this.menuContextEpoch || 0) !== epochAtStart
+                || this.codeValue !== codeAtStart
+                || this.localeValue !== localeAtStart
+            ) {
                 return;
             }
-            if (response.status === 409 && data.code === 'version_conflict' && !forceOverwrite) {
-                if (window.confirm(this.t('version_conflict_confirm', 'Bu menü başka bir oturumda değiştirilmiş. Yine de üzerine yazmak istiyor musunuz?'))) {
+            if (response.status === 409 && data.code === 'version_conflict' && !force) {
+                if (this.confirmAction(this.t('version_conflict_confirm', 'Bu menü başka bir oturumda değiştirilmiş. Yine de üzerine yazmak istiyor musunuz?'))) {
+                    this.updateMenuAbortController = null;
                     this.releaseAbortController(ctrl);
                     this.isManagingMenu = false;
                     await this.submitUpdateMenu(formState, submitBtn, true);
@@ -6784,26 +7766,73 @@ export default class extends Controller {
             if (typeof data.version === 'string' && data.version !== '') {
                 this.versionValue = data.version;
             }
+            if (data.hasDraft !== undefined) {
+                this.hasDraftValue = Boolean(data.hasDraft);
+                const currentLoc = this.getEffectiveLocaleKey();
+                this.localeSummaries.forEach((s) => {
+                    if (s.locale === currentLoc) {
+                        s.hasDraft = this.hasDraftValue;
+                    }
+                });
+            }
             if (Array.isArray(data.availableMenus)) {
                 this.availableMenus = data.availableMenus;
             }
+            if (this.maxDepthValue < prevDepth) {
+                const fitsDepth = (snap) => !Array.isArray(snap) || snap.every((n) => this.getSubtreeDepth(n) <= this.maxDepthValue);
+                const filterPaired = (snaps, healths) => {
+                    const nextSnaps = [];
+                    const nextHealths = [];
+                    snaps.forEach((snap, idx) => {
+                        if (fitsDepth(snap)) {
+                            nextSnaps.push(snap);
+                            if (Array.isArray(healths) && idx < healths.length) {
+                                nextHealths.push(healths[idx]);
+                            }
+                        }
+                    });
+                    return [nextSnaps, nextHealths];
+                };
+                [this.history, this.healthHistory] = filterPaired(this.history, this.healthHistory);
+                [this.future, this.healthFuture] = filterPaired(this.future, this.healthFuture);
+            }
             this.syncCurrentMenuInCatalog();
+            this.syncDomValuesSnapshot();
             this.renderInsertTargetOptions();
             this.renderMenuBar();
+            this.renderServerDraftBanner();
+            this.renderLocaleBar();
             if (this.maxDepthValue !== prevDepth) {
                 this.renderTree(false);
+            } else {
+                this.updateMetaUI();
             }
-            this.closeUtilityModal();
+            if (this.activeUtilityModalType === 'edit') {
+                this.closeUtilityModal();
+            }
+            if (this.hasMenuBarTarget && (!document.activeElement || document.activeElement === document.body || document.activeElement === document.documentElement)) {
+                this.menuBarTarget.querySelector('[data-open-edit-menu]')?.focus();
+            }
             this.showToast(this.t('menu_updated_toast', 'Menü ayarları güncellendi'));
         } catch (err) {
-            if (err?.name !== 'AbortError') {
+            if (
+                err?.name !== 'AbortError'
+                && this.element.isConnected
+                && this.updateMenuAbortController === ctrl
+                && (this.menuContextEpoch || 0) === epochAtStart
+                && this.codeValue === codeAtStart
+                && this.localeValue === localeAtStart
+            ) {
                 showFormError(err.message || this.t('save_error', 'Kaydedilirken bir hata oluştu'));
             }
         } finally {
             this.releaseAbortController(ctrl);
-            this.isManagingMenu = false;
-            if (submitBtn && submitBtn.isConnected) {
-                submitBtn.disabled = false;
+            if (this.updateMenuAbortController === ctrl) {
+                this.updateMenuAbortController = null;
+                this.isManagingMenu = false;
+                if (submitBtn && submitBtn.isConnected) {
+                    submitBtn.disabled = false;
+                }
             }
         }
     }
@@ -6836,7 +7865,7 @@ export default class extends Controller {
         if (!this.deleteMenuUrlValue || this.isSaving || this.isManagingMenu) {
             return;
         }
-        if (!window.confirm(this.t('menu_delete_confirm', 'Bu menüyü kalıcı olarak silmek istediğinize emin misiniz?'))) {
+        if (!this.confirmAction(this.t('menu_delete_confirm', 'Bu menüyü kalıcı olarak silmek istediğinize emin misiniz?'))) {
             return;
         }
         if (this.localeAbortController) {
@@ -6847,6 +7876,7 @@ export default class extends Controller {
             this.menuAbortController.abort();
             this.menuAbortController = null;
         }
+        this.abortPendingClone();
         this.isManagingMenu = true;
         if (deleteBtn) {
             deleteBtn.disabled = true;
@@ -6876,18 +7906,62 @@ export default class extends Controller {
             this.clearAllLocalDraftsForCode(deletedCode);
             this.availableMenus = Array.isArray(data.availableMenus) ? data.availableMenus : [];
             const remaining = Array.from(new Set(this.availableMenus.map((m) => m.code).filter((c) => c && c !== deletedCode)));
-            this.closeUtilityModal();
+            if (this.activeUtilityModalType === 'edit') {
+                this.closeUtilityModal();
+            }
             if (remaining.length > 0 && this.loadUrlTemplateValue) {
-                this.isManagingMenu = false;
                 this.dirty = false;
-                const switched = await this.switchMenu(remaining[0], { skipConfirm: true });
+                const switched = await this.switchMenu(remaining[0], { skipConfirm: true, allowDuringManage: true });
                 if (switched) {
+                    if (this.hasMenuBarTarget && (!document.activeElement || document.activeElement === document.body || document.activeElement === document.documentElement)) {
+                        (this.menuBarTarget.querySelector('[data-toggle-menu-switcher]') || this.menuBarTarget.querySelector('[data-open-create-menu]'))?.focus();
+                    }
                     this.showToast(this.t('menu_deleted_toast', 'Menü silindi'));
                     return;
                 }
-                if (!this.element.isConnected || this.codeValue !== deletedCode || this.menuAbortController !== null) {
+                if (!this.element.isConnected || this.codeValue !== deletedCode || this.menuAbortController !== null || this.localeAbortController !== null || this.isSaving) {
                     return;
                 }
+                // Switch to remaining menu failed (e.g. transient network error): move active context off deletedCode
+                // so a subsequent Save cannot silently re-create the deleted menu, while keeping state clean.
+                const fallbackCode = remaining[0];
+                const fallbackMeta = this.availableMenus.find((m) => m.code === fallbackCode && (m.locale || '') === this.getEffectiveLocaleKey())
+                    || this.availableMenus.find((m) => m.code === fallbackCode)
+                    || null;
+                this.codeValue = fallbackCode;
+                this.menuTitle = fallbackMeta?.name || this.humanizeCode(fallbackCode);
+                if (typeof fallbackMeta?.maxDepth === 'number' && fallbackMeta.maxDepth >= 1 && fallbackMeta.maxDepth <= 10) {
+                    this.maxDepthValue = fallbackMeta.maxDepth;
+                }
+                this.items = [];
+                this.versionValue = '';
+                this.hasDraftValue = false;
+                this.brokenIds.clear();
+                this.staleLabels = {};
+                this.localeSummaries.forEach((s) => {
+                    s.savedItemCount = 0;
+                    s.itemCount = 0;
+                    s.hasDraft = false;
+                });
+                this.clearHistoryStacks();
+                this.cleanSnapshotJson = JSON.stringify(this.items);
+                this.dirty = false;
+                this.mutationSeq++;
+                this.menuContextEpoch = (this.menuContextEpoch || 0) + 1;
+                this.insertTarget = 'root:bottom';
+                this.lastInsertTargetSig = null;
+                this.resetTransientUiState({ clearSearch: true, clearCollapsed: true });
+                this.syncDomValuesSnapshot(this.items);
+                this.renderMenuBar();
+                this.renderTree(false);
+                this.refreshLoadedSources();
+                this.syncHiddenInput(false);
+                this.syncBrowserEditorUrl();
+                if (this.hasMenuBarTarget && (!document.activeElement || document.activeElement === document.body || document.activeElement === document.documentElement)) {
+                    (this.menuBarTarget.querySelector('[data-toggle-menu-switcher]') || this.menuBarTarget.querySelector('[data-open-create-menu]'))?.focus();
+                }
+                this.showToast(`${this.t('menu_deleted_toast', 'Menü silindi')} — ${this.t('load_error', 'Yükleme başarısız oldu')}`);
+                return;
             }
             this.codeValue = 'main';
             this.items = [];
@@ -6902,22 +7976,30 @@ export default class extends Controller {
                 s.itemCount = 0;
                 s.hasDraft = false;
             });
-            this.history = [];
-            this.future = [];
+            this.clearHistoryStacks();
+            this.cleanSnapshotJson = JSON.stringify(this.items);
             this.dirty = false;
             this.mutationSeq++;
+            this.menuContextEpoch = (this.menuContextEpoch || 0) + 1;
             this.insertTarget = 'root:bottom';
-            this.insertTargetOptionsRendered = false;
+            this.lastInsertTargetSig = null;
             this.resetTransientUiState({ clearSearch: true, clearCollapsed: true });
             this.checkLocalDraft();
             this.syncCurrentMenuInCatalog();
+            this.syncDomValuesSnapshot(this.items, {
+                brokenIds: Array.from(this.brokenIds),
+                staleLabels: this.staleLabels,
+            });
             this.renderTree(false);
             this.refreshLoadedSources();
             this.syncHiddenInput(false);
             this.syncBrowserEditorUrl();
+            if (this.hasMenuBarTarget && (!document.activeElement || document.activeElement === document.body || document.activeElement === document.documentElement)) {
+                (this.menuBarTarget.querySelector('[data-toggle-menu-switcher]') || this.menuBarTarget.querySelector('[data-open-create-menu]'))?.focus();
+            }
             this.showToast(this.t('menu_deleted_toast', 'Menü silindi'));
         } catch (err) {
-            if (err?.name !== 'AbortError') {
+            if (err?.name !== 'AbortError' && this.element.isConnected) {
                 this.showToast(err.message || this.t('save_error', 'Kaydedilirken bir hata oluştu'));
             }
         } finally {
@@ -6936,7 +8018,9 @@ export default class extends Controller {
         this.isCloning = true;
         const codeAtStart = this.codeValue;
         const localeAtStart = this.localeValue;
+        const epochAtStart = this.menuContextEpoch || 0;
         const ctrl = this.trackAbortController();
+        this.cloneAbortController = ctrl;
         if (triggerBtn) {
             triggerBtn.disabled = true;
         }
@@ -6953,7 +8037,15 @@ export default class extends Controller {
                 signal: ctrl.signal,
             });
             const payload = await response.json().catch(() => ({}));
-            if (!this.element.isConnected || this.codeValue !== codeAtStart || this.localeValue !== localeAtStart) {
+            if (
+                !this.element.isConnected
+                || this.cloneAbortController !== ctrl
+                || this.isSaving
+                || this.isManagingMenu
+                || this.codeValue !== codeAtStart
+                || this.localeValue !== localeAtStart
+                || (this.menuContextEpoch || 0) !== epochAtStart
+            ) {
                 return;
             }
             if (!response.ok || !Array.isArray(payload.items)) {
@@ -6961,20 +8053,23 @@ export default class extends Controller {
             }
             this.pushHistory();
             this.ingestServerIconMeta(payload);
-            this.brokenIds = new Set(Array.isArray(payload.brokenIds) ? payload.brokenIds : []);
+            this.brokenIds = new Set(Array.isArray(payload.brokenIds) ? payload.brokenIds.map(String) : []);
             this.staleLabels = payload.staleLabels && typeof payload.staleLabels === 'object' && !Array.isArray(payload.staleLabels) ? payload.staleLabels : {};
             this.items = this.sanitizeImportedTree(payload.items, this.maxDepthValue, MAX_SERVER_NODES);
-            this.resetTransientUiState();
+            this.resetTransientUiState({ clearSearch: true, clearCollapsed: true });
             this.renderTree();
             this.showToast(this.t('cloned_toast', 'Menü öğeleri kopyalandı'));
         } catch (err) {
-            if (err?.name !== 'AbortError') {
+            if (err?.name !== 'AbortError' && this.element.isConnected && this.codeValue === codeAtStart && this.localeValue === localeAtStart && (this.menuContextEpoch || 0) === epochAtStart) {
                 this.showToast(err.message || this.t('load_error', 'Yükleme başarısız oldu'));
             }
         } finally {
+            if (this.cloneAbortController === ctrl) {
+                this.cloneAbortController = null;
+            }
             this.releaseAbortController(ctrl);
             this.isCloning = false;
-            if (triggerBtn) {
+            if (triggerBtn && triggerBtn.isConnected) {
                 triggerBtn.disabled = false;
             }
         }
@@ -7016,14 +8111,19 @@ export default class extends Controller {
             this.showToast(this.t('import_error', 'Geçersiz JSON menü dosyası'));
             return;
         }
+        const codeAtStart = this.codeValue;
+        const localeAtStart = this.localeValue;
+        const epochAtStart = this.menuContextEpoch || 0;
+        const importSeq = (this.importSeq || 0) + 1;
+        this.importSeq = importSeq;
         const reader = new FileReader();
         reader.onerror = () => {
-            if (this.element.isConnected) {
+            if (this.element.isConnected && this.importSeq === importSeq) {
                 this.showToast(this.t('import_error', 'Geçersiz JSON menü dosyası'));
             }
         };
         reader.onload = () => {
-            if (!this.element.isConnected) {
+            if (!this.element.isConnected || this.importSeq !== importSeq || this.codeValue !== codeAtStart || this.localeValue !== localeAtStart || (this.menuContextEpoch || 0) !== epochAtStart) {
                 return;
             }
             try {
@@ -7040,7 +8140,7 @@ export default class extends Controller {
                 this.items = sanitized;
                 this.brokenIds.clear();
                 this.staleLabels = {};
-                this.resetTransientUiState();
+                this.resetTransientUiState({ clearSearch: true, clearCollapsed: true });
                 this.renderTree();
                 this.showToast(wasTruncated
                     ? `${this.t('imported_toast', 'JSON menü içe aktarıldı')} (${MAX_IMPORT_NODES})`
@@ -7065,8 +8165,9 @@ export default class extends Controller {
             this.mobileItemCountTarget.textContent = `${total}`;
         }
         if (this.hasDirtyBadgeTarget) {
-            this.dirtyBadgeTarget.classList.toggle('is-visible', this.dirty);
-            this.dirtyBadgeTarget.setAttribute('aria-hidden', this.dirty ? 'false' : 'true');
+            const showDirty = this.dirty && Boolean(this.saveUrlValue) && !this.hasHiddenInputTarget;
+            this.dirtyBadgeTarget.classList.toggle('is-visible', showDirty);
+            this.dirtyBadgeTarget.setAttribute('aria-hidden', showDirty ? 'false' : 'true');
         }
         if (this.hasServerDraftBadgeTarget) {
             this.serverDraftBadgeTarget.hidden = !this.hasDraftValue;
@@ -7101,7 +8202,13 @@ export default class extends Controller {
         clearTimeout(this.draftSyncTimer);
         this.draftSyncTimer = null;
         if (this.hasHiddenInputTarget) {
-            this.hiddenInputTarget.value = JSON.stringify(this.items);
+            const nextJson = JSON.stringify(this.items);
+            const changed = this.hiddenInputTarget.value !== nextJson;
+            this.hiddenInputTarget.value = nextJson;
+            if (emitEvent && changed && typeof Event !== 'undefined' && typeof this.hiddenInputTarget.dispatchEvent === 'function') {
+                this.hiddenInputTarget.dispatchEvent(new Event('input', { bubbles: true }));
+                this.hiddenInputTarget.dispatchEvent(new Event('change', { bubbles: true }));
+            }
         }
         if (emitEvent) {
             if (!this.hasHiddenInputTarget) {
@@ -7112,13 +8219,16 @@ export default class extends Controller {
     }
 
     trackAbortController() {
+        if (!this.activeAbortControllers) {
+            this.activeAbortControllers = new Set();
+        }
         const ctrl = new AbortController();
         this.activeAbortControllers.add(ctrl);
         return ctrl;
     }
 
     releaseAbortController(ctrl) {
-        if (ctrl) {
+        if (ctrl && this.activeAbortControllers) {
             this.activeAbortControllers.delete(ctrl);
         }
     }
@@ -7140,9 +8250,15 @@ export default class extends Controller {
         this.iconPickerQuery = '';
         clearTimeout(this.iconSearchTimer);
         this.iconSearchTimer = null;
+        clearTimeout(this.iconPreviewTimer);
+        this.iconPreviewTimer = null;
         if (this.iconAbortController) {
             this.iconAbortController.abort();
             this.iconAbortController = null;
+        }
+        if (this.iconPreviewAbortController) {
+            this.iconPreviewAbortController.abort();
+            this.iconPreviewAbortController = null;
         }
         if (this.iconPickerState) {
             this.iconPickerState.loading = false;
@@ -7168,7 +8284,7 @@ export default class extends Controller {
         if (node.type === 'divider') {
             return this.t('divider_label', 'Ayırıcı Çizgi');
         }
-        return String(node.label || '');
+        return String(node.label ?? '');
     }
 
     duplicateNodeById(id) {
@@ -7179,12 +8295,31 @@ export default class extends Controller {
         this.pushHistory();
         const copy = structuredClone(ctx.node);
         this.reassignIds(copy);
+        const copyHealth = (origNode, dupNode) => {
+            if (!origNode || !dupNode) {
+                return;
+            }
+            if (this.brokenIds.has(origNode.id)) {
+                this.brokenIds.add(dupNode.id);
+            }
+            if (this.staleLabels && Object.hasOwn(this.staleLabels, origNode.id)) {
+                this.staleLabels[dupNode.id] = this.staleLabels[origNode.id];
+            }
+            if (Array.isArray(origNode.children) && Array.isArray(dupNode.children)) {
+                const len = Math.min(origNode.children.length, dupNode.children.length);
+                for (let i = 0; i < len; i++) {
+                    copyHealth(origNode.children[i], dupNode.children[i]);
+                }
+            }
+        };
+        copyHealth(ctx.node, copy);
         if (copy.type !== 'divider') {
-            const base = String(copy.label || '').slice(0, 251);
+            const base = String(copy.label ?? '').slice(0, 251);
             copy.label = `${base} (2)`;
         }
         ctx.list.splice(ctx.index + 1, 0, copy);
         this.renderTree();
+        this.highlightMovedNode(copy.id);
     }
 
     buildTreeIndex(list) {
@@ -7224,6 +8359,8 @@ export default class extends Controller {
     }
 
     resetTransientUiState({ clearSearch = false, clearCollapsed = false } = {}) {
+        clearTimeout(this.filterTimer);
+        this.filterTimer = null;
         this.cancelDrag();
         this.closeMenuSwitcher();
         this.closeContextMenu();
@@ -7234,7 +8371,12 @@ export default class extends Controller {
         this.customRolesModeForId = null;
         this.openEditorId = null;
         this.movingNodeId = null;
+        this.selectMode = false;
         this.selectedIds.clear();
+        if (this.hasSelectModeBtnTarget) {
+            this.selectModeBtnTarget.classList.remove('is-active');
+            this.selectModeBtnTarget.setAttribute('aria-pressed', 'false');
+        }
         if (clearCollapsed) {
             this.collapsedIds.clear();
         }
@@ -7251,27 +8393,39 @@ export default class extends Controller {
         if (!Array.isArray(list)) {
             return [];
         }
-        const toPlainObject = (val) => (val && typeof val === 'object' && !Array.isArray(val) ? val : {});
+        const toPlainObject = (val) => {
+            if (!val || typeof val !== 'object' || Array.isArray(val)) {
+                return {};
+            }
+            const clean = {};
+            for (const [k, v] of Object.entries(val)) {
+                if (!FORBIDDEN_MAP_KEYS.has(k.toLowerCase())) {
+                    clean[k] = v;
+                }
+            }
+            return clean;
+        };
         const walk = (nodes) => {
+            const cleaned = [];
             nodes.forEach((node) => {
-                if (!node || typeof node !== 'object') {
+                if (!node || typeof node !== 'object' || Array.isArray(node)) {
                     return;
                 }
+                node.id = node.id !== null && node.id !== undefined && String(node.id).trim() !== ''
+                    ? String(node.id)
+                    : this.generateId();
                 node.routeParams = toPlainObject(node.routeParams);
                 node.attributes = toPlainObject(node.attributes);
                 node.extra = toPlainObject(node.extra);
                 if (!Array.isArray(node.roles)) {
                     node.roles = [];
                 }
-                if (!Array.isArray(node.children)) {
-                    node.children = [];
-                } else if (node.children.length) {
-                    walk(node.children);
-                }
+                node.children = Array.isArray(node.children) && node.children.length ? walk(node.children) : [];
+                cleaned.push(node);
             });
+            return cleaned;
         };
-        walk(list);
-        return list;
+        return walk(list);
     }
 
     ingestServerIconMeta(payload) {
@@ -7309,28 +8463,58 @@ export default class extends Controller {
         return kept;
     }
 
+    decodeHtmlEntitiesForUrl(raw) {
+        const namedMap = {
+            colon: ':',
+            tab: '\t',
+            newline: '\n',
+            sol: '/',
+            bsol: '\\',
+            num: '#',
+            quest: '?',
+        };
+        return raw.replace(/&#x([0-9a-f]{1,6});?|&#(\d{1,7});?|&(colon|tab|newline|sol|bsol|num|quest);/gi, (match, hex, dec, named) => {
+            if (hex !== undefined) {
+                const cp = parseInt(hex, 16);
+                return Number.isFinite(cp) && cp >= 0 && cp <= 0x10FFFF ? String.fromCodePoint(cp) : match;
+            }
+            if (dec !== undefined) {
+                const cp = parseInt(dec, 10);
+                return Number.isFinite(cp) && cp >= 0 && cp <= 0x10FFFF ? String.fromCodePoint(cp) : match;
+            }
+            return namedMap[String(named).toLowerCase()] ?? match;
+        });
+    }
+
     isSafeUrl(raw, { allowRelative = true, allowMailtoTel = true, allowFragmentOnly = true } = {}) {
-        const cleaned = String(raw ?? '').trim();
+        const rawStr = String(raw ?? '');
+        if (/[\x00-\x1F\x7F]/.test(rawStr)) {
+            return false;
+        }
+        const cleaned = rawStr.trim();
         if (cleaned === '') {
             return true;
         }
-        if (/[\x00-\x1F\x7F]/.test(cleaned)) {
-            return false;
-        }
-        if (cleaned.startsWith('#')) {
+        if (cleaned.startsWith('#') || cleaned.startsWith('?')) {
             return allowRelative && allowFragmentOnly;
         }
-        const normalized = cleaned.replace(/[\x00-\x20\x7F]+/g, '');
+        const decoded = this.decodeHtmlEntitiesForUrl(cleaned);
+        const normalized = decoded.replace(/[\x00-\x20\x7F]+/g, '');
+        if (normalized.startsWith('#') || normalized.startsWith('?')) {
+            return allowRelative && allowFragmentOnly && (cleaned.startsWith('#') || cleaned.startsWith('?'));
+        }
         if (normalized.startsWith('//') || normalized.startsWith('\\') || normalized.startsWith('/\\')) {
             return false;
         }
-        if (allowRelative && (normalized.startsWith('?') || normalized.startsWith('/'))) {
-            return true;
+        if (normalized.startsWith('/')) {
+            return allowRelative && cleaned.startsWith('/');
         }
         const firstDelim = normalized.search(/[/?#]/);
         const prefix = firstDelim === -1 ? normalized : normalized.slice(0, firstDelim);
         if (!prefix.includes(':')) {
-            return allowRelative;
+            const rawFirstDelim = cleaned.search(/[/?#]/);
+            const rawPrefix = rawFirstDelim === -1 ? cleaned : cleaned.slice(0, rawFirstDelim);
+            return allowRelative && !prefix.includes('\\') && !rawPrefix.includes(':') && !rawPrefix.includes('\\');
         }
         const schemeMatch = prefix.match(/^([a-z][a-z0-9+.-]*):/i);
         if (!schemeMatch) {
@@ -7341,12 +8525,12 @@ export default class extends Controller {
             return /^https?:\/\/[^\\]/i.test(cleaned) && normalized.toLowerCase().startsWith(`${scheme}://`);
         }
         if (allowMailtoTel && (scheme === 'mailto' || scheme === 'tel')) {
-            return true;
+            return /^(?:mailto|tel):/i.test(cleaned);
         }
         return false;
     }
 
-    parseScheduleDate(raw) {
+    parseScheduleDate(raw, endOfDayIfDateOnly = false) {
         if (raw === null || raw === undefined) {
             return null;
         }
@@ -7354,29 +8538,42 @@ export default class extends Controller {
         if (str === '') {
             return null;
         }
-        const localMatch = str.match(/^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2})(?::(\d{2}))?)?$/);
-        if (localMatch) {
-            const y = Number(localMatch[1]);
-            const m = Number(localMatch[2]);
-            const d = Number(localMatch[3]);
-            const h = localMatch[4] !== undefined ? Number(localMatch[4]) : 0;
-            const min = localMatch[5] !== undefined ? Number(localMatch[5]) : 0;
-            const sec = localMatch[6] !== undefined ? Number(localMatch[6]) : 0;
-            if (h > 23 || min > 59 || sec > 59) {
-                return null;
-            }
-            const dt = new Date(y, m - 1, d, h, min, sec);
-            if (dt.getFullYear() !== y || dt.getMonth() !== m - 1 || dt.getDate() !== d) {
-                return null;
-            }
-            return dt;
+        const isoMatch = str.match(/^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2})(?::(\d{2})(?:\.(\d{1,6}))?)?(Z|[+-](\d{2}):(\d{2}))?)?$/);
+        if (!isoMatch) {
+            return null;
         }
-        const dt = new Date(str);
-        return Number.isNaN(dt.getTime()) ? null : dt;
+        const y = Number(isoMatch[1]);
+        const m = Number(isoMatch[2]);
+        const d = Number(isoMatch[3]);
+        const isDateOnly = isoMatch[4] === undefined;
+        const h = isDateOnly ? (endOfDayIfDateOnly ? 23 : 0) : Number(isoMatch[4]);
+        const min = isDateOnly ? (endOfDayIfDateOnly ? 59 : 0) : Number(isoMatch[5]);
+        const sec = isDateOnly ? (endOfDayIfDateOnly ? 59 : 0) : (isoMatch[6] !== undefined ? Number(isoMatch[6]) : 0);
+        const ms = isDateOnly ? (endOfDayIfDateOnly ? 999 : 0) : (isoMatch[7] !== undefined ? Number(isoMatch[7].padEnd(3, '0').slice(0, 3)) : 0);
+        if (m < 1 || m > 12 || d < 1 || d > 31 || h > 23 || min > 59 || sec > 59) {
+            return null;
+        }
+        const calCheck = new Date(Date.UTC(y, m - 1, d));
+        if (calCheck.getUTCFullYear() !== y || calCheck.getUTCMonth() !== m - 1 || calCheck.getUTCDate() !== d) {
+            return null;
+        }
+        const tz = isoMatch[8];
+        if (tz !== undefined) {
+            if (tz !== 'Z') {
+                const tzH = Number(isoMatch[9]);
+                const tzM = Number(isoMatch[10]);
+                if (tzH > 23 || tzM > 59) {
+                    return null;
+                }
+            }
+            const dt = new Date(str.replace(' ', 'T'));
+            return Number.isNaN(dt.getTime()) ? null : dt;
+        }
+        return new Date(y, m - 1, d, h, min, sec, ms);
     }
 
-    toDateTimeLocalValue(raw) {
-        const dt = this.parseScheduleDate(raw);
+    toDateTimeLocalValue(raw, endOfDayIfDateOnly = false) {
+        const dt = this.parseScheduleDate(raw, endOfDayIfDateOnly);
         if (!dt) {
             return '';
         }
@@ -7556,7 +8753,7 @@ export default class extends Controller {
             }
             let attrCount = 0;
             Object.entries(obj).forEach(([k, v]) => {
-                if (typeof k !== 'string' || k === '' || FORBIDDEN_MAP_KEYS.has(k.toLowerCase())) {
+                if (typeof k !== 'string' || k === '' || FORBIDDEN_MAP_KEYS.has(k.toLowerCase()) || /[\x00-\x1F\x7F]/.test(k)) {
                     return;
                 }
                 if (isAttributes) {
@@ -7573,24 +8770,61 @@ export default class extends Controller {
                     }
                     return;
                 }
+                const configuredDef = isExtra && Object.hasOwn(configuredExtra, k) ? configuredExtra[k] : null;
+                const configuredType = configuredDef?.type || null;
+                const isUrlField = isExtra && (k === 'bannerUrl' || k === 'bannerImage' || configuredType === 'url' || configuredType === 'image');
+                const isColorField = isExtra && configuredType === 'color';
+                const isSelectField = isExtra && configuredType === 'select' && configuredDef?.options && typeof configuredDef.options === 'object';
+
                 if (typeof v === 'boolean' || typeof v === 'number') {
+                    if (isUrlField || isColorField) {
+                        return;
+                    }
+                    if (isSelectField) {
+                        if (typeof v === 'number' && Number.isInteger(v) && Object.hasOwn(configuredDef.options, String(v))) {
+                            out[k] = String(v);
+                        }
+                        return;
+                    }
                     out[k] = v;
                 } else if (typeof v === 'string') {
-                    const configuredType = isExtra && Object.hasOwn(configuredExtra, k) ? configuredExtra[k]?.type : null;
-                    const isConfiguredUrlField = configuredType === 'url' || configuredType === 'image';
-                    const isUrlField = isExtra && (k === 'bannerUrl' || k === 'bannerImage' || isConfiguredUrlField);
-                    if (isUrlField && v.trim() !== '') {
-                        const isImageField = k === 'bannerImage' || configuredType === 'image';
-                        const safe = this.isSafeUrl(v, {
-                            allowRelative: true,
-                            allowMailtoTel: !isImageField,
-                            allowFragmentOnly: !isImageField,
-                        });
-                        if (!safe) {
+                    if (isUrlField) {
+                        if (/[\x00-\x1F\x7F]/.test(v)) {
                             return;
                         }
+                        const trimmedUrl = v.trim();
+                        if (trimmedUrl !== '') {
+                            const isImageField = k === 'bannerImage' || configuredType === 'image';
+                            const safe = this.isSafeUrl(trimmedUrl, {
+                                allowRelative: true,
+                                allowMailtoTel: !isImageField,
+                                allowFragmentOnly: !isImageField,
+                            });
+                            if (!safe) {
+                                return;
+                            }
+                        }
+                        out[k] = trimmedUrl.slice(0, 2048);
+                        return;
                     }
-                    out[k] = v.slice(0, isUrlField ? 2048 : 1024);
+                    if (isColorField) {
+                        const trimmedColor = v.trim();
+                        if (trimmedColor === '' || /^#([0-9a-fA-F]{3}|[0-9a-fA-F]{4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$/.test(trimmedColor)) {
+                            out[k] = trimmedColor;
+                        }
+                        return;
+                    }
+                    if (isSelectField) {
+                        if (v === '' || Object.hasOwn(configuredDef.options, v)) {
+                            out[k] = v;
+                        }
+                        return;
+                    }
+                    const cleaned = isExtra
+                        ? v.replace(/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]+/g, '')
+                        : v.replace(/[\x00-\x1F\x7F]+/g, '');
+                    const maxLen = isExtra ? 4096 : 255;
+                    out[k] = cleaned.slice(0, maxLen);
                 }
             });
             return out;
@@ -7601,7 +8835,7 @@ export default class extends Controller {
                 return null;
             }
             const trimmed = val.trim().slice(0, 64);
-            if (trimmed === '' || !/^\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2})?(?:Z|[+-]\d{2}:\d{2})?)?$/.test(trimmed)) {
+            if (trimmed === '' || !/^\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d{1,6})?)?(?:Z|[+-]\d{2}:\d{2})?)?$/.test(trimmed)) {
                 return null;
             }
             return this.parseScheduleDate(trimmed) ? trimmed : null;
@@ -7622,13 +8856,14 @@ export default class extends Controller {
                 }
                 nodeCount++;
                 const rawType = typeof raw.type === 'string' && /^[a-zA-Z0-9_-]{1,64}$/.test(raw.type) ? raw.type : 'custom';
-                let id = typeof raw.id === 'string' && /^[a-zA-Z0-9_.:-]{1,100}$/.test(raw.id) ? raw.id : this.generateId();
+                const rawIdStr = typeof raw.id === 'string' || typeof raw.id === 'number' ? String(raw.id) : '';
+                let id = rawIdStr !== '' && /^[a-zA-Z0-9_.:-]{1,100}$/.test(rawIdStr) ? rawIdStr : this.generateId();
                 if (seenIds.has(id)) {
                     id = this.generateId();
                 }
                 seenIds.add(id);
 
-                const rawUrl = typeof raw.url === 'string' ? raw.url.trim().slice(0, 2048) : '';
+                const rawUrl = typeof raw.url === 'string' || typeof raw.url === 'number' ? String(raw.url).trim().slice(0, 2048) : '';
                 const safeUrl = rawUrl !== '' && this.isSafeUrl(rawUrl) ? rawUrl : '';
                 const rawTarget = typeof raw.target === 'string' ? raw.target : '_self';
                 const rawVariant = typeof raw.badgeVariant === 'string' ? raw.badgeVariant : 'new';
@@ -7648,7 +8883,7 @@ export default class extends Controller {
                 let safeUntil = sanitizeScheduleBoundary(raw.visibleUntil);
                 if (safeFrom && safeUntil) {
                     const fromDate = this.parseScheduleDate(safeFrom);
-                    const untilDate = this.parseScheduleDate(/^\d{4}-\d{2}-\d{2}$/.test(safeUntil) ? `${safeUntil}T23:59:59` : safeUntil);
+                    const untilDate = this.parseScheduleDate(safeUntil, true);
                     if (fromDate && untilDate && fromDate > untilDate) {
                         safeUntil = null;
                     }
@@ -7669,7 +8904,9 @@ export default class extends Controller {
                 const rawRoute = typeof raw.route === 'string' ? raw.route.trim().slice(0, 128) : '';
                 const safeRoute = rawRoute !== '' && /^[a-zA-Z0-9_.\-:]{1,128}$/.test(rawRoute) ? rawRoute : null;
                 const rawEntityId = raw.entityId !== null && raw.entityId !== undefined ? String(raw.entityId).replace(/[\x00-\x1F\x7F]+/g, '').slice(0, 128) : '';
-                const rawBadge = typeof raw.badge === 'string' ? raw.badge.replace(/[\x00-\x1F\x7F]+/g, '').trim().slice(0, 64) : '';
+                const rawBadge = typeof raw.badge === 'string' || typeof raw.badge === 'number'
+                    ? String(raw.badge).replace(/[\x00-\x1F\x7F]+/g, '').trim().slice(0, 64)
+                    : '';
 
                 const children = rawType !== 'divider' && depth < maxDepth && Array.isArray(raw.children)
                     ? sanitizeList(raw.children, depth + 1)

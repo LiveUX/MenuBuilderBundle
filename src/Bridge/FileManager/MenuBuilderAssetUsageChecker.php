@@ -163,10 +163,10 @@ final readonly class MenuBuilderAssetUsageChecker implements AssetUsageCheckerIn
     private function extraMatchesCandidates(array $extra, array $candidates, bool $isFolder, array $mediaKeys): bool
     {
         foreach ($extra as $key => $val) {
-            if (!is_string($key) || !is_string($val)) {
+            if (!is_string($val)) {
                 continue;
             }
-            if ($key === 'bannerUrl' || !isset($mediaKeys[$key])) {
+            if ((string) $key === 'bannerUrl' || !isset($mediaKeys[$key])) {
                 continue;
             }
             if ($this->valueMatchesCandidates($val, $candidates, $isFolder)) {
@@ -225,10 +225,10 @@ final readonly class MenuBuilderAssetUsageChecker implements AssetUsageCheckerIn
             if ($lower === '') {
                 return;
             }
-            $variantsMap[$lower] = true;
+            $variantsMap[$lower] = $lower;
             $trimmed = ltrim($lower, '/');
             if ($trimmed !== '') {
-                $variantsMap[$trimmed] = true;
+                $variantsMap[$trimmed] = $trimmed;
             }
         };
 
@@ -247,7 +247,7 @@ final readonly class MenuBuilderAssetUsageChecker implements AssetUsageCheckerIn
             }
         }
 
-        $normalizedVariants = array_keys($variantsMap);
+        $normalizedVariants = array_values($variantsMap);
         foreach ($candidates as $candidate) {
             foreach ($normalizedVariants as $variant) {
                 if (!$isFolder && $variant === $candidate) {
@@ -273,26 +273,55 @@ final readonly class MenuBuilderAssetUsageChecker implements AssetUsageCheckerIn
             return [];
         }
 
-        $candidates = [$rel => true];
-        $prefixRaw = rtrim(trim($volume->urlPrefix ?? ''), '/');
-        if ($prefixRaw === '') {
-            $candidates['/' . $rel] = true;
-
-            return array_keys($candidates);
+        $relVariants = [$rel];
+        $decodedRel = mb_strtolower(trim(rawurldecode($normalized), '/'), 'UTF-8');
+        if ($decodedRel !== '' && $decodedRel !== $rel) {
+            $relVariants[] = $decodedRel;
         }
 
-        $prefixLower = mb_strtolower($prefixRaw, 'UTF-8');
-        $full = $prefixLower . '/' . $rel;
-        $candidates[$full] = true;
-        $candidates[ltrim($full, '/')] = true;
+        $prefixRaw = str_replace('\\', '/', trim($volume->urlPrefix ?? ''));
+        $prefixRaw = rtrim(preg_replace('#(?<!:)/+#', '/', $prefixRaw) ?? $prefixRaw, '/');
+        $candidates = [];
+
+        if ($prefixRaw === '') {
+            foreach ($relVariants as $r) {
+                $candidates[$r] = $r;
+                $prefixed = '/' . $r;
+                $candidates[$prefixed] = $prefixed;
+            }
+
+            return array_values($candidates);
+        }
+
+        $prefixVariants = [mb_strtolower($prefixRaw, 'UTF-8')];
+        $decodedPrefix = mb_strtolower(rtrim(rawurldecode($prefixRaw), '/'), 'UTF-8');
+        if ($decodedPrefix !== '' && $decodedPrefix !== $prefixVariants[0]) {
+            $prefixVariants[] = $decodedPrefix;
+        }
 
         $prefixPath = parse_url($prefixRaw, \PHP_URL_PATH);
-        if (is_string($prefixPath) && $prefixPath !== '' && mb_strtolower($prefixPath, 'UTF-8') !== $prefixLower) {
-            $pathFull = mb_strtolower(rtrim($prefixPath, '/'), 'UTF-8') . '/' . $rel;
-            $candidates[$pathFull] = true;
-            $candidates[ltrim($pathFull, '/')] = true;
+        if (is_string($prefixPath) && $prefixPath !== '') {
+            $normPath = mb_strtolower(rtrim($prefixPath, '/'), 'UTF-8');
+            if ($normPath !== '' && !in_array($normPath, $prefixVariants, true)) {
+                $prefixVariants[] = $normPath;
+            }
+            $decodedPrefixPath = mb_strtolower(rtrim(rawurldecode($prefixPath), '/'), 'UTF-8');
+            if ($decodedPrefixPath !== '' && !in_array($decodedPrefixPath, $prefixVariants, true)) {
+                $prefixVariants[] = $decodedPrefixPath;
+            }
         }
 
-        return array_keys($candidates);
+        foreach ($prefixVariants as $prefix) {
+            foreach ($relVariants as $r) {
+                $full = $prefix . '/' . $r;
+                $candidates[$full] = $full;
+                $trimmedFull = ltrim($full, '/');
+                if ($trimmedFull !== '') {
+                    $candidates[$trimmedFull] = $trimmedFull;
+                }
+            }
+        }
+
+        return array_values($candidates);
     }
 }

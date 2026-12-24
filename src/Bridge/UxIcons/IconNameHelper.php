@@ -44,7 +44,7 @@ final class IconNameHelper
 
         return [
             'svgs' => $svgs,
-            'locked' => array_keys($locked),
+            'locked' => array_values($locked),
         ];
     }
 
@@ -65,10 +65,10 @@ final class IconNameHelper
     }
 
     /**
-     * @param list<MenuItemNode>    $nodes
-     * @param array<string, string> $svgs
-     * @param array<string, bool>   $locked
-     * @param array<string, bool>   $seen
+     * @param list<MenuItemNode>        $nodes
+     * @param array<string, string>     $svgs
+     * @param array<int|string, string> $locked
+     * @param array<int|string, bool>   $seen
      */
     private static function walkBootstrap(
         array $nodes,
@@ -85,7 +85,7 @@ final class IconNameHelper
                 if (!self::isCssClassIcon($node->icon)) {
                     $isLocked = $iconProvider->isIconLocked($node->icon);
                     if ($isLocked) {
-                        $locked[$node->icon] = true;
+                        $locked[$node->icon] = $node->icon;
                     }
                     if ($isLocked || $warmedCount < self::MAX_SYNC_ICON_WARMS) {
                         if (!$isLocked) {
@@ -125,10 +125,8 @@ final class IconNameHelper
             }
             if ($node->icon !== null && $node->icon !== '' && !isset($seen[$node->icon])) {
                 $seen[$node->icon] = true;
-                if (!self::isCssClassIcon($node->icon)) {
-                    if (!$iconProvider->isIconLocked($node->icon)) {
-                        ++$warmedCount;
-                    }
+                if (!self::isCssClassIcon($node->icon) && !$iconProvider->isIconLocked($node->icon)) {
+                    ++$warmedCount;
                     $iconProvider->warmAndRender($node->icon, $size);
                 }
             }

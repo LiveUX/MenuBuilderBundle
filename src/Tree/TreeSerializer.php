@@ -93,21 +93,50 @@ final class TreeSerializer
             badge: $this->readNullableString($data, 'badge'),
             badgeVariant: $this->readString($data, 'badgeVariant', 'new'),
             cssClass: $this->readString($data, 'cssClass', ''),
-            visible: isset($data['visible']) ? (bool) $data['visible'] : true,
+            visible: $this->readBool($data, 'visible', true),
             roles: $this->readStringList($data, 'roles'),
             attributes: $this->readStringMap($data, 'attributes'),
-            extra: $this->readScalarMap($data, 'extra', 30, 2048),
+            extra: $this->readScalarMap($data, 'extra', 30, 4096),
             children: $rawChildren !== [] ? $this->denormalizeLevel($rawChildren, $currentDepth + 1, $nodeCount) : [],
             visibleFrom: $this->readNullableString($data, 'visibleFrom'),
             visibleUntil: $this->readNullableString($data, 'visibleUntil'),
-            hideOnMobile: isset($data['hideOnMobile']) && (bool) $data['hideOnMobile'],
-            hideOnDesktop: isset($data['hideOnDesktop']) && (bool) $data['hideOnDesktop'],
-            syncLabel: isset($data['syncLabel']) && (bool) $data['syncLabel'],
-            dynamic: isset($data['dynamic']) && (bool) $data['dynamic'],
-            syncBadge: isset($data['syncBadge']) && (bool) $data['syncBadge'],
+            hideOnMobile: $this->readBool($data, 'hideOnMobile', false),
+            hideOnDesktop: $this->readBool($data, 'hideOnDesktop', false),
+            syncLabel: $this->readBool($data, 'syncLabel', false),
+            dynamic: $this->readBool($data, 'dynamic', false),
+            syncBadge: $this->readBool($data, 'syncBadge', false),
             badgeColor: $this->readNullableString($data, 'badgeColor'),
             visibilityExpression: $this->readNullableString($data, 'visibilityExpression'),
         );
+    }
+
+    /**
+     * @param array<mixed, mixed> $data
+     */
+    private function readBool(array $data, string $key, bool $default): bool
+    {
+        if (!array_key_exists($key, $data)) {
+            return $default;
+        }
+        $value = $data[$key];
+        if (is_bool($value)) {
+            return $value;
+        }
+        if (is_int($value)) {
+            return $value !== 0;
+        }
+        if (is_string($value)) {
+            $trimmed = trim($value);
+            if ($trimmed === '') {
+                return $default;
+            }
+            $parsed = filter_var($trimmed, \FILTER_VALIDATE_BOOLEAN, \FILTER_NULL_ON_FAILURE);
+            if ($parsed !== null) {
+                return $parsed;
+            }
+        }
+
+        return $default;
     }
 
     /**
@@ -208,11 +237,15 @@ final class TreeSerializer
             if (count($map) >= $maxKeys) {
                 break;
             }
-            if (!is_string($k) || $k === '' || mb_strlen($k) > 64 || in_array(strtolower($k), self::FORBIDDEN_MAP_KEYS, true)) {
+            $keyStr = (string) $k;
+            if ($keyStr === '' || mb_strlen($keyStr) > 64 || in_array(strtolower($keyStr), self::FORBIDDEN_MAP_KEYS, true)) {
                 continue;
             }
+            if (is_float($v) && !is_finite($v)) {
+                throw new InvalidMenuTreeException(sprintf('Non-finite numeric value in "%s.%s" is not allowed.', $key, $keyStr));
+            }
             if ($v === null || is_scalar($v)) {
-                $map[$k] = is_string($v) ? mb_substr($v, 0, $maxValueLength) : $v;
+                $map[$keyStr] = is_string($v) ? mb_substr($v, 0, $maxValueLength) : $v;
             }
         }
 

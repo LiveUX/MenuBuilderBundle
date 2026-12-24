@@ -31,6 +31,8 @@ final class MenuBuilderComponent
     public ?string $skin = null;
     public ?string $inputName = null;
     public ?string $inputId = null;
+    /** @var array<int|string, mixed> */
+    public array $inputAttr = [];
     public ?string $initialJson = null;
     public bool $disabled = false;
     public ?bool $allowMenuManagement = null;
@@ -41,6 +43,9 @@ final class MenuBuilderComponent
 
     /** @var array{key: string, profile: ?string}|null */
     private ?array $fileManagerProfileCache = null;
+
+    /** @var list<array{code: string, name: string, locale: ?string, maxDepth: int, itemCount: int, hasDraft: bool}>|null */
+    private ?array $menuListCache = null;
 
     /** @var \WeakMap<MenuDefinition, list<MenuItemNode>> */
     private \WeakMap $editorItemsCache;
@@ -99,8 +104,13 @@ final class MenuBuilderComponent
     public function getInstanceId(): string
     {
         if ($this->instanceId === null) {
-            $safeCode = preg_replace('/[^a-zA-Z0-9_-]/', '_', $this->code) ?? 'menu';
-            $this->instanceId = $safeCode . '-' . bin2hex(random_bytes(4));
+            if ($this->inputId !== null && trim($this->inputId) !== '') {
+                $safeInputId = preg_replace('/[^a-zA-Z0-9_-]/', '_', trim($this->inputId)) ?? 'menu';
+                $this->instanceId = $safeInputId !== '' ? $safeInputId : 'menu';
+            } else {
+                $safeCode = preg_replace('/[^a-zA-Z0-9_-]/', '_', $this->code) ?? 'menu';
+                $this->instanceId = $safeCode . '-' . bin2hex(random_bytes(4));
+            }
         }
 
         return $this->instanceId;
@@ -214,7 +224,15 @@ final class MenuBuilderComponent
             return [];
         }
 
-        $menus = $this->menuManager->listMenus();
+        $ceiling = $this->getConfiguredMaxDepthCeiling();
+        $menus = array_map(
+            static function (array $entry) use ($ceiling): array {
+                $entry['maxDepth'] = min($ceiling, max(1, $entry['maxDepth']));
+
+                return $entry;
+            },
+            $this->getCachedMenuList(),
+        );
         if ($currentMenu !== null) {
             $foundCurrent = false;
             foreach ($menus as $entry) {
@@ -229,7 +247,7 @@ final class MenuBuilderComponent
                     'code' => $currentMenu->code,
                     'name' => $currentMenu->name,
                     'locale' => $currentMenu->locale,
-                    'maxDepth' => $currentMenu->maxDepth,
+                    'maxDepth' => min($ceiling, max(1, $currentMenu->maxDepth)),
                     'itemCount' => $this->menuManager->countTreeNodes($this->getEditorItems($currentMenu)),
                     'hasDraft' => $this->hasDraft($currentMenu),
                 ];
@@ -241,7 +259,7 @@ final class MenuBuilderComponent
 
     public function isMenuManagementEnabled(): bool
     {
-        if ($this->isFormMode() || !$this->canEdit()) {
+        if ($this->isFormMode() || !$this->canEdit() || $this->getLoadUrlTemplate() === '') {
             return false;
         }
 
@@ -548,7 +566,7 @@ final class MenuBuilderComponent
      */
     public function getLocaleSummaries(MenuDefinition $menu): array
     {
-        if ($this->isFormMode()) {
+        if ($this->isFormMode() || !$this->canEdit() || $this->getLoadUrlTemplate() === '') {
             return [];
         }
 
@@ -557,7 +575,50 @@ final class MenuBuilderComponent
             return [];
         }
 
-        return $this->menuManager->getLocaleSummaries($menu->code, $locales);
+        return $this->menuManager->deriveLocaleSummaries($menu->code, $locales, $this->getCachedMenuList());
+    }
+
+    /**
+     * Returns allowlisted safe HTML attributes (e.g. `data-model`, `data-*`, `aria-*`) forwarded from Symfony Form `attr`.
+     *
+     * @return array<string, string>
+     */
+    public function getSafeInputAttributes(): array
+    {
+        $safe = [];
+        foreach ($this->inputAttr as $rawName => $rawVal) {
+            if (!is_string($rawName) || (!is_string($rawVal) && !is_int($rawVal) && !is_float($rawVal) && !is_bool($rawVal))) {
+                continue;
+            }
+            $name = strtolower(trim($rawName));
+            if (str_starts_with($name, 'data-liveux--menu-builder-')) {
+                continue;
+            }
+            if (preg_match('/^(?:data-|aria-)[a-z0-9\-]{1,58}\z/', $name) !== 1) {
+                continue;
+            }
+            if (is_bool($rawVal)) {
+                if ($rawVal) {
+                    $safe[$name] = $name;
+                }
+                continue;
+            }
+            $safe[$name] = (string) $rawVal;
+        }
+
+        return $safe;
+    }
+
+    /**
+     * @return list<array{code: string, name: string, locale: ?string, maxDepth: int, itemCount: int, hasDraft: bool}>
+     */
+    private function getCachedMenuList(): array
+    {
+        if ($this->menuListCache === null) {
+            $this->menuListCache = $this->menuManager->listMenus();
+        }
+
+        return $this->menuListCache;
     }
 
     /**

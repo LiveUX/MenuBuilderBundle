@@ -29,21 +29,25 @@ final readonly class MenuBuilderApiController
     private const int MAX_QUERY_LENGTH = 120;
     private const int MAX_PAGE = 1000;
 
+    private int $configuredMaxDepth;
+
     public function __construct(
         private MenuManager $menuManager,
         private MenuSourceRegistry $sourceRegistry,
         private MenuSecurityChecker $securityChecker,
         private ?CsrfTokenManagerInterface $csrfTokenManager = null,
-        private int $configuredMaxDepth = 4,
+        int $configuredMaxDepth = 4,
         private ?IconProviderInterface $iconProvider = null,
         private bool $allowMenuManagement = true,
     ) {
+        $this->configuredMaxDepth = min(10, max(1, $configuredMaxDepth));
     }
 
     public function searchSource(string $source, Request $request): JsonResponse
     {
-        if (!$this->securityChecker->canEdit()) {
-            return $this->jsonNoStore(['error' => 'Access denied.'], Response::HTTP_FORBIDDEN);
+        $guardError = $this->guardReadRequest($request);
+        if ($guardError !== null) {
+            return $guardError;
         }
 
         if (!$this->sourceRegistry->has($source)) {
@@ -54,19 +58,29 @@ final readonly class MenuBuilderApiController
         $page = min(self::MAX_PAGE, max(1, $this->readQueryInt($request, 'page', 1)));
         $limit = min(50, max(1, $this->readQueryInt($request, 'limit', 20)));
 
-        $result = $this->sourceRegistry->get($source)->search($query, $page, $limit);
+        try {
+            $result = $this->sourceRegistry->get($source)->search($query, $page, $limit);
+        } catch (\InvalidArgumentException $e) {
+            return $this->jsonNoStore(['error' => $e->getMessage()], Response::HTTP_BAD_REQUEST);
+        }
 
         return $this->jsonNoStore($result->toArray());
     }
 
     public function resolveSubtree(string $source, string $entityId, Request $request): JsonResponse
     {
-        if (!$this->securityChecker->canEdit()) {
-            return $this->jsonNoStore(['error' => 'Access denied.'], Response::HTTP_FORBIDDEN);
+        $guardError = $this->guardReadRequest($request);
+        if ($guardError !== null) {
+            return $guardError;
         }
 
         if (!$this->sourceRegistry->has($source)) {
             return $this->jsonNoStore(['error' => sprintf('Unknown source "%s".', $source)], Response::HTTP_NOT_FOUND);
+        }
+
+        $trimmedEntityId = trim($entityId);
+        if (!$this->isValidEntityId($trimmedEntityId)) {
+            return $this->jsonNoStore(['error' => 'Invalid entity identifier.'], Response::HTTP_BAD_REQUEST);
         }
 
         $instance = $this->sourceRegistry->get($source);
@@ -76,20 +90,25 @@ final readonly class MenuBuilderApiController
 
         $requestedDepth = $this->readQueryInt($request, 'maxDepth', $this->configuredMaxDepth);
         $safeMaxDepth = min($this->configuredMaxDepth, max(1, $requestedDepth));
-        $nodes = $instance->resolveSubtree($entityId, $safeMaxDepth);
+        try {
+            $nodes = $instance->resolveSubtree($trimmedEntityId, $safeMaxDepth);
+        } catch (\InvalidArgumentException $e) {
+            return $this->jsonNoStore(['error' => $e->getMessage()], Response::HTTP_BAD_REQUEST);
+        }
         $iconMeta = $this->buildNodeIconMeta($nodes);
 
         return $this->jsonNoStore([
-            'items' => array_map(static fn (MenuItemNode $node): array => $node->toArray(), $nodes),
-            'iconSvgs' => $iconMeta['svgs'],
+            'items' => $nodes,
+            'iconSvgs' => (object) $iconMeta['svgs'],
             'lockedIcons' => $iconMeta['locked'],
         ]);
     }
 
     public function resolveDynamic(string $source, Request $request): JsonResponse
     {
-        if (!$this->securityChecker->canEdit()) {
-            return $this->jsonNoStore(['error' => 'Access denied.'], Response::HTTP_FORBIDDEN);
+        $guardError = $this->guardReadRequest($request);
+        if ($guardError !== null) {
+            return $guardError;
         }
 
         if (!$this->sourceRegistry->has($source)) {
@@ -102,15 +121,22 @@ final readonly class MenuBuilderApiController
         }
 
         $rawParent = $this->readQueryString($request, 'parentId');
-        $parentId = $rawParent !== '' ? mb_substr($rawParent, 0, 128) : null;
+        if ($rawParent !== '' && !$this->isValidEntityId($rawParent)) {
+            return $this->jsonNoStore(['error' => 'Invalid parent identifier.'], Response::HTTP_BAD_REQUEST);
+        }
+        $parentId = $rawParent !== '' ? $rawParent : null;
         $requestedDepth = $this->readQueryInt($request, 'maxDepth', $this->configuredMaxDepth);
         $safeMaxDepth = min($this->configuredMaxDepth, max(1, $requestedDepth));
-        $nodes = $instance->resolveDynamicChildren($parentId, $safeMaxDepth);
+        try {
+            $nodes = $instance->resolveDynamicChildren($parentId, $safeMaxDepth);
+        } catch (\InvalidArgumentException $e) {
+            return $this->jsonNoStore(['error' => $e->getMessage()], Response::HTTP_BAD_REQUEST);
+        }
         $iconMeta = $this->buildNodeIconMeta($nodes);
 
         return $this->jsonNoStore([
-            'items' => array_map(static fn (MenuItemNode $node): array => $node->toArray(), $nodes),
-            'iconSvgs' => $iconMeta['svgs'],
+            'items' => $nodes,
+            'iconSvgs' => (object) $iconMeta['svgs'],
             'lockedIcons' => $iconMeta['locked'],
         ]);
     }
@@ -132,13 +158,15 @@ final readonly class MenuBuilderApiController
             return $this->jsonNoStore(['error' => 'Menu code is required.'], Response::HTTP_BAD_REQUEST);
         }
 
-        $locale = isset($payload['locale']) && is_string($payload['locale']) && trim($payload['locale']) !== ''
-            ? trim($payload['locale'])
-            : null;
+        $locale = null;
+        if (($fieldError = $this->readOptionalStringField($payload, 'locale', $locale)) !== null) {
+            return $fieldError;
+        }
 
-        $expectedVersion = isset($payload['expectedVersion']) && is_string($payload['expectedVersion'])
-            ? trim($payload['expectedVersion'])
-            : null;
+        $expectedVersion = null;
+        if (($fieldError = $this->readOptionalStringField($payload, 'expectedVersion', $expectedVersion, false)) !== null) {
+            return $fieldError;
+        }
         $forceOverwrite = ($payload['forceOverwrite'] ?? false) === true;
 
         if (($payload['discardDraft'] ?? false) === true) {
@@ -162,12 +190,12 @@ final readonly class MenuBuilderApiController
                 'status' => 'ok',
                 'hasDraft' => false,
                 'version' => $discarded?->getVersionHash() ?? '',
-                'items' => array_map(static fn (MenuItemNode $n): array => $n->toArray(), $liveItems),
+                'items' => $liveItems,
                 'brokenIds' => $health['brokenIds'],
-                'staleLabels' => $health['staleLabels'],
-                'iconSvgs' => $iconMeta['svgs'],
+                'staleLabels' => (object) $health['staleLabels'],
+                'iconSvgs' => (object) $iconMeta['svgs'],
                 'lockedIcons' => $iconMeta['locked'],
-                'availableMenus' => $this->menuManager->listMenus(),
+                'availableMenus' => $this->getClampedAvailableMenus(),
             ]);
         }
 
@@ -177,7 +205,7 @@ final readonly class MenuBuilderApiController
 
         $items = $payload['items'];
         $rawName = isset($payload['name']) && is_string($payload['name']) ? trim($payload['name']) : '';
-        $name = $this->allowMenuManagement && $rawName !== '' ? mb_substr($rawName, 0, 180) : null;
+        $name = $this->allowMenuManagement && $rawName !== '' ? $rawName : null;
         $asDraft = ($payload['asDraft'] ?? false) === true;
 
         // Enforce server-configured maxDepth ceiling (never allow client to exceed it).
@@ -214,11 +242,17 @@ final readonly class MenuBuilderApiController
         $this->warmSavedMenuIcons($warmNodes);
         $health = $this->menuManager->inspectNodes($warmNodes);
 
-        $compactMenu = $saved->toArray();
-        $compactMenu['maxDepth'] = min($this->configuredMaxDepth, max(1, $saved->maxDepth));
-        if (isset($compactMenu['metadata']) && is_array($compactMenu['metadata'])) {
-            unset($compactMenu['metadata']['revisions'], $compactMenu['metadata']['draft']);
-        }
+        $compactMeta = $saved->metadata;
+        unset($compactMeta['revisions'], $compactMeta['draft']);
+        $compactMenu = [
+            'code' => $saved->code,
+            'name' => $saved->name,
+            'maxDepth' => min($this->configuredMaxDepth, max(1, $saved->maxDepth)),
+            'locale' => $saved->locale,
+            'metadata' => (object) $compactMeta,
+            'updatedAt' => $saved->updatedAt?->format(\DateTimeInterface::ATOM),
+            'items' => $saved->items,
+        ];
 
         return $this->jsonNoStore([
             'status' => 'ok',
@@ -226,8 +260,8 @@ final readonly class MenuBuilderApiController
             'hasDraft' => isset($saved->metadata['draft']) && is_array($saved->metadata['draft']),
             'version' => $saved->getVersionHash(),
             'brokenIds' => $health['brokenIds'],
-            'staleLabels' => $health['staleLabels'],
-            'availableMenus' => $this->menuManager->listMenus(),
+            'staleLabels' => (object) $health['staleLabels'],
+            'availableMenus' => $this->getClampedAvailableMenus(),
             'menu' => $compactMenu,
         ]);
     }
@@ -249,9 +283,10 @@ final readonly class MenuBuilderApiController
             return $this->jsonNoStore(['error' => 'Source menu code is required.'], Response::HTTP_BAD_REQUEST);
         }
 
-        $fromLocale = isset($payload['fromLocale']) && is_string($payload['fromLocale']) && trim($payload['fromLocale']) !== ''
-            ? trim($payload['fromLocale'])
-            : null;
+        $fromLocale = null;
+        if (($fieldError = $this->readOptionalStringField($payload, 'fromLocale', $fromLocale)) !== null) {
+            return $fieldError;
+        }
 
         try {
             $nodes = $this->menuManager->getClonedNodes($fromCode, $fromLocale);
@@ -266,18 +301,19 @@ final readonly class MenuBuilderApiController
 
         return $this->jsonNoStore([
             'status' => 'ok',
-            'items' => array_map(static fn (MenuItemNode $n): array => $n->toArray(), $nodes),
+            'items' => $nodes,
             'brokenIds' => $health['brokenIds'],
-            'staleLabels' => $health['staleLabels'],
-            'iconSvgs' => $iconMeta['svgs'],
+            'staleLabels' => (object) $health['staleLabels'],
+            'iconSvgs' => (object) $iconMeta['svgs'],
             'lockedIcons' => $iconMeta['locked'],
         ]);
     }
 
     public function revisions(string $code, Request $request): JsonResponse
     {
-        if (!$this->securityChecker->canEdit()) {
-            return $this->jsonNoStore(['error' => 'Access denied.'], Response::HTTP_FORBIDDEN);
+        $guardError = $this->guardReadRequest($request);
+        if ($guardError !== null) {
+            return $guardError;
         }
 
         $rawLocale = $this->readQueryString($request, 'locale');
@@ -289,17 +325,59 @@ final readonly class MenuBuilderApiController
             return $this->jsonNoStore(['error' => $e->getMessage()], Response::HTTP_BAD_REQUEST);
         }
 
+        $jsonRevisions = [];
+        foreach ($revisions as $revision) {
+            if (isset($revision['items']) && is_array($revision['items'])) {
+                $revision['items'] = self::prepareRawItemsForJson($revision['items']);
+            }
+            $jsonRevisions[] = $revision;
+        }
+
         return $this->jsonNoStore([
             'code' => $code,
             'locale' => $locale,
-            'revisions' => $revisions,
+            'revisions' => $jsonRevisions,
         ]);
+    }
+
+    /**
+     * Casts associative node maps (`routeParams`, `attributes`, `extra`) to objects recursively
+     * so revision JSON preserves empty or numeric-key maps as `{}` instead of `[]`.
+     *
+     * @param array<mixed, mixed> $items
+     *
+     * @return list<array<mixed, mixed>>
+     */
+    private static function prepareRawItemsForJson(array $items, int $depth = 1): array
+    {
+        if ($depth > 12) {
+            return [];
+        }
+
+        $out = [];
+        foreach ($items as $raw) {
+            if (!is_array($raw)) {
+                continue;
+            }
+            foreach (['routeParams', 'attributes', 'extra'] as $mapKey) {
+                if (isset($raw[$mapKey]) && is_array($raw[$mapKey])) {
+                    $raw[$mapKey] = (object) $raw[$mapKey];
+                }
+            }
+            if (isset($raw['children']) && is_array($raw['children'])) {
+                $raw['children'] = self::prepareRawItemsForJson($raw['children'], $depth + 1);
+            }
+            $out[] = $raw;
+        }
+
+        return $out;
     }
 
     public function loadMenu(string $code, Request $request): JsonResponse
     {
-        if (!$this->securityChecker->canEdit()) {
-            return $this->jsonNoStore(['error' => 'Access denied.'], Response::HTTP_FORBIDDEN);
+        $guardError = $this->guardReadRequest($request);
+        if ($guardError !== null) {
+            return $guardError;
         }
 
         $rawLocale = $this->readQueryString($request, 'locale');
@@ -332,24 +410,29 @@ final readonly class MenuBuilderApiController
             return $this->jsonNoStore(['error' => 'Menu code is required.'], Response::HTTP_BAD_REQUEST);
         }
 
-        $rawName = isset($payload['name']) && is_string($payload['name']) ? trim($payload['name']) : '';
+        $rawName = isset($payload['name']) && is_string($payload['name'])
+            ? trim(preg_replace('/[\x00-\x1F\x7F]+/', ' ', $payload['name']) ?? $payload['name'])
+            : '';
         if ($rawName === '') {
             return $this->jsonNoStore(['error' => 'Menu name is required.'], Response::HTTP_BAD_REQUEST);
         }
 
-        $locale = isset($payload['locale']) && is_string($payload['locale']) && trim($payload['locale']) !== ''
-            ? trim($payload['locale'])
-            : null;
+        $locale = null;
+        if (($fieldError = $this->readOptionalStringField($payload, 'locale', $locale)) !== null) {
+            return $fieldError;
+        }
         $requestedDepth = isset($payload['maxDepth']) && is_int($payload['maxDepth'])
             ? $payload['maxDepth']
             : $this->configuredMaxDepth;
         $safeMaxDepth = min($this->configuredMaxDepth, max(1, $requestedDepth));
-        $fromCode = isset($payload['fromCode']) && is_string($payload['fromCode']) && trim($payload['fromCode']) !== ''
-            ? trim($payload['fromCode'])
-            : null;
-        $fromLocale = isset($payload['fromLocale']) && is_string($payload['fromLocale']) && trim($payload['fromLocale']) !== ''
-            ? trim($payload['fromLocale'])
-            : null;
+        $fromCode = null;
+        if (($fieldError = $this->readOptionalStringField($payload, 'fromCode', $fromCode)) !== null) {
+            return $fieldError;
+        }
+        $fromLocale = null;
+        if (($fieldError = $this->readOptionalStringField($payload, 'fromLocale', $fromLocale)) !== null) {
+            return $fieldError;
+        }
         $requestedLocales = $this->parseRequestedLocales($payload['locales'] ?? null);
 
         try {
@@ -371,8 +454,6 @@ final readonly class MenuBuilderApiController
         } catch (\InvalidArgumentException $e) {
             return $this->jsonNoStore(['error' => $e->getMessage()], Response::HTTP_NOT_FOUND);
         }
-
-        $this->warmSavedMenuIcons($created->items);
 
         return $this->jsonNoStore([
             'status' => 'ok',
@@ -397,17 +478,21 @@ final readonly class MenuBuilderApiController
             return $this->jsonNoStore(['error' => 'Menu code is required.'], Response::HTTP_BAD_REQUEST);
         }
 
-        $rawName = isset($payload['name']) && is_string($payload['name']) ? trim($payload['name']) : '';
+        $rawName = isset($payload['name']) && is_string($payload['name'])
+            ? trim(preg_replace('/[\x00-\x1F\x7F]+/', ' ', $payload['name']) ?? $payload['name'])
+            : '';
         if ($rawName === '') {
             return $this->jsonNoStore(['error' => 'Menu name is required.'], Response::HTTP_BAD_REQUEST);
         }
 
-        $locale = isset($payload['locale']) && is_string($payload['locale']) && trim($payload['locale']) !== ''
-            ? trim($payload['locale'])
-            : null;
-        $expectedVersion = isset($payload['expectedVersion']) && is_string($payload['expectedVersion'])
-            ? trim($payload['expectedVersion'])
-            : null;
+        $locale = null;
+        if (($fieldError = $this->readOptionalStringField($payload, 'locale', $locale)) !== null) {
+            return $fieldError;
+        }
+        $expectedVersion = null;
+        if (($fieldError = $this->readOptionalStringField($payload, 'expectedVersion', $expectedVersion, false)) !== null) {
+            return $fieldError;
+        }
         $forceOverwrite = ($payload['forceOverwrite'] ?? false) === true;
         $safeMaxDepth = isset($payload['maxDepth']) && is_int($payload['maxDepth'])
             ? min($this->configuredMaxDepth, max(1, $payload['maxDepth']))
@@ -442,7 +527,7 @@ final readonly class MenuBuilderApiController
             'maxDepth' => min($this->configuredMaxDepth, max(1, $updated->maxDepth)),
             'version' => $updated->getVersionHash(),
             'hasDraft' => isset($updated->metadata['draft']) && is_array($updated->metadata['draft']),
-            'availableMenus' => $this->menuManager->listMenus(),
+            'availableMenus' => $this->getClampedAvailableMenus(),
         ]);
     }
 
@@ -473,14 +558,15 @@ final readonly class MenuBuilderApiController
             'status' => 'ok',
             'deletedCode' => $code,
             'deletedCount' => $deletedCount,
-            'availableMenus' => $this->menuManager->listMenus(),
+            'availableMenus' => $this->getClampedAvailableMenus(),
         ]);
     }
 
     public function searchIcons(Request $request): JsonResponse
     {
-        if (!$this->securityChecker->canEdit()) {
-            return $this->jsonNoStore(['error' => 'Access denied.'], Response::HTTP_FORBIDDEN);
+        $guardError = $this->guardReadRequest($request);
+        if ($guardError !== null) {
+            return $guardError;
         }
 
         if ($this->iconProvider === null || !$this->iconProvider->isRemoteSearchAvailable()) {
@@ -511,8 +597,9 @@ final readonly class MenuBuilderApiController
 
     public function previewIcon(Request $request): JsonResponse
     {
-        if (!$this->securityChecker->canEdit()) {
-            return $this->jsonNoStore(['error' => 'Access denied.'], Response::HTTP_FORBIDDEN);
+        $guardError = $this->guardReadRequest($request);
+        if ($guardError !== null) {
+            return $guardError;
         }
 
         $name = mb_substr($this->readQueryString($request, 'name'), 0, 120);
@@ -615,23 +702,28 @@ final readonly class MenuBuilderApiController
     {
         $candidates = [];
         if (is_string($raw) && trim($raw) !== '') {
-            $candidates = explode(',', $raw);
+            $candidates = explode(',', $raw, 65);
         } elseif (is_array($raw)) {
-            $candidates = $raw;
+            $candidates = array_slice($raw, 0, 64);
         }
 
         $locales = [];
+        $seen = [];
         foreach ($candidates as $candidate) {
             if (!is_string($candidate)) {
                 continue;
             }
             $trimmed = trim($candidate);
-            if ($trimmed !== '' && preg_match('/^[a-zA-Z0-9_\-]{1,16}\z/', $trimmed) === 1) {
+            if ($trimmed !== '' && !isset($seen[$trimmed]) && preg_match('/^[a-zA-Z0-9_\-]{1,16}\z/', $trimmed) === 1) {
+                $seen[$trimmed] = true;
                 $locales[] = $trimmed;
+                if (count($locales) >= 16) {
+                    break;
+                }
             }
         }
 
-        return array_slice(array_values(array_unique($locales)), 0, 16);
+        return $locales;
     }
 
     /**
@@ -644,8 +736,9 @@ final readonly class MenuBuilderApiController
         $editorItems = $this->menuManager->getDraftItems($menu) ?? $menu->items;
         $health = $this->menuManager->inspectNodes($editorItems);
         $iconMeta = $this->buildNodeIconMeta($editorItems);
+        $availableMenus = $this->getClampedAvailableMenus();
         $locales = count($requestedLocales) >= 2
-            ? $this->menuManager->getLocaleSummaries($menu->code, $requestedLocales)
+            ? $this->menuManager->deriveLocaleSummaries($menu->code, $requestedLocales, $availableMenus)
             : [];
 
         return [
@@ -655,14 +748,66 @@ final readonly class MenuBuilderApiController
             'maxDepth' => min($this->configuredMaxDepth, max(1, $menu->maxDepth)),
             'version' => $menu->getVersionHash(),
             'hasDraft' => isset($menu->metadata['draft']) && is_array($menu->metadata['draft']),
-            'items' => array_map(static fn (MenuItemNode $n): array => $n->toArray(), $editorItems),
+            'items' => $editorItems,
             'brokenIds' => $health['brokenIds'],
-            'staleLabels' => $health['staleLabels'],
-            'iconSvgs' => $iconMeta['svgs'],
+            'staleLabels' => (object) $health['staleLabels'],
+            'iconSvgs' => (object) $iconMeta['svgs'],
             'lockedIcons' => $iconMeta['locked'],
-            'availableMenus' => $this->menuManager->listMenus(),
+            'availableMenus' => $availableMenus,
             'locales' => $locales,
         ];
+    }
+
+    /**
+     * @return list<array{code: string, name: string, locale: ?string, maxDepth: int, itemCount: int, hasDraft: bool}>
+     */
+    private function getClampedAvailableMenus(): array
+    {
+        return array_map(
+            function (array $entry): array {
+                $entry['maxDepth'] = min($this->configuredMaxDepth, max(1, $entry['maxDepth']));
+
+                return $entry;
+            },
+            $this->menuManager->listMenus(),
+        );
+    }
+
+    private function guardReadRequest(Request $request): ?JsonResponse
+    {
+        if (!$this->securityChecker->canEdit()) {
+            return $this->jsonNoStore(['error' => 'Access denied.'], Response::HTTP_FORBIDDEN);
+        }
+
+        $fetchSite = strtolower(trim((string) $request->headers->get('Sec-Fetch-Site', '')));
+        if ($fetchSite === 'cross-site' || $fetchSite === 'same-site') {
+            return $this->jsonNoStore(['error' => 'Cross-origin read requests are not allowed.'], Response::HTTP_FORBIDDEN);
+        }
+
+        if ($this->hasInvalidUtf8Value($request->query->all())) {
+            return $this->jsonNoStore(['error' => 'Invalid UTF-8 in query parameters.'], Response::HTTP_BAD_REQUEST);
+        }
+
+        return null;
+    }
+
+    private function hasInvalidUtf8Value(mixed $value, int $depth = 0): bool
+    {
+        if ($depth > 8) {
+            return false;
+        }
+        if (is_string($value)) {
+            return preg_match('//u', $value) !== 1;
+        }
+        if (is_array($value)) {
+            foreach ($value as $k => $v) {
+                if ((is_string($k) && preg_match('//u', $k) !== 1) || $this->hasInvalidUtf8Value($v, $depth + 1)) {
+                    return true;
+                }
+            }
+        }
+
+        return false;
     }
 
     private function guardMutationRequest(Request $request): ?JsonResponse
@@ -672,7 +817,7 @@ final readonly class MenuBuilderApiController
         }
 
         $fetchSite = strtolower(trim((string) $request->headers->get('Sec-Fetch-Site', '')));
-        if ($fetchSite === 'cross-site') {
+        if ($fetchSite === 'cross-site' || $fetchSite === 'same-site') {
             return $this->jsonNoStore(['error' => 'Cross-site mutation requests are not allowed.'], Response::HTTP_FORBIDDEN);
         }
 
@@ -717,10 +862,14 @@ final readonly class MenuBuilderApiController
      */
     private function jsonNoStore(array $data, int $status = Response::HTTP_OK): JsonResponse
     {
-        return new JsonResponse($data, $status, [
+        $response = new JsonResponse(null, $status, [
             'Cache-Control' => 'no-store, private',
             'X-Robots-Tag' => 'noindex, nofollow',
         ]);
+        $response->setEncodingOptions($response->getEncodingOptions() | \JSON_INVALID_UTF8_SUBSTITUTE);
+        $response->setData($data);
+
+        return $response;
     }
 
     private function isCsrfValid(Request $request): bool
@@ -736,6 +885,35 @@ final readonly class MenuBuilderApiController
         $token = (string) $request->headers->get('X-CSRF-TOKEN', '');
 
         return $this->csrfTokenManager->isTokenValid(new CsrfToken(self::CSRF_TOKEN_ID, $token));
+    }
+
+    /**
+     * @param array<string, mixed> $payload
+     */
+    private function readOptionalStringField(array $payload, string $field, ?string &$value, bool $emptyAsNull = true): ?JsonResponse
+    {
+        if (!array_key_exists($field, $payload) || $payload[$field] === null) {
+            $value = null;
+
+            return null;
+        }
+        if (!is_string($payload[$field])) {
+            return $this->jsonNoStore(['error' => sprintf('Field "%s" must be a string or null.', $field)], Response::HTTP_BAD_REQUEST);
+        }
+        $trimmed = trim($payload[$field]);
+        $value = ($emptyAsNull && $trimmed === '') ? null : $trimmed;
+
+        return null;
+    }
+
+    private function isValidEntityId(string $value): bool
+    {
+        return $value !== ''
+            && $value !== '.'
+            && $value !== '..'
+            && preg_match('//u', $value) === 1
+            && preg_match('/[\x00-\x1F\x7F\/\\\\]/', $value) !== 1
+            && mb_strlen($value, 'UTF-8') <= 128;
     }
 
     private function readQueryString(Request $request, string $key): string

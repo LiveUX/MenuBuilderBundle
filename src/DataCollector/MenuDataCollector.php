@@ -25,7 +25,7 @@ final class MenuDataCollector extends DataCollector
 
     public function collect(Request $request, Response $response, ?\Throwable $exception = null): void
     {
-        $entries = $this->recorder->getEntries();
+        $entries = $this->recorder->getEntries($request);
         $totalItems = 0;
         $totalDuration = 0.0;
         $cacheHits = 0;

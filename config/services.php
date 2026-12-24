@@ -33,7 +33,8 @@ return static function (ContainerConfigurator $container): void {
         ->arg('$sources', tagged_iterator('liveux_menu_builder.source'));
 
     $services->set(SourceEntityUrlResolver::class)
-        ->tag('liveux_menu_builder.url_resolver', ['priority' => 30]);
+        ->tag('liveux_menu_builder.url_resolver', ['priority' => 30])
+        ->tag('kernel.reset', ['method' => 'reset']);
 
     $services->set(RouteUrlResolver::class)
         ->tag('liveux_menu_builder.url_resolver', ['priority' => 10]);

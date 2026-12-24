@@ -6,8 +6,8 @@
 </div>
 {% elseif this.disabled %}
 <div class="lmb-root" data-lmb-skin="{{ this.effectiveSkin }}">
-    {% if inputName is not null %}
-        <input type="hidden"{% if inputId is not null %} id="{{ inputId }}"{% endif %} name="{{ inputName }}" disabled value="{{ initialJson|default('[]') }}" />
+    {% if this.inputName is not null %}
+        <input type="hidden"{% if this.inputId is not null %} id="{{ this.inputId }}"{% endif %} name="{{ this.inputName }}" disabled value="{{ this.initialJson|default('[]') }}"{% for attrName, attrVal in this.safeInputAttributes %} {{ attrName }}="{{ attrVal }}"{% endfor %} />
     {% endif %}
     <div class="lmb-empty">
         <strong>{{ 'disabled_notice'|trans({}, 'LiveUXMenuBuilderBundle') }}</strong>
@@ -16,7 +16,7 @@
 {% else %}
 {% set menu = this.menu %}
 {% set instanceId = this.instanceId %}
-{% set editorItems = this.editorItems(menu)|map(i => i.toArray()) %}
+{% set editorItems = this.editorItems(menu) %}
 {% set brokenIds = this.brokenNodeIds(menu) %}
 {% set staleLabels = this.staleLabels(menu) %}
 {% set hasServerDraft = this.hasDraft(menu) %}
@@ -134,7 +134,7 @@
     field_dynamic: 'field_dynamic'|trans({}, 'LiveUXMenuBuilderBundle'),
     publish: 'publish'|trans({}, 'LiveUXMenuBuilderBundle'),
     draft_saved_toast: 'draft_saved_toast'|trans({}, 'LiveUXMenuBuilderBundle'),
-    server_draft_badge: 'draft_mode_badge'|trans({}, 'LiveUXMenuBuilderBundle'),
+    draft_mode_badge: 'draft_mode_badge'|trans({}, 'LiveUXMenuBuilderBundle'),
     server_draft_notice: 'server_draft_notice'|trans({}, 'LiveUXMenuBuilderBundle'),
     discard_server_draft: 'discard_server_draft'|trans({}, 'LiveUXMenuBuilderBundle'),
     server_draft_discarded: 'server_draft_discarded'|trans({}, 'LiveUXMenuBuilderBundle'),
@@ -241,6 +241,9 @@
     pick_image: 'pick_image'|trans({}, 'LiveUXMenuBuilderBundle'),
     clear_image: 'clear_image'|trans({}, 'LiveUXMenuBuilderBundle'),
     menus_count_unit: 'menus_count_unit'|trans({}, 'LiveUXMenuBuilderBundle'),
+    discard_server_draft_confirm: 'discard_server_draft_confirm'|trans({}, 'LiveUXMenuBuilderBundle'),
+    menu_name_required: 'menu_name_required'|trans({}, 'LiveUXMenuBuilderBundle'),
+    indent: 'indent'|trans({}, 'LiveUXMenuBuilderBundle'),
 } %}
 
 {% set initialIconSvgs = this.initialIconSvgs(menu) %}
@@ -260,11 +263,11 @@
     data-liveux--menu-builder-version-value="{{ menu.versionHash }}"
     data-liveux--menu-builder-has-draft-value="{{ hasServerDraft ? 'true' : 'false' }}"
     data-liveux--menu-builder-broken-ids-value="{{ brokenIds|json_encode(jsonFlags) }}"
-    data-liveux--menu-builder-stale-labels-value="{{ staleLabels is empty ? '{}' : staleLabels|json_encode(jsonFlags) }}"
+    data-liveux--menu-builder-stale-labels-value="{{ staleLabels|json_encode(jsonFlags b-or constant('JSON_FORCE_OBJECT')) }}"
     data-liveux--menu-builder-items-value="{{ editorItems|json_encode(jsonFlags) }}"
     data-liveux--menu-builder-sources-value="{{ this.sources|json_encode(jsonFlags) }}"
     data-liveux--menu-builder-available-menus-value="{{ availableMenus|json_encode(jsonFlags) }}"
-    data-liveux--menu-builder-extra-fields-value="{{ this.extraFields is empty ? '{}' : this.extraFields|json_encode(jsonFlags) }}"
+    data-liveux--menu-builder-extra-fields-value="{{ this.extraFields|json_encode(jsonFlags b-or constant('JSON_FORCE_OBJECT')) }}"
     data-liveux--menu-builder-icons-value="{{ this.customIcons|json_encode(jsonFlags) }}"
     data-liveux--menu-builder-ux-icons-enabled-value="{{ this.uxIconsEnabled ? 'true' : 'false' }}"
     data-liveux--menu-builder-iconify-enabled-value="{{ this.iconifySearchEnabled ? 'true' : 'false' }}"
@@ -275,7 +278,7 @@
     data-liveux--menu-builder-icon-preview-url-value="{{ this.iconPreviewUrl }}"
     data-liveux--menu-builder-icon-lock-url-value="{{ this.iconLockUrl }}"
     data-liveux--menu-builder-load-url-template-value="{{ this.loadUrlTemplate }}"
-    data-liveux--menu-builder-icon-svgs-value="{{ initialIconSvgs is empty ? '{}' : initialIconSvgs|json_encode(jsonFlags) }}"
+    data-liveux--menu-builder-icon-svgs-value="{{ initialIconSvgs|json_encode(jsonFlags b-or constant('JSON_FORCE_OBJECT')) }}"
     data-liveux--menu-builder-locked-icons-value="{{ initialLockedIcons|json_encode(jsonFlags) }}"
     data-liveux--menu-builder-save-url-value="{{ this.saveUrl }}"
     data-liveux--menu-builder-clone-url-value="{{ cloneUrl }}"
@@ -297,27 +300,27 @@
     data-liveux--menu-builder-csrf-token-value="{{ this.csrfToken }}"
     data-liveux--menu-builder-translations-value="{{ translations|json_encode(jsonFlags) }}"
 >
-    {% if inputName is not null %}
-        <input type="hidden"{% if inputId is not null %} id="{{ inputId }}"{% endif %} name="{{ inputName }}" data-liveux--menu-builder-target="hiddenInput" value="{{ editorItems|json_encode(jsonFlags) }}" />
+    {% if this.inputName is not null %}
+        <input type="hidden"{% if this.inputId is not null %} id="{{ this.inputId }}"{% endif %} name="{{ this.inputName }}" data-liveux--menu-builder-target="hiddenInput" value="{{ editorItems|json_encode(jsonFlags) }}"{% for attrName, attrVal in this.safeInputAttributes %} {{ attrName }}="{{ attrVal }}"{% endfor %} />
     {% endif %}
 
-    <div class="lmb-container">
+    <div class="lmb-container" data-live-ignore>
         <div class="lmb-menu-bar" data-liveux--menu-builder-target="menuBar" {% if not this.menuManagementEnabled %}hidden{% endif %}></div>
 
         <div class="lmb-mobile-tabs" role="tablist" aria-label="{{ 'tab_tree'|trans({}, 'LiveUXMenuBuilderBundle') }}">
-            <button class="lmb-mobile-tab is-active" type="button" role="tab" aria-selected="true" data-liveux--menu-builder-target="tabTreeBtn" data-action="click->liveux--menu-builder#showMobileTree">
+            <button class="lmb-mobile-tab is-active" type="button" role="tab" aria-selected="true" aria-controls="lmb-{{ instanceId }}-tree-panel" data-liveux--menu-builder-target="tabTreeBtn" data-action="click->liveux--menu-builder#showMobileTree">
                 <svg class="lmb-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12h-8"/><path d="M21 6H8"/><path d="M21 18h-8"/><path d="M3 6v4c0 1.1.9 2 2 2h3"/><path d="M3 10v6c0 1.1.9 2 2 2h3"/></svg>
                 {{ 'tab_tree'|trans({}, 'LiveUXMenuBuilderBundle') }}
                 <span class="lmb-badge-count" data-liveux--menu-builder-target="mobileItemCount">0</span>
             </button>
-            <button class="lmb-mobile-tab" type="button" role="tab" aria-selected="false" data-liveux--menu-builder-target="tabSourcesBtn" data-action="click->liveux--menu-builder#showMobileSources">
+            <button class="lmb-mobile-tab" type="button" role="tab" aria-selected="false" aria-controls="lmb-{{ instanceId }}-sources-panel" data-liveux--menu-builder-target="tabSourcesBtn" data-action="click->liveux--menu-builder#showMobileSources">
                 <svg class="lmb-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14"/><path d="M12 5v14"/></svg>
                 {{ 'tab_sources'|trans({}, 'LiveUXMenuBuilderBundle') }}
             </button>
         </div>
 
         <div class="lmb-workspace" data-liveux--menu-builder-target="workspace" data-lmb-mobile-tab="tree">
-            <aside class="lmb-card lmb-sources-panel" aria-label="{{ 'sources_title'|trans({}, 'LiveUXMenuBuilderBundle') }}">
+            <aside id="lmb-{{ instanceId }}-sources-panel" class="lmb-card lmb-sources-panel" aria-label="{{ 'sources_title'|trans({}, 'LiveUXMenuBuilderBundle') }}">
                 <div class="lmb-card-header">
                     <div class="lmb-card-title">{{ 'sources_title'|trans({}, 'LiveUXMenuBuilderBundle') }}</div>
                 </div>
@@ -377,7 +380,7 @@
                 <div data-liveux--menu-builder-target="sourcesMount"></div>
             </aside>
 
-            <section class="lmb-card lmb-tree-panel" aria-label="{{ menu.name }}">
+            <section id="lmb-{{ instanceId }}-tree-panel" class="lmb-card lmb-tree-panel" aria-label="{{ menu.name }}">
                 <div class="lmb-card-header">
                     <div class="lmb-card-title">
                         <span data-liveux--menu-builder-target="menuName">{{ menu.name }}</span>
@@ -386,9 +389,11 @@
                         <span class="lmb-draft-pill" data-liveux--menu-builder-target="serverDraftBadge" {% if not hasServerDraft %}hidden{% endif %}>
                             {{ 'draft_mode_badge'|trans({}, 'LiveUXMenuBuilderBundle') }}
                         </span>
+                        {% if this.saveUrl is not empty %}
                         <span class="lmb-dirty-badge" data-liveux--menu-builder-target="dirtyBadge" aria-hidden="true">
                             <span class="lmb-dirty-dot"></span>{{ 'unsaved'|trans({}, 'LiveUXMenuBuilderBundle') }}
                         </span>
+                        {% endif %}
                     </div>
                     <div class="lmb-toolbar-group lmb-header-actions">
                         <button class="lmb-btn lmb-btn-sm lmb-btn-ghost" type="button" data-action="click->liveux--menu-builder#openPreviewModal" title="{{ 'preview'|trans({}, 'LiveUXMenuBuilderBundle') }}">
@@ -477,9 +482,9 @@
         </div>
     </div>
 
-    <div class="lmb-context-menu" data-liveux--menu-builder-target="contextMenu" role="menu" hidden></div>
-    <div class="lmb-modal-backdrop" data-liveux--menu-builder-target="moveModal" hidden></div>
-    <div class="lmb-modal-backdrop" data-liveux--menu-builder-target="utilityModal" hidden></div>
-    <div class="lmb-toast" data-liveux--menu-builder-target="toast" role="status" aria-live="polite"></div>
+    <div class="lmb-context-menu" data-liveux--menu-builder-target="contextMenu" role="menu" hidden data-live-ignore></div>
+    <div class="lmb-modal-backdrop" data-liveux--menu-builder-target="moveModal" hidden data-live-ignore></div>
+    <div class="lmb-modal-backdrop" data-liveux--menu-builder-target="utilityModal" hidden data-live-ignore></div>
+    <div class="lmb-toast" data-liveux--menu-builder-target="toast" role="status" aria-live="polite" data-live-ignore></div>
 </div>
 {% endif %}

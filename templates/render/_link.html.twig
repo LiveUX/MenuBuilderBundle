@@ -1,5 +1,5 @@
 {% macro badge(item) %}
-    {% if item.badge %}
+    {% if item.badge is not null and item.badge is not same as('') %}
         {% set safeVariant = item.badgeVariant in ['new', 'promo', 'info', 'warning', 'neutral', 'dark', 'custom'] ? item.badgeVariant : 'new' %}
         {% set customBg = safeVariant == 'custom' ? liveux_menu_badge_style(item) : '' %}
         <span class="lmb-nav-badge lmb-nav-badge-{{ safeVariant }}"{% if customBg is not empty %} style="{{ customBg }}"{% endif %}>{{ item.badge }}</span>
@@ -7,7 +7,7 @@
 {% endmacro %}
 
 {% macro icon(item) %}
-    {% if item.icon %}
+    {% if item.icon is not null and item.icon is not same as('') %}
         {% set renderedIcon = liveux_menu_icon(item.icon) %}
         {% if renderedIcon is not empty %}<span class="lmb-nav-icon">{{ renderedIcon|raw }}</span>{% endif %}
     {% endif %}
@@ -16,8 +16,8 @@
 {% macro link(item, linkClass, showDesc = false, labelClass = '', descClass = '') %}
     {% set isCurrent = liveux_menu_is_active(item, false) %}
     {% set safeTarget = item.target in ['_self', '_blank', '_parent', '_top'] ? item.target : '_self' %}
-    {% set rawHref = (item.url|default('') ~ '')|trim %}
-    {% set safeHref = (rawHref is not empty and not (rawHref matches '/[\\x00-\\x1F\\x7F]/') and rawHref matches '/^(?:#|\\?|https?:\\/\\/[^\\\\]|mailto:|tel:|\\/(?![\\/\\\\])|[^:\\/?#\\\\]+(?:[\\/?#]|\\z))/i') ? rawHref : '#' %}
+    {% set rawHref = ((item.url ?? '') ~ '')|trim %}
+    {% set safeHref = (rawHref is not same as('') and not (rawHref matches '/[\\x00-\\x1F\\x7F]/') and rawHref matches '/^(?:#|\\?|https?:\\/\\/[^\\\\]|mailto:|tel:|\\/(?![\\/\\\\])|[^:\\/?#\\\\]+(?:[\\/?#]|\\z))/i') ? rawHref : '#' %}
     {% set rawRel = '' %}
     {% for k, v in item.attributes %}
         {% if k|lower == 'rel' %}
@@ -49,8 +49,9 @@
     >
         {{ _self.icon(item) }}
         <span{% if labelClass is not empty %} class="{{ labelClass }}"{% endif %}>{{ item.label }}</span>
-        {% if showDesc and item.extra.description|default('') is not empty %}
-            <span class="{{ descClass|default('lmb-nav-desc') }}">{{ item.extra.description }}</span>
+        {% set itemDesc = ((item.extra.description ?? '') ~ '') %}
+        {% if showDesc and itemDesc is not same as('') %}
+            <span class="{{ descClass is not same as('') ? descClass : 'lmb-nav-desc' }}">{{ itemDesc }}</span>
         {% endif %}
         {{ _self.badge(item) }}
     </a>

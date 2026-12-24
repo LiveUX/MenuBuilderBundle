@@ -73,6 +73,7 @@ Need to store a menu tree directly inside a Doctrine entity JSON column (for exa
 use LiveUX\MenuBuilderBundle\Form\MenuBuilderType;
 
 $builder->add('customNavigation', MenuBuilderType::class, [
+    'return_type' => 'array', // Use 'array' for Doctrine json columns (default: 'json' string)
     'max_depth' => 3,
     'skin' => 'minimal',
 ]);

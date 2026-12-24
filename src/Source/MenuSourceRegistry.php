@@ -19,7 +19,9 @@ final class MenuSourceRegistry
     public function __construct(iterable $sources = [])
     {
         foreach ($sources as $source) {
-            $this->register($source);
+            if (!isset($this->sources[$source->getKey()])) {
+                $this->register($source);
+            }
         }
     }
 

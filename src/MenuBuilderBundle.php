@@ -39,6 +39,7 @@ use LiveUX\MenuBuilderBundle\Storage\InMemoryMenuStorage;
 use LiveUX\MenuBuilderBundle\Storage\JsonFileMenuStorage;
 use Symfony\Component\AssetMapper\AssetMapperInterface;
 use Symfony\Component\Config\Definition\Configurator\DefinitionConfigurator;
+use Symfony\Component\Config\Definition\Exception\InvalidConfigurationException;
 use Symfony\Component\DependencyInjection\ChildDefinition;
 use Symfony\Component\DependencyInjection\Compiler\PassConfig;
 use Symfony\Component\DependencyInjection\ContainerBuilder;
@@ -49,7 +50,7 @@ use function Symfony\Component\DependencyInjection\Loader\Configurator\service;
 
 final class MenuBuilderBundle extends AbstractBundle
 {
-    public const string VERSION = '0.1.3';
+    public const string VERSION = '0.1.4';
 
     protected string $extensionAlias = Configuration::ALIAS;
 
@@ -81,8 +82,8 @@ final class MenuBuilderBundle extends AbstractBundle
     public function loadExtension(array $config, ContainerConfigurator $container, ContainerBuilder $builder): void
     {
         $skin = is_string($config['skin'] ?? null) ? $config['skin'] : 'modern';
-        $maxDepth = is_int($config['max_depth'] ?? null) ? $config['max_depth'] : 4;
-        $cacheTtl = is_int($config['cache_ttl'] ?? null) ? $config['cache_ttl'] : 3600;
+        $maxDepth = $this->resolveIntOrPlaceholder($config['max_depth'] ?? null, 4);
+        $cacheTtl = $this->resolveIntOrPlaceholder($config['cache_ttl'] ?? null, 3600);
         $securityCfg = is_array($config['security'] ?? null) ? $config['security'] : [];
         $editorRole = is_string($securityCfg['editor_role'] ?? null) ? $securityCfg['editor_role'] : 'ROLE_ADMIN';
         $extraFields = is_array($config['extra_fields'] ?? null) ? $config['extra_fields'] : [];
@@ -92,7 +93,7 @@ final class MenuBuilderBundle extends AbstractBundle
         $locales = $this->normalizeStringList($rawLocales);
         $rawInvalidation = is_array($config['cache_invalidation_entities'] ?? null) ? $config['cache_invalidation_entities'] : [];
         $cacheInvalidationEntities = $this->normalizeInvalidationMap($rawInvalidation);
-        $allowMenuManagement = (bool) ($config['allow_menu_management'] ?? true);
+        $allowMenuManagement = $this->resolveBoolOrPlaceholder($config['allow_menu_management'] ?? null, true);
 
         $container->parameters()->set('liveux_menu_builder.skin', $skin);
         $container->parameters()->set('liveux_menu_builder.max_depth', $maxDepth);
@@ -172,7 +173,7 @@ final class MenuBuilderBundle extends AbstractBundle
      */
     private function registerOptionalRoutesSource(array $routesSourceConfig, ContainerConfigurator $container): void
     {
-        if (!((bool) ($routesSourceConfig['enabled'] ?? true))) {
+        if (!$this->resolveStaticBool($routesSourceConfig['enabled'] ?? null, 'routes_source.enabled', true)) {
             return;
         }
 
@@ -222,7 +223,10 @@ final class MenuBuilderBundle extends AbstractBundle
                     }
                 }
             }
-            $map[trim($entityClass)] = $codes;
+            $cleanClass = ltrim(trim($entityClass), '\\');
+            if ($cleanClass !== '') {
+                $map[$cleanClass] = $codes;
+            }
         }
 
         return $map;
@@ -248,7 +252,6 @@ final class MenuBuilderBundle extends AbstractBundle
                 ->tag('doctrine.event_listener', ['event' => 'postUpdate'])
                 ->tag('doctrine.event_listener', ['event' => 'postRemove'])
                 ->tag('doctrine.event_listener', ['event' => 'postFlush'])
-                ->tag('doctrine.event_listener', ['event' => 'onClear'])
                 ->tag('kernel.reset', ['method' => 'reset']);
     }
 
@@ -260,6 +263,7 @@ final class MenuBuilderBundle extends AbstractBundle
 
         $container->services()
             ->set(MenuProfilerRecorder::class)
+                ->arg('$requestStack', service('request_stack')->nullOnInvalid())
                 ->tag('kernel.reset', ['method' => 'reset']);
 
         $container->services()
@@ -285,7 +289,7 @@ final class MenuBuilderBundle extends AbstractBundle
         ContainerConfigurator $container,
         ContainerBuilder $builder,
     ): void {
-        if (!((bool) ($knpConfig['enabled'] ?? true))) {
+        if (!$this->resolveStaticBool($knpConfig['enabled'] ?? null, 'knp_menu.enabled', true)) {
             return;
         }
 
@@ -319,7 +323,7 @@ final class MenuBuilderBundle extends AbstractBundle
         ContainerConfigurator $container,
         ContainerBuilder $builder,
     ): void {
-        if (!((bool) ($uxIconsConfig['enabled'] ?? true))) {
+        if (!$this->resolveStaticBool($uxIconsConfig['enabled'] ?? null, 'ux_icons.enabled', true)) {
             return;
         }
 
@@ -334,19 +338,16 @@ final class MenuBuilderBundle extends AbstractBundle
         $iconDir = is_string($uxIconsConfig['icon_dir'] ?? null) && trim($uxIconsConfig['icon_dir']) !== ''
             ? trim($uxIconsConfig['icon_dir'])
             : '%kernel.project_dir%/assets/icons';
-        $iconifySearch = (bool) ($uxIconsConfig['iconify_search'] ?? true);
+        $iconifySearch = $this->resolveBoolOrPlaceholder($uxIconsConfig['iconify_search'] ?? null, true);
         // When allow_lock is omitted (null), enable automatically in dev (%kernel.debug%) and disable in prod.
-        $allowLock = is_bool($uxIconsConfig['allow_lock'] ?? null)
-            ? $uxIconsConfig['allow_lock']
+        // Preserve bool values and container/env placeholders (e.g. %env(bool:...)%).
+        $rawAllowLock = $uxIconsConfig['allow_lock'] ?? null;
+        $allowLock = is_bool($rawAllowLock) || (is_string($rawAllowLock) && trim($rawAllowLock) !== '')
+            ? $rawAllowLock
             : '%kernel.debug%';
         $rawPrefixes = is_array($uxIconsConfig['iconify_prefixes'] ?? null) ? $uxIconsConfig['iconify_prefixes'] : ['lucide', 'tabler', 'heroicons', 'bi'];
-        $prefixes = [];
-        foreach ($rawPrefixes as $prefix) {
-            if (is_string($prefix) && trim($prefix) !== '') {
-                $prefixes[] = strtolower(trim($prefix));
-            }
-        }
-        $prefixes = array_values(array_unique($prefixes));
+        // Preserve raw case so %env(...)% / %parameter% placeholders survive compile-time resolution; UxIconProvider lowercases at runtime.
+        $prefixes = $this->normalizeStringList($rawPrefixes);
 
         $container->services()
             ->set(UxIconProvider::class)
@@ -365,6 +366,7 @@ final class MenuBuilderBundle extends AbstractBundle
             $container->services()
                 ->set(MenuIconFinder::class)
                     ->autowire()
+                    ->arg('$iconDir', $iconDir)
                     ->tag('ux_icons.finder');
         }
     }
@@ -433,8 +435,8 @@ final class MenuBuilderBundle extends AbstractBundle
             return;
         }
 
-        $jsonDir = is_string($storageConfig['json_dir'] ?? null)
-            ? $storageConfig['json_dir']
+        $jsonDir = is_string($storageConfig['json_dir'] ?? null) && trim($storageConfig['json_dir']) !== ''
+            ? trim($storageConfig['json_dir'])
             : '%kernel.project_dir%/var/menu-builder';
 
         if ($driver === 'json' || !class_exists(Connection::class) || !$this->isBundleActive($builder, 'DoctrineBundle')) {
@@ -461,14 +463,32 @@ final class MenuBuilderBundle extends AbstractBundle
                 ->args([
                     '$connection' => service($connectionService),
                     '$tablePrefix' => $tablePrefix,
-                    '$autoCreateTables' => (bool) ($storageConfig['auto_create_tables'] ?? true),
+                    '$autoCreateTables' => $this->resolveBoolOrPlaceholder($storageConfig['auto_create_tables'] ?? null, true),
                 ])
+                ->tag('kernel.reset', ['method' => 'reset'])
             ->alias(MenuStorageInterface::class, DoctrineDbalMenuStorage::class);
     }
 
     private function prependAssetMapper(ContainerBuilder $builder): void
     {
-        if (!$builder->hasExtension('framework') || !interface_exists(AssetMapperInterface::class)) {
+        if (!interface_exists(AssetMapperInterface::class)) {
+            return;
+        }
+
+        $hasAssetMapperExtension = $builder->hasExtension('asset_mapper');
+        $hasLegacyFrameworkAssetMapper = false;
+        if (!$hasAssetMapperExtension && $builder->hasExtension('framework')) {
+            $bundlesMetadata = $builder->hasParameter('kernel.bundles_metadata')
+                ? $builder->getParameter('kernel.bundles_metadata')
+                : [];
+            $frameworkPath = is_array($bundlesMetadata) && is_array($bundlesMetadata['FrameworkBundle'] ?? null)
+                ? ($bundlesMetadata['FrameworkBundle']['path'] ?? null)
+                : null;
+            $hasLegacyFrameworkAssetMapper = is_string($frameworkPath)
+                && is_file($frameworkPath . '/Resources/config/asset_mapper.php');
+        }
+
+        if (!$hasAssetMapperExtension && !$hasLegacyFrameworkAssetMapper) {
             return;
         }
 
@@ -486,11 +506,17 @@ final class MenuBuilderBundle extends AbstractBundle
         }
 
         if ($paths !== []) {
-            $builder->prependExtensionConfig('framework', [
-                'asset_mapper' => [
+            if ($hasAssetMapperExtension) {
+                $builder->prependExtensionConfig('asset_mapper', [
                     'paths' => $paths,
-                ],
-            ]);
+                ]);
+            } else {
+                $builder->prependExtensionConfig('framework', [
+                    'asset_mapper' => [
+                        'paths' => $paths,
+                    ],
+                ]);
+            }
         }
     }
 
@@ -523,7 +549,7 @@ final class MenuBuilderBundle extends AbstractBundle
         ContainerConfigurator $container,
         ContainerBuilder $builder,
     ): void {
-        if (!((bool) ($fileManagerConfig['enabled'] ?? true))) {
+        if (!$this->resolveStaticBool($fileManagerConfig['enabled'] ?? null, 'file_manager.enabled', true)) {
             return;
         }
 
@@ -557,5 +583,43 @@ final class MenuBuilderBundle extends AbstractBundle
                 ->arg('$extraFields', '%liveux_menu_builder.extra_fields%')
                 ->tag('liveux_file_manager.usage_checker');
         }
+    }
+
+    private function resolveIntOrPlaceholder(mixed $raw, int $default): int|string
+    {
+        if (is_int($raw)) {
+            return $raw;
+        }
+
+        if (is_string($raw) && trim($raw) !== '') {
+            return $raw;
+        }
+
+        return $default;
+    }
+
+    private function resolveBoolOrPlaceholder(mixed $raw, bool $default): bool|string
+    {
+        if (is_bool($raw)) {
+            return $raw;
+        }
+
+        if (is_string($raw) && trim($raw) !== '') {
+            return $raw;
+        }
+
+        return $default;
+    }
+
+    private function resolveStaticBool(mixed $raw, string $optionPath, bool $default): bool
+    {
+        if ($raw === null) {
+            return $default;
+        }
+        if (!is_bool($raw)) {
+            throw new InvalidConfigurationException(sprintf('Option "liveux_menu_builder.%s" must be a static boolean; runtime %%env(...)%% placeholders are not supported for compile-time service registration.', $optionPath));
+        }
+
+        return $raw;
     }
 }

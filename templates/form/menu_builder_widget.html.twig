@@ -6,6 +6,7 @@
         :skin="skin"
         :inputName="full_name"
         :inputId="id"
+        :inputAttr="attr|default({})"
         :disabled="disabled|default(false)"
         :initialJson="value is iterable ? (value|json_encode) : (value|default(null))"
     />

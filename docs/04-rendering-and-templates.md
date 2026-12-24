@@ -1,6 +1,6 @@
 # 4. Rendering Menus & Templates
 
-Displaying a menu on your website takes a single Twig function call. MenuBuilder automatically filters out hidden items, applies schedules and role/expression rules, marks the active trail (`isActive` / `isActiveAncestor`), and caches the result.
+Displaying a menu on your website takes a single Twig function call. MenuBuilder automatically filters out hidden items, applies schedules and role/expression rules, detects active links & trails (`liveux_menu_is_active()`), and caches the result.
 
 ---
 
@@ -16,18 +16,18 @@ Displaying a menu on your website takes a single Twig function call. MenuBuilder
 {# 3. Multi-Column Footer Navigation #}
 {{ liveux_menu('footer', { preset: 'footer' }) }}
 
-{# 4. Vertical Sidebar Navigation #}
-{{ liveux_menu('docs', { preset: 'sidebar' }) }}
+{# 4. Mobile Accordion Navigation #}
+{{ liveux_menu('main', { preset: 'mobile_accordion' }) }}
 
-{# 5. Mobile Accordion Drawer #}
-{{ liveux_menu('main', { preset: 'mobile' }) }}
+{# 5. Full HTML Sitemap Tree #}
+{{ liveux_menu('main', { preset: 'sitemap' }) }}
 ```
 
 ### Common Options
 
 ```twig
 {{ liveux_menu('main', {
-    preset: 'navbar',      # navbar | mega | footer | sidebar | mobile
+    preset: 'navbar',      # navbar | mega | footer | mobile_accordion | sitemap
     locale: 'en',          # Optional: override current request locale (use null for global menu)
     class: 'site-nav',     # Optional: extra CSS class on the root element
     template: 'menu/custom_nav.html.twig', # Optional: use your own Twig template
@@ -43,28 +43,35 @@ If you want 100% control over the HTML markup (for Tailwind CSS, Bootstrap 5, or
 ```twig
 <nav aria-label="Main Navigation" class="flex gap-6">
     {% for item in liveux_menu_items('main') %}
-        <a
-            href="{{ item.url }}"
-            target="{{ item.target }}"
-            class="{{ item.isActive ? 'font-bold text-indigo-600' : 'text-slate-700' }} {{ item.cssClass }}"
-        >
-            {% if item.icon %}
-                {{ liveux_menu_icon(item.icon, { class: 'w-4 h-4 inline-block mr-1' }) }}
-            {% endif %}
+        {% if item.type == 'divider' %}
+            <span class="border-l border-slate-200" aria-hidden="true"></span>
+        {% elseif item.type == 'heading' %}
+            <span class="text-xs font-semibold uppercase tracking-wide text-slate-500">{{ item.label }}</span>
+        {% else %}
+            <a
+                href="{{ item.url }}"
+                {% if item.target %}target="{{ item.target }}"{% endif %}
+                {% if item.target == '_blank' %}rel="noopener noreferrer"{% endif %}
+                class="{{ liveux_menu_is_active(item) ? 'font-bold text-indigo-600' : 'text-slate-700' }} {{ item.cssClass }}"
+            >
+                {% if item.icon %}
+                    {{ liveux_menu_icon(item.icon, { class: 'w-4 h-4 inline-block mr-1' }) }}
+                {% endif %}
 
-            {{ item.label }}
+                {{ item.label }}
 
-            {% if item.badge %}
-                <span class="badge" style="{{ liveux_menu_badge_style(item) }}">
-                    {{ item.badge }}
-                </span>
-            {% endif %}
-        </a>
+                {% if item.badge is not null and item.badge is not same as('') %}
+                    <span class="badge" style="{{ liveux_menu_badge_style(item) }}">
+                        {{ item.badge }}
+                    </span>
+                {% endif %}
+            </a>
+        {% endif %}
     {% endfor %}
 </nav>
 ```
 
-> **Automatic Contrast:** `liveux_menu_badge_style(item)` computes the exact WCAG-accessible text color (`#111827` or `#ffffff`) for any custom hex badge background color.
+> **Automatic Contrast:** `liveux_menu_badge_style(item)` composites translucent `#RGBA`/`#RRGGBBAA` hex colors and computes the exact WCAG 2.1 AA text color (`#000000` or `#ffffff`) for any custom hex badge background color.
 
 ---
 
@@ -73,21 +80,21 @@ If you want 100% control over the HTML markup (for Tailwind CSS, Bootstrap 5, or
 MenuBuilder can automatically trace the active trail for the current page URL and render accessible breadcrumbs with optional Schema.org `BreadcrumbList` JSON-LD:
 
 ```twig
-{# Render HTML breadcrumbs + Schema.org JSON-LD #}
-{{ liveux_menu_breadcrumbs('main', { json_ld: true }) }}
+{# Output Schema.org BreadcrumbList JSON-LD script #}
+{{ liveux_menu_breadcrumb_jsonld('main') }}
 
-{# Or inspect the raw trail array yourself #}
-{% set trail = liveux_menu_breadcrumb_items('main') %}
+{# Or inspect and render the active trail array yourself #}
+{% set trail = liveux_menu_breadcrumb('main') %}
 ```
 
 ---
 
 ## HTTP ETag Support
 
-Use `liveux_menu_etag('main')` inside your controllers to build fast `304 Not Modified` HTTP responses whenever a menu hasn't changed:
+Use `liveux_menu_etag('main')` in Twig or `MenuManager::getMenuEtag()` inside your controllers to build fast `304 Not Modified` HTTP responses whenever a menu hasn't changed:
 
 ```php
-$etag = $menuManager->getEtag('main', $request->getLocale());
+$etag = $menuManager->getMenuEtag('main', $request->getLocale());
 $response->setEtag($etag);
 if ($response->isNotModified($request)) {
     return $response;

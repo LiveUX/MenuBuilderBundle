@@ -9,6 +9,7 @@ use LiveUX\MenuBuilderBundle\Contract\IconProviderInterface;
 use LiveUX\MenuBuilderBundle\Model\MenuItemNode;
 use LiveUX\MenuBuilderBundle\Service\MenuManager;
 use LiveUX\MenuBuilderBundle\Tree\TreeValidator;
+use Symfony\Component\HttpFoundation\Exception\SuspiciousOperationException;
 use Symfony\Component\HttpFoundation\Request;
 use Symfony\Component\HttpFoundation\RequestStack;
 use Symfony\Contracts\Service\ResetInterface;
@@ -34,6 +35,19 @@ final class MenuBuilderExtension extends AbstractExtension implements ResetInter
 
     private ?Request $activeCacheRequest = null;
 
+    /**
+     * @var array{
+     *     normPath: string,
+     *     decodedPath: string,
+     *     host: string,
+     *     scheme: string,
+     *     port: int,
+     *     baseCandidates: list<array{raw: string, decoded: string}>,
+     *     queryParams: array<string, mixed>,
+     * }|null
+     */
+    private ?array $activeRequestSnapshot = null;
+
     public function __construct(
         private readonly MenuManager $menuManager,
         private readonly RequestStack $requestStack,
@@ -47,6 +61,7 @@ final class MenuBuilderExtension extends AbstractExtension implements ResetInter
         $this->requestMenuCache = [];
         $this->activeCheckCache = new \WeakMap();
         $this->activeCacheRequest = null;
+        $this->activeRequestSnapshot = null;
     }
 
     public function getFunctions(): array
@@ -80,23 +95,36 @@ final class MenuBuilderExtension extends AbstractExtension implements ResetInter
     {
         $clean = ltrim($hexColor, '#');
         $len = strlen($clean);
+        $a = 1.0;
         if ($len === 3 || $len === 4) {
             $r = (int) hexdec($clean[0] . $clean[0]);
             $g = (int) hexdec($clean[1] . $clean[1]);
             $b = (int) hexdec($clean[2] . $clean[2]);
+            if ($len === 4) {
+                $a = ((float) hexdec($clean[3] . $clean[3])) / 255.0;
+            }
         } elseif ($len === 6 || $len === 8) {
             $r = (int) hexdec(substr($clean, 0, 2));
             $g = (int) hexdec(substr($clean, 2, 2));
             $b = (int) hexdec(substr($clean, 4, 2));
+            if ($len === 8) {
+                $a = ((float) hexdec(substr($clean, 6, 2))) / 255.0;
+            }
         } else {
             return '#ffffff';
+        }
+
+        if ($a < 1.0) {
+            $r = (int) round(($r * $a) + (255.0 * (1.0 - $a)));
+            $g = (int) round(($g * $a) + (255.0 * (1.0 - $a)));
+            $b = (int) round(($b * $a) + (255.0 * (1.0 - $a)));
         }
 
         $lum = (0.2126 * self::linearizeChannel($r))
             + (0.7152 * self::linearizeChannel($g))
             + (0.0722 * self::linearizeChannel($b));
 
-        return $lum > 0.36 ? '#111827' : '#ffffff';
+        return $lum > 0.1791 ? '#000000' : '#ffffff';
     }
 
     /**
@@ -133,7 +161,7 @@ final class MenuBuilderExtension extends AbstractExtension implements ResetInter
         }
 
         // Graceful fallback for CSS icon classes (e.g. "fa-solid fa-home", "bi bi-house").
-        if ($isCssClassIcon && preg_match('/^[a-zA-Z0-9 _-]{2,80}\z/', $trimmed) === 1) {
+        if ($isCssClassIcon && preg_match('/^[a-zA-Z0-9 _-]{2,100}\z/', $trimmed) === 1) {
             $class = $trimmed;
             if (isset($safeAttrs['class']) && is_string($safeAttrs['class']) && trim($safeAttrs['class']) !== '') {
                 $class .= ' ' . trim($safeAttrs['class']);
@@ -170,11 +198,11 @@ final class MenuBuilderExtension extends AbstractExtension implements ResetInter
         return '';
     }
 
-    public function getMenuEtag(string $code, ?string $locale = null): string
+    public function getMenuEtag(string $code, ?string $locale = null, bool $varyBySecurity = true): string
     {
         $resolvedLocale = $this->resolveEffectiveLocale($locale, $this->requestStack->getCurrentRequest());
 
-        return $this->menuManager->getMenuEtag($code, $resolvedLocale);
+        return $this->menuManager->getMenuEtag($code, $resolvedLocale, $varyBySecurity);
     }
 
     /**
@@ -198,8 +226,10 @@ final class MenuBuilderExtension extends AbstractExtension implements ResetInter
 
         $cacheKey = $code
             . "\0" . ($resolvedLocale ?? '*')
+            . "\0" . $request->getLocale()
             . "\0" . $this->menuManager->getRuntimeVersion()
-            . "\0" . $this->menuManager->getSecurityCacheContextKey();
+            . "\0" . $this->menuManager->getSecurityCacheContextKey()
+            . "\0" . $this->menuManager->getUrlCacheContextKey();
         if (array_key_exists($cacheKey, $this->requestMenuCache)) {
             return $this->requestMenuCache[$cacheKey];
         }
@@ -256,14 +286,39 @@ final class MenuBuilderExtension extends AbstractExtension implements ResetInter
         }
 
         $request = $this->requestStack->getCurrentRequest();
-        $origin = $request !== null ? $request->getSchemeAndHttpHost() : '';
+        $origin = '';
+        if ($request !== null) {
+            try {
+                if ($request->getHost() !== '') {
+                    $origin = $request->getSchemeAndHttpHost();
+                }
+            } catch (SuspiciousOperationException) {
+                $origin = '';
+            }
+        }
+        $nonDividerTrail = [];
+        foreach ($trail as $node) {
+            if ($node->type !== 'divider') {
+                $nonDividerTrail[] = $node;
+            }
+        }
+        if ($nonDividerTrail === []) {
+            return '';
+        }
+
+        $lastIndex = count($nonDividerTrail) - 1;
         $itemList = [];
         $position = 0;
 
-        foreach ($trail as $node) {
-            if ($node->type === 'divider') {
+        foreach ($nonDividerTrail as $index => $node) {
+            $url = trim($node->url);
+            $hasNavigableUrl = $url !== '' && TreeValidator::isSafeUrl($url, allowMailtoTel: false, allowFragmentOnly: false);
+
+            // Schema.org / Google BreadcrumbList requires "item" on every non-final ListItem.
+            if (!$hasNavigableUrl && $index !== $lastIndex) {
                 continue;
             }
+
             ++$position;
             $entry = [
                 '@type' => 'ListItem',
@@ -271,8 +326,7 @@ final class MenuBuilderExtension extends AbstractExtension implements ResetInter
                 'name' => $node->label,
             ];
 
-            $url = trim($node->url);
-            if ($url !== '' && TreeValidator::isSafeUrl($url, allowMailtoTel: false, allowFragmentOnly: false)) {
+            if ($hasNavigableUrl) {
                 if ($origin !== '' && str_starts_with($url, '/')) {
                     $url = $origin . $url;
                 } elseif ($origin !== '' && !preg_match('/^https?:\/\//i', $url)) {
@@ -311,6 +365,7 @@ final class MenuBuilderExtension extends AbstractExtension implements ResetInter
             $this->requestMenuCache = [];
             $this->activeCheckCache = new \WeakMap();
             $this->activeCacheRequest = $request;
+            $this->activeRequestSnapshot = null;
         }
 
         $slot = $includeChildren ? 1 : 0;
@@ -319,17 +374,23 @@ final class MenuBuilderExtension extends AbstractExtension implements ResetInter
             return $cached[$slot];
         }
 
-        $currentPath = $request->getPathInfo();
-        $currentHost = strtolower($request->getHost());
-        if ($currentPath === '') {
+        $snapshot = $this->getRequestSnapshot($request);
+        if ($snapshot === null) {
             $cached[$slot] = false;
             $this->activeCheckCache[$node] = $cached;
 
             return false;
         }
 
-        $matched = $this->matchesRequest($node->url, $currentPath, $currentHost, $request);
-        if (!$matched && $includeChildren) {
+        $selfMatched = array_key_exists(0, $cached)
+            ? $cached[0]
+            : $this->matchesRequest($node->url, $snapshot);
+        $cached[0] = $selfMatched;
+
+        $matched = $selfMatched;
+        if ($selfMatched) {
+            $cached[1] = true;
+        } elseif ($includeChildren) {
             foreach ($node->children as $child) {
                 if ($this->isNodeActive($child, true)) {
                     $matched = true;
@@ -405,62 +466,192 @@ final class MenuBuilderExtension extends AbstractExtension implements ResetInter
         return false;
     }
 
-    private function matchesRequest(string $nodeUrl, string $currentPath, string $currentHost, Request $request): bool
+    /**
+     * @return array{
+     *     normPath: string,
+     *     decodedPath: string,
+     *     host: string,
+     *     scheme: string,
+     *     port: int,
+     *     baseCandidates: list<array{raw: string, decoded: string}>,
+     *     queryParams: array<string, mixed>,
+     * }|null
+     */
+    private function getRequestSnapshot(Request $request): ?array
+    {
+        if ($this->activeRequestSnapshot !== null) {
+            return $this->activeRequestSnapshot;
+        }
+
+        $currentPath = $request->getPathInfo();
+        try {
+            $currentHost = strtolower($request->getHost());
+        } catch (SuspiciousOperationException) {
+            return null;
+        }
+        if ($currentPath === '') {
+            return null;
+        }
+
+        $baseCandidates = [];
+        $baseUrl = rtrim($request->getBaseUrl(), '/');
+        if ($baseUrl !== '') {
+            $baseCandidates[] = [
+                'raw' => $baseUrl,
+                'decoded' => rtrim(rawurldecode($baseUrl), '/'),
+            ];
+        }
+        $basePath = rtrim($request->getBasePath(), '/');
+        if ($basePath !== '' && $basePath !== $baseUrl) {
+            $baseCandidates[] = [
+                'raw' => $basePath,
+                'decoded' => rtrim(rawurldecode($basePath), '/'),
+            ];
+        }
+
+        return $this->activeRequestSnapshot = [
+            'normPath' => rtrim($currentPath, '/'),
+            'decodedPath' => rtrim(rawurldecode($currentPath), '/'),
+            'host' => $currentHost,
+            'scheme' => strtolower($request->getScheme()),
+            'port' => (int) $request->getPort(),
+            'baseCandidates' => $baseCandidates,
+            'queryParams' => $request->query->all(),
+        ];
+    }
+
+    /**
+     * @param array{
+     *     normPath: string,
+     *     decodedPath: string,
+     *     host: string,
+     *     scheme: string,
+     *     port: int,
+     *     baseCandidates: list<array{raw: string, decoded: string}>,
+     *     queryParams: array<string, mixed>,
+     * } $snapshot
+     */
+    private function matchesRequest(string $nodeUrl, array $snapshot): bool
     {
         $trimmed = trim($nodeUrl);
         if ($trimmed === '' || str_starts_with($trimmed, '#')) {
             return false;
         }
 
-        $parsedScheme = parse_url($trimmed, \PHP_URL_SCHEME);
+        if (str_starts_with($trimmed, '?')) {
+            $hashPos = strpos($trimmed, '#');
+            $queryPart = $hashPos === false ? substr($trimmed, 1) : substr($trimmed, 1, $hashPos - 1);
+
+            return $queryPart !== '' && $this->matchesQueryString($queryPart, $snapshot['queryParams']);
+        }
+
+        if (
+            $trimmed[0] === '/'
+            && !str_starts_with($trimmed, '//')
+            && !str_contains($trimmed, '?')
+            && !str_contains($trimmed, '#')
+        ) {
+            return $this->matchesNormalizedPath($trimmed, $snapshot);
+        }
+
+        $parts = parse_url($trimmed);
+        if (!is_array($parts)) {
+            return false;
+        }
+
+        $parsedScheme = $parts['scheme'] ?? null;
         if (is_string($parsedScheme) && $parsedScheme !== '' && !in_array(strtolower($parsedScheme), ['http', 'https'], true)) {
             return false;
         }
 
-        $parsedHost = parse_url($trimmed, \PHP_URL_HOST);
-        if (is_string($parsedHost) && $parsedHost !== '' && strtolower($parsedHost) !== $currentHost) {
+        $parsedHost = $parts['host'] ?? null;
+        if (is_string($parsedHost) && $parsedHost !== '' && !$this->matchesOrigin($parts, $parsedHost, $parsedScheme, $snapshot)) {
             return false;
         }
 
-        $parsedPath = parse_url($trimmed, \PHP_URL_PATH);
+        $parsedPath = $parts['path'] ?? null;
         if ($parsedPath === null && is_string($parsedHost) && $parsedHost !== '') {
             // Absolute root URL without trailing slash (e.g. "https://example.com").
             $parsedPath = '/';
         }
 
-        if (!is_string($parsedPath) || $parsedPath === '') {
+        if (!is_string($parsedPath) || $parsedPath === '' || !$this->matchesNormalizedPath($parsedPath, $snapshot)) {
             return false;
         }
 
-        $normNodePath = rtrim($parsedPath, '/');
-        $normCurrentPath = rtrim($currentPath, '/');
-        $decodedNodePath = rtrim(rawurldecode($parsedPath), '/');
-        $decodedCurrentPath = rtrim(rawurldecode($currentPath), '/');
+        $parsedQuery = $parts['query'] ?? null;
+        if (is_string($parsedQuery) && $parsedQuery !== '' && !$this->matchesQueryString($parsedQuery, $snapshot['queryParams'])) {
+            return false;
+        }
 
-        if ($normNodePath !== $normCurrentPath && $decodedNodePath !== $decodedCurrentPath) {
-            $baseUrl = rtrim($request->getBaseUrl(), '/');
-            $strippedMatch = false;
-            if ($baseUrl !== '') {
-                $decodedBase = rtrim(rawurldecode($baseUrl), '/');
-                $strippedRaw = $this->stripBaseUrl($normNodePath, $baseUrl);
-                $strippedDecoded = $this->stripBaseUrl($decodedNodePath, $decodedBase);
-                $strippedMatch = ($strippedRaw !== null && $strippedRaw === $normCurrentPath)
-                    || ($strippedDecoded !== null && $strippedDecoded === $decodedCurrentPath);
+        return true;
+    }
+
+    /**
+     * @param array<string, int|string>                      $parts
+     * @param array{host: string, scheme: string, port: int} $snapshot
+     */
+    private function matchesOrigin(array $parts, string $parsedHost, ?string $parsedScheme, array $snapshot): bool
+    {
+        if (strtolower($parsedHost) !== $snapshot['host']) {
+            return false;
+        }
+
+        $schemeLower = is_string($parsedScheme) && $parsedScheme !== '' ? strtolower($parsedScheme) : null;
+        if ($schemeLower !== null && $schemeLower !== $snapshot['scheme']) {
+            return false;
+        }
+
+        $effectiveScheme = $schemeLower ?? $snapshot['scheme'];
+        $parsedPort = $parts['port'] ?? null;
+        $linkPort = is_int($parsedPort) ? $parsedPort : ($effectiveScheme === 'https' ? 443 : 80);
+
+        return $snapshot['port'] <= 0 || $linkPort === $snapshot['port'];
+    }
+
+    /**
+     * @param array{
+     *     normPath: string,
+     *     decodedPath: string,
+     *     baseCandidates: list<array{raw: string, decoded: string}>,
+     * } $snapshot
+     */
+    private function matchesNormalizedPath(string $parsedPath, array $snapshot): bool
+    {
+        $normNodePath = rtrim($parsedPath, '/');
+        if ($normNodePath === $snapshot['normPath']) {
+            return true;
+        }
+
+        $decodedNodePath = rtrim(rawurldecode($parsedPath), '/');
+        if ($decodedNodePath === $snapshot['decodedPath']) {
+            return true;
+        }
+
+        foreach ($snapshot['baseCandidates'] as $candidate) {
+            $strippedRaw = $this->stripBaseUrl($normNodePath, $candidate['raw']);
+            if ($strippedRaw !== null && $strippedRaw === $snapshot['normPath']) {
+                return true;
             }
-            if (!$strippedMatch) {
-                return false;
+            $strippedDecoded = $this->stripBaseUrl($decodedNodePath, $candidate['decoded']);
+            if ($strippedDecoded !== null && $strippedDecoded === $snapshot['decodedPath']) {
+                return true;
             }
         }
 
-        $parsedQuery = parse_url($trimmed, \PHP_URL_QUERY);
-        if (is_string($parsedQuery) && $parsedQuery !== '') {
-            parse_str($parsedQuery, $expectedParams);
-            $actualParams = $request->query->all();
-            foreach ($expectedParams as $key => $val) {
-                $actual = $actualParams[$key] ?? null;
-                if ($actual !== $val) {
-                    return false;
-                }
+        return false;
+    }
+
+    /**
+     * @param array<string, mixed> $actualParams
+     */
+    private function matchesQueryString(string $parsedQuery, array $actualParams): bool
+    {
+        parse_str($parsedQuery, $expectedParams);
+        foreach ($expectedParams as $key => $val) {
+            $actual = $actualParams[$key] ?? null;
+            if ($actual !== $val) {
+                return false;
             }
         }
 

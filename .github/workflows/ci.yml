@@ -41,8 +41,19 @@ jobs:
               env:
                   SYMFONY_REQUIRE: ${{ matrix.symfony }}
               run: |
+                  composer global config --no-plugins allow-plugins.symfony/flex true
+                  composer global require symfony/flex --no-interaction --no-progress
+                  composer config --no-plugins allow-plugins.symfony/flex true
                   composer config extra.symfony.require "${SYMFONY_REQUIRE}"
                   composer update --prefer-dist --no-interaction --no-progress
+                  composer show symfony/framework-bundle
+                  RESOLVED=$(composer show symfony/framework-bundle --format=json | php -r '$d = json_decode(stream_get_contents(STDIN), true); echo $d["versions"][0] ?? "";')
+                  echo "Resolved symfony/framework-bundle: ${RESOLVED}"
+                  EXPECTED_PREFIX="${SYMFONY_REQUIRE%\*}"
+                  case "${RESOLVED#v}" in
+                      ${EXPECTED_PREFIX}*) ;;
+                      *) echo "Expected Symfony ${SYMFONY_REQUIRE}, got ${RESOLVED}" >&2; exit 1 ;;
+                  esac
 
             - name: Run PHP-CS-Fixer
               run: composer cs:check

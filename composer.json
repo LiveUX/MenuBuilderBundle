@@ -32,6 +32,7 @@
     ],
     "require": {
         "php": ">=8.3",
+        "psr/cache": "^3.0",
         "symfony/cache-contracts": "^3.5",
         "symfony/config": "^6.4|^7.2|^8.0",
         "symfony/dependency-injection": "^6.4|^7.2|^8.0",
@@ -39,13 +40,15 @@
         "symfony/form": "^6.4|^7.2|^8.0",
         "symfony/framework-bundle": "^6.4|^7.2|^8.0",
         "symfony/http-foundation": "^6.4|^7.2|^8.0",
+        "symfony/http-kernel": "^6.4|^7.2|^8.0",
+        "symfony/options-resolver": "^6.4|^7.2|^8.0",
         "symfony/routing": "^6.4|^7.2|^8.0",
         "symfony/security-core": "^6.4|^7.2|^8.0",
         "symfony/security-csrf": "^6.4|^7.2|^8.0",
         "symfony/stimulus-bundle": "^2.20|^3.0",
-        "symfony/translation-contracts": "^3.5",
         "symfony/twig-bundle": "^6.4|^7.2|^8.0",
-        "symfony/ux-twig-component": "^2.20|^3.0"
+        "symfony/ux-twig-component": "^2.20|^3.0",
+        "twig/twig": "^3.10"
     },
     "suggest": {
         "doctrine/dbal": "Required for DoctrineDbalMenuStorage (storage.driver: doctrine_dbal)",
@@ -53,7 +56,7 @@
         "knplabs/knp-menu-bundle": "Optional drop-in KnpMenuProvider bridge (knp_menu_render('liveux:main'))",
         "liveux/file-manager-bundle": "Optional visual Media Picker & AssetUsageChecker protection for Mega Menu banners and image extra fields",
         "symfony/asset-mapper": "Recommended for zero-build Stimulus & CSS asset delivery",
-        "symfony/console": "Recommended for CLI commands (doctor, export, import, cache:clear)",
+        "symfony/console": "Recommended for CLI commands (doctor, export, import, cache-clear, check-broken)",
         "symfony/security-bundle": "Recommended for role-based editor & menu item visibility",
         "symfony/translation": "Recommended for built-in UI translations (en, tr)",
         "symfony/ux-icons": "Optional zero-CDN inline SVG rendering, Iconify search & explicit SVG lock/import",

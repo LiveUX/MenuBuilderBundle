@@ -9,6 +9,7 @@ use Symfony\Component\Cache\Adapter\NullAdapter;
 use Symfony\Component\ExpressionLanguage\ExpressionLanguage;
 use Symfony\Component\ExpressionLanguage\Node\Node;
 use Symfony\Component\ExpressionLanguage\ParsedExpression;
+use Symfony\Component\HttpFoundation\Exception\SuspiciousOperationException;
 use Symfony\Component\HttpFoundation\RequestStack;
 use Symfony\Component\Security\Core\Authentication\Token\Storage\TokenStorageInterface;
 use Symfony\Component\Security\Core\Authorization\AuthorizationCheckerInterface;
@@ -35,11 +36,11 @@ final class MenuExpressionEvaluator implements ResetInterface
     /** @var list<string> */
     private const array EXPOSED_VARIABLES = ['locale', 'path', 'host', 'authenticated', 'user'];
 
-    /** @var array<string, bool> */
+    /** @var array<string, int> function name => exact expected argument count */
     private const array ALLOWED_FUNCTIONS = [
-        'is_granted' => true,
-        'is_authenticated' => true,
-        'is_guest' => true,
+        'is_granted' => 1,
+        'is_authenticated' => 0,
+        'is_guest' => 0,
     ];
 
     /** @var array<string, bool> */
@@ -105,6 +106,9 @@ final class MenuExpressionEvaluator implements ResetInterface
     public function reset(): void
     {
         $this->parsedCache = [];
+        if (!class_exists(NullAdapter::class)) {
+            $this->language = null;
+        }
     }
 
     /**
@@ -143,13 +147,22 @@ final class MenuExpressionEvaluator implements ResetInterface
         $token = $this->tokenStorage?->getToken();
         $userId = $token !== null && $token->getUser() !== null ? $token->getUserIdentifier() : null;
 
+        $host = '';
+        if ($request !== null) {
+            try {
+                $host = $request->getHost();
+            } catch (SuspiciousOperationException) {
+                $host = '';
+            }
+        }
+
         try {
             $parsed = $this->parseAndValidate($trimmed);
 
             return (bool) $this->getExpressionLanguage()->evaluate($parsed, [
                 'locale' => $request !== null ? $request->getLocale() : '',
                 'path' => $request !== null ? $request->getPathInfo() : '',
-                'host' => $request !== null ? $request->getHost() : '',
+                'host' => $host,
                 'authenticated' => $authenticated,
                 'user' => $userId,
             ]);
@@ -161,6 +174,10 @@ final class MenuExpressionEvaluator implements ResetInterface
 
     private function parseAndValidate(string $trimmed): ParsedExpression
     {
+        if (mb_strlen($trimmed, 'UTF-8') > 255) {
+            throw new InvalidMenuTreeException('visibilityExpression exceeds maximum length of 255 characters.');
+        }
+
         if (isset($this->parsedCache[$trimmed])) {
             return $this->parsedCache[$trimmed];
         }
@@ -170,7 +187,7 @@ final class MenuExpressionEvaluator implements ResetInterface
         $this->assertSafeAstNode($parsed->getNodes(), $astCount);
 
         if (count($this->parsedCache) >= self::MAX_PARSED_CACHE) {
-            array_shift($this->parsedCache);
+            unset($this->parsedCache[array_key_first($this->parsedCache)]);
         }
 
         return $this->parsedCache[$trimmed] = $parsed;
@@ -206,6 +223,12 @@ final class MenuExpressionEvaluator implements ResetInterface
             $fnName = is_string($node->attributes['name'] ?? null) ? $node->attributes['name'] : '';
             if (!isset(self::ALLOWED_FUNCTIONS[$fnName])) {
                 throw new InvalidMenuTreeException(sprintf('Disallowed function "%s()" in visibilityExpression.', $fnName));
+            }
+            $argsNode = $node->nodes['arguments'] ?? null;
+            $argCount = $argsNode instanceof Node ? count($argsNode->nodes) : 0;
+            $expectedArgs = self::ALLOWED_FUNCTIONS[$fnName];
+            if ($argCount !== $expectedArgs) {
+                throw new InvalidMenuTreeException(sprintf('Function "%s()" expects %d argument(s), %d given in visibilityExpression.', $fnName, $expectedArgs, $argCount));
             }
         }
 
@@ -250,7 +273,7 @@ final class MenuExpressionEvaluator implements ResetInterface
 
         $el->register(
             'is_granted',
-            static fn (string $role): string => sprintf('false /* runtime-only %s */', $role),
+            static fn (): string => 'false',
             function (array $vars, mixed $role): bool {
                 if (!is_string($role) || trim($role) === '') {
                     return false;
@@ -268,8 +291,15 @@ final class MenuExpressionEvaluator implements ResetInterface
 
         $el->register(
             'is_guest',
-            static fn (): string => 'true',
-            static fn (array $vars): bool => !((bool) ($vars['authenticated'] ?? false)),
+            static fn (): string => 'false',
+            function (array $vars): bool {
+                // Fail closed when AuthorizationChecker is unavailable, matching MenuSecurityChecker::matchesRoles(['IS_GUEST']).
+                if ($this->authorizationChecker === null) {
+                    return false;
+                }
+
+                return !((bool) ($vars['authenticated'] ?? false));
+            },
         );
 
         return $this->language = $el;

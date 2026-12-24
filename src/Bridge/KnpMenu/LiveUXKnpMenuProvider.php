@@ -45,9 +45,12 @@ final readonly class LiveUXKnpMenuProvider implements MenuProviderInterface
     public function get(string $name, array $options = []): ItemInterface
     {
         $code = $this->extractCode($name);
-        $locale = $this->resolveLocale($options);
+        if ($code === null) {
+            throw new \InvalidArgumentException(sprintf('The menu "%s" is not defined in LiveUX MenuBuilderBundle.', $name));
+        }
 
-        if ($code === null || !$this->safeHasMenu($code, $locale)) {
+        $locale = $this->resolveLocale($options);
+        if (!$this->safeHasMenu($code, $locale)) {
             throw new \InvalidArgumentException(sprintf('The menu "%s" is not defined in LiveUX MenuBuilderBundle.', $name));
         }
 

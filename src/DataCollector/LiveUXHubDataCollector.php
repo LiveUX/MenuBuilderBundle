@@ -18,11 +18,16 @@ use Symfony\Component\HttpKernel\DataCollector\DataCollector;
 final class LiveUXHubDataCollector extends DataCollector
 {
     /**
+     * @var list<array{id: string, label: string, template: string, priority: int}>
+     */
+    private array $panels = [];
+
+    /**
      * @param list<array{id: string, label: string, template: string, priority: int}> $panels
      */
-    public function __construct(
-        private readonly array $panels = [],
-    ) {
+    public function __construct(array $panels = [])
+    {
+        $this->panels = $panels;
         $this->data = [
             'panels' => $panels,
         ];
@@ -74,7 +79,19 @@ final class LiveUXHubDataCollector extends DataCollector
     public function summarize(object $collector, string $fallbackLabel): array
     {
         if (method_exists($collector, 'getLiveuxProfilerSummary')) {
-            $raw = $collector->getLiveuxProfilerSummary();
+            try {
+                $raw = $collector->getLiveuxProfilerSummary();
+            } catch (\Throwable) {
+                return [
+                    'label' => $fallbackLabel,
+                    'shortLabel' => $fallbackLabel,
+                    'version' => null,
+                    'count' => 0,
+                    'badge' => 'error',
+                    'status' => 'warning',
+                    'metrics' => [],
+                ];
+            }
             if (is_array($raw)) {
                 return $this->normalizeSummary($raw, $fallbackLabel);
             }
@@ -140,13 +157,31 @@ final class LiveUXHubDataCollector extends DataCollector
                 continue;
             }
             $entryLabel = is_string($entry['label'] ?? null) ? $entry['label'] : '';
-            $entryValue = is_string($entry['value'] ?? null) ? $entry['value'] : (is_scalar($entry['value'] ?? null) ? (string) $entry['value'] : '');
+            $rawValue = $entry['value'] ?? null;
+            if (is_string($rawValue)) {
+                $entryValue = $rawValue;
+            } elseif (is_bool($rawValue)) {
+                $entryValue = $rawValue ? 'true' : 'false';
+            } elseif (is_int($rawValue) || is_float($rawValue)) {
+                $entryValue = (string) $rawValue;
+            } else {
+                $entryValue = '';
+            }
             if ($entryLabel === '') {
                 continue;
             }
             $item = ['label' => $entryLabel, 'value' => $entryValue];
-            if (is_string($entry['status'] ?? null) && $entry['status'] !== '') {
-                $item['status'] = $entry['status'];
+            $statusMap = [
+                'green' => 'green',
+                'success' => 'green',
+                'yellow' => 'yellow',
+                'warning' => 'yellow',
+                'red' => 'red',
+                'error' => 'red',
+                'gray' => 'gray',
+            ];
+            if (is_string($entry['status'] ?? null) && isset($statusMap[$entry['status']])) {
+                $item['status'] = $statusMap[$entry['status']];
             }
             $metrics[] = $item;
         }

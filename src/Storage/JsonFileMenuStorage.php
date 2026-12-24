@@ -21,22 +21,25 @@ final class JsonFileMenuStorage implements MenuStorageInterface
 
     public function find(string $code, ?string $locale = null): ?MenuDefinition
     {
-        if (!is_dir($this->storageDir) || is_link($this->storageDir)) {
+        $normalizedLocale = $locale !== null && $locale !== '' ? $locale : null;
+        $normalizedDir = $this->normalizedStorageDir();
+        if (!is_dir($normalizedDir) || is_link($normalizedDir)) {
             return null;
         }
 
-        $path = $this->resolveFilePath($code, $locale);
+        $path = $this->resolveFilePath($code, $normalizedLocale);
         $decoded = $this->readJsonFile($path);
-        if ($decoded === null || !$this->matchesIdentity($decoded, $code, $locale)) {
+        if ($decoded === null || !$this->matchesIdentity($decoded, $code, $normalizedLocale)) {
             return null;
         }
 
-        return $this->hydrateDefinition($decoded, $code, $locale);
+        return $this->hydrateDefinition($decoded, $code, $normalizedLocale);
     }
 
     public function findAll(?string $locale = null): array
     {
-        if (!is_dir($this->storageDir) || is_link($this->storageDir)) {
+        $normalizedDir = $this->normalizedStorageDir();
+        if (!is_dir($normalizedDir) || is_link($normalizedDir)) {
             return [];
         }
 
@@ -57,14 +60,15 @@ final class JsonFileMenuStorage implements MenuStorageInterface
             }
 
             $decoded = $this->readJsonFile($entry->getPathname());
-            if ($decoded === null || !isset($decoded['code']) || !is_string($decoded['code'])) {
+            if ($decoded === null || !isset($decoded['code']) || !is_string($decoded['code']) || $decoded['code'] === '') {
                 continue;
             }
 
             $menuLocale = isset($decoded['locale']) && is_string($decoded['locale']) && $decoded['locale'] !== ''
                 ? $decoded['locale']
                 : null;
-            if ($locale !== null && $menuLocale !== $locale) {
+            $expectedLocale = $locale === '' ? null : $locale;
+            if ($locale !== null && $menuLocale !== $expectedLocale) {
                 continue;
             }
 
@@ -76,7 +80,7 @@ final class JsonFileMenuStorage implements MenuStorageInterface
 
     public function save(MenuDefinition $menu): void
     {
-        if (is_link($this->storageDir)) {
+        if ($this->isStorageDirSymlink()) {
             throw new \RuntimeException(sprintf('Refusing to write into symlinked menu storage directory "%s".', $this->storageDir));
         }
 
@@ -84,7 +88,14 @@ final class JsonFileMenuStorage implements MenuStorageInterface
             throw new \RuntimeException(sprintf('Unable to create menu storage directory "%s".', $this->storageDir));
         }
 
+        $normalizedDir = $this->normalizedStorageDir();
+        clearstatcache(true, $normalizedDir);
+        if (is_link($normalizedDir)) {
+            throw new \RuntimeException(sprintf('Refusing to write into symlinked menu storage directory "%s".', $this->storageDir));
+        }
+
         $path = $this->resolveFilePath($menu->code, $menu->locale);
+        clearstatcache(true, $path);
         if (is_link($path)) {
             throw new \RuntimeException(sprintf('Refusing to overwrite symlinked menu file "%s".', $path));
         }
@@ -96,6 +107,12 @@ final class JsonFileMenuStorage implements MenuStorageInterface
             if ($existing !== null && !$this->matchesIdentity($existing, $menu->code, $menu->locale)) {
                 throw new InvalidMenuTreeException(sprintf('Menu "%s" collides with an existing file that differs only by letter case on this filesystem.', $menu->code));
             }
+            if ($existing === null) {
+                clearstatcache(true, $path);
+                if (is_file($path) && !$this->hasExactBasenameOnDisk($path)) {
+                    throw new InvalidMenuTreeException(sprintf('Menu "%s" collides with an existing file that differs only by letter case on this filesystem.', $menu->code));
+                }
+            }
         }
 
         $json = json_encode($menu->toArray(), \JSON_UNESCAPED_UNICODE | \JSON_THROW_ON_ERROR);
@@ -104,7 +121,8 @@ final class JsonFileMenuStorage implements MenuStorageInterface
         }
 
         $tmpPath = $path . '.tmp.' . bin2hex(random_bytes(4));
-        if (@file_put_contents($tmpPath, $json, \LOCK_EX) === false) {
+        $written = @file_put_contents($tmpPath, $json, \LOCK_EX);
+        if ($written === false || $written !== \strlen($json)) {
             @unlink($tmpPath);
             throw new \RuntimeException(sprintf('Unable to write menu file "%s".', $path));
         }
@@ -127,7 +145,7 @@ final class JsonFileMenuStorage implements MenuStorageInterface
      */
     public function insertIfAbsent(MenuDefinition $menu): bool
     {
-        if (is_link($this->storageDir)) {
+        if ($this->isStorageDirSymlink()) {
             throw new \RuntimeException(sprintf('Refusing to write into symlinked menu storage directory "%s".', $this->storageDir));
         }
 
@@ -135,7 +153,14 @@ final class JsonFileMenuStorage implements MenuStorageInterface
             throw new \RuntimeException(sprintf('Unable to create menu storage directory "%s".', $this->storageDir));
         }
 
+        $normalizedDir = $this->normalizedStorageDir();
+        clearstatcache(true, $normalizedDir);
+        if (is_link($normalizedDir)) {
+            throw new \RuntimeException(sprintf('Refusing to write into symlinked menu storage directory "%s".', $this->storageDir));
+        }
+
         $path = $this->resolveFilePath($menu->code, $menu->locale);
+        clearstatcache(true, $path);
         if (is_link($path)) {
             throw new \RuntimeException(sprintf('Refusing to overwrite symlinked menu file "%s".', $path));
         }
@@ -144,8 +169,20 @@ final class JsonFileMenuStorage implements MenuStorageInterface
 
         if (is_file($path)) {
             $existing = $this->readJsonFile($path);
-            if ($existing !== null && !$this->matchesIdentity($existing, $menu->code, $menu->locale)) {
-                throw new InvalidMenuTreeException(sprintf('Menu "%s" collides with an existing file that differs only by letter case on this filesystem.', $menu->code));
+            if ($existing !== null) {
+                if (!$this->matchesIdentity($existing, $menu->code, $menu->locale)) {
+                    throw new InvalidMenuTreeException(sprintf('Menu "%s" collides with an existing file that differs only by letter case on this filesystem.', $menu->code));
+                }
+
+                return false;
+            }
+            clearstatcache(true, $path);
+            if (is_file($path)) {
+                if (!$this->hasExactBasenameOnDisk($path)) {
+                    throw new InvalidMenuTreeException(sprintf('Menu "%s" collides with an existing file that differs only by letter case on this filesystem.', $menu->code));
+                }
+
+                return false;
             }
         }
 
@@ -154,9 +191,49 @@ final class JsonFileMenuStorage implements MenuStorageInterface
             throw new \RuntimeException(sprintf('Serialized menu "%s" exceeds the maximum allowed JSON file size (%d bytes).', $menu->code, self::MAX_FILE_BYTES));
         }
 
+        // Write complete payload to a temp file first, then publish atomically without overwriting existing files
+        // so concurrent readers never see a 0-byte file and short writes never unlink another writer's file.
+        $tmpPath = $path . '.tmp.' . bin2hex(random_bytes(4));
+        $written = @file_put_contents($tmpPath, $json, \LOCK_EX);
+        if ($written === false || $written !== \strlen($json)) {
+            @unlink($tmpPath);
+            throw new \RuntimeException(sprintf('Unable to write menu file "%s".', $path));
+        }
+
+        if (@link($tmpPath, $path)) {
+            @unlink($tmpPath);
+
+            return true;
+        }
+
+        clearstatcache(true, $path);
+        if (is_link($path)) {
+            @unlink($tmpPath);
+            throw new \RuntimeException(sprintf('Refusing to overwrite symlinked menu file "%s".', $path));
+        }
+
+        if (file_exists($path)) {
+            @unlink($tmpPath);
+            if (!$this->hasExactBasenameOnDisk($path)) {
+                throw new InvalidMenuTreeException(sprintf('Menu "%s" collides with an existing file that differs only by letter case on this filesystem.', $menu->code));
+            }
+
+            return false;
+        }
+
+        // Fallback for filesystems that do not support hard links: guard O_EXCL creation with a full write loop.
+        @unlink($tmpPath);
         $handle = @fopen($path, 'xb');
         if ($handle === false) {
+            clearstatcache(true, $path);
+            if (is_link($path)) {
+                throw new \RuntimeException(sprintf('Refusing to overwrite symlinked menu file "%s".', $path));
+            }
             if (file_exists($path)) {
+                if (!$this->hasExactBasenameOnDisk($path)) {
+                    throw new InvalidMenuTreeException(sprintf('Menu "%s" collides with an existing file that differs only by letter case on this filesystem.', $menu->code));
+                }
+
                 return false;
             }
 
@@ -167,12 +244,17 @@ final class JsonFileMenuStorage implements MenuStorageInterface
             if (!flock($handle, \LOCK_EX)) {
                 throw new \RuntimeException(sprintf('Unable to lock menu file "%s".', $path));
             }
-            $written = fwrite($handle, $json);
+            $total = \strlen($json);
+            $offset = 0;
+            while ($offset < $total) {
+                $chunk = fwrite($handle, substr($json, $offset));
+                if ($chunk === false || $chunk === 0) {
+                    throw new \RuntimeException(sprintf('Unable to write menu file "%s".', $path));
+                }
+                $offset += $chunk;
+            }
             fflush($handle);
             flock($handle, \LOCK_UN);
-            if ($written === false || $written !== \strlen($json)) {
-                throw new \RuntimeException(sprintf('Unable to write menu file "%s".', $path));
-            }
         } catch (\Throwable $e) {
             fclose($handle);
             @unlink($path);
@@ -192,7 +274,7 @@ final class JsonFileMenuStorage implements MenuStorageInterface
     private function matchesIdentity(array $decoded, string $code, ?string $locale): bool
     {
         $storedCode = is_string($decoded['code'] ?? null) ? $decoded['code'] : null;
-        if ($storedCode !== null && $storedCode !== $code) {
+        if ($storedCode === null || $storedCode !== $code) {
             return false;
         }
 
@@ -204,32 +286,66 @@ final class JsonFileMenuStorage implements MenuStorageInterface
             return $storedLocale === $expectedLocale;
         }
 
-        return true;
+        return $expectedLocale === null;
     }
 
     public function delete(string $code, ?string $locale = null): void
     {
-        if (!is_dir($this->storageDir) || is_link($this->storageDir)) {
+        if (!is_dir($this->normalizedStorageDir()) || $this->isStorageDirSymlink()) {
             return;
         }
 
         $path = $this->resolveFilePath($code, $locale);
+        clearstatcache(true, $path);
         $this->assertPathInsideStorageDir($path);
         if (!is_link($path) && is_file($path)) {
             $decoded = $this->readJsonFile($path);
-            if ($decoded === null || $this->matchesIdentity($decoded, $code, $locale)) {
+            if ($decoded !== null) {
+                if ($this->matchesIdentity($decoded, $code, $locale)) {
+                    @unlink($path);
+                }
+            } elseif ($this->hasExactBasenameOnDisk($path)) {
                 @unlink($path);
             }
         }
     }
 
+    private function hasExactBasenameOnDisk(string $path): bool
+    {
+        $expectedName = basename($path);
+        $dir = dirname($path);
+        if (!is_dir($dir)) {
+            return false;
+        }
+
+        try {
+            $iterator = new \DirectoryIterator($dir);
+        } catch (\UnexpectedValueException) {
+            return false;
+        }
+
+        foreach ($iterator as $file) {
+            if ($file->isDot() || $file->isLink() || !$file->isFile()) {
+                continue;
+            }
+            if ($file->getFilename() === $expectedName) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
     public function hasCode(string $code): bool
     {
-        if (preg_match('/^[a-zA-Z0-9_\-]{1,120}\z/', $code) !== 1) {
+        if (
+            preg_match('/^[a-zA-Z0-9_\-]{1,120}\z/', $code) !== 1
+            || preg_match('/^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])\z/i', $code) === 1
+        ) {
             throw new \InvalidArgumentException(sprintf('Invalid menu code "%s".', $code));
         }
 
-        if (!is_dir($this->storageDir) || is_link($this->storageDir)) {
+        if (!is_dir($this->normalizedStorageDir()) || $this->isStorageDirSymlink()) {
             return false;
         }
 
@@ -267,11 +383,14 @@ final class JsonFileMenuStorage implements MenuStorageInterface
 
     public function deleteByCode(string $code): int
     {
-        if (preg_match('/^[a-zA-Z0-9_\-]{1,120}\z/', $code) !== 1) {
+        if (
+            preg_match('/^[a-zA-Z0-9_\-]{1,120}\z/', $code) !== 1
+            || preg_match('/^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])\z/i', $code) === 1
+        ) {
             throw new \InvalidArgumentException(sprintf('Invalid menu code "%s".', $code));
         }
 
-        if (!is_dir($this->storageDir) || is_link($this->storageDir)) {
+        if (!is_dir($this->normalizedStorageDir()) || $this->isStorageDirSymlink()) {
             return 0;
         }
 
@@ -284,6 +403,7 @@ final class JsonFileMenuStorage implements MenuStorageInterface
         $deleted = 0;
         $exactGlobal = $code . '.json';
         $prefix = $code . '.';
+        $localeFilePattern = '/^' . preg_quote($code, '/') . '\.[a-zA-Z0-9_\-]{1,16}\.json\z/';
         foreach ($iterator as $entry) {
             if ($entry->isDot() || $entry->isLink() || !$entry->isFile()) {
                 continue;
@@ -297,7 +417,9 @@ final class JsonFileMenuStorage implements MenuStorageInterface
             }
             $path = $entry->getPathname();
             $decoded = $this->readJsonFile($path);
-            $matches = $filename === $exactGlobal || ($decoded !== null && ($decoded['code'] ?? null) === $code);
+            $matches = ($filename === $exactGlobal && ($decoded === null || ($decoded['code'] ?? null) === $code))
+                || ($decoded !== null && ($decoded['code'] ?? null) === $code)
+                || ($decoded === null && preg_match($localeFilePattern, $filename) === 1);
             if ($matches && @unlink($path)) {
                 ++$deleted;
             }
@@ -311,7 +433,7 @@ final class JsonFileMenuStorage implements MenuStorageInterface
      */
     public function countAll(): int
     {
-        if (!is_dir($this->storageDir) || is_link($this->storageDir)) {
+        if (!is_dir($this->normalizedStorageDir()) || $this->isStorageDirSymlink()) {
             return 0;
         }
 
@@ -345,7 +467,8 @@ final class JsonFileMenuStorage implements MenuStorageInterface
      */
     public function listSummaries(): array
     {
-        if (!is_dir($this->storageDir) || is_link($this->storageDir)) {
+        $normalizedDir = $this->normalizedStorageDir();
+        if (!is_dir($normalizedDir) || is_link($normalizedDir)) {
             return [];
         }
 
@@ -444,37 +567,64 @@ final class JsonFileMenuStorage implements MenuStorageInterface
      */
     private function readJsonFile(string $path): ?array
     {
-        if (is_link($path) || !is_file($path)) {
-            return null;
-        }
-
-        $size = @filesize($path);
-        if (is_int($size) && $size > self::MAX_FILE_BYTES) {
-            return null;
-        }
-
-        $handle = @fopen($path, 'rb');
-        if ($handle === false) {
-            return null;
-        }
-
-        try {
-            if (!flock($handle, \LOCK_SH)) {
+        for ($attempt = 0; $attempt < 3; ++$attempt) {
+            clearstatcache(true, $path);
+            $lstat = @lstat($path);
+            if ($lstat === false || (($lstat['mode'] & 0170000) !== 0100000)) {
                 return null;
             }
-            $content = stream_get_contents($handle, self::MAX_FILE_BYTES + 1);
-            flock($handle, \LOCK_UN);
-        } finally {
-            fclose($handle);
+
+            if ($lstat['size'] > self::MAX_FILE_BYTES) {
+                return null;
+            }
+
+            $handle = @fopen($path, 'rb');
+            if ($handle === false) {
+                return null;
+            }
+
+            try {
+                $fstat = @fstat($handle);
+                if ($fstat === false || (($fstat['mode'] & 0170000) !== 0100000)) {
+                    return null;
+                }
+
+                if ($lstat['ino'] !== 0 && ($fstat['dev'] !== $lstat['dev'] || $fstat['ino'] !== $lstat['ino'])) {
+                    // Concurrent atomic rename() replaces the inode on POSIX; re-verify $path is still a regular file
+                    // matching the opened handle so symlink swaps stay rejected while concurrent saves never read as null.
+                    clearstatcache(true, $path);
+                    $postLstat = @lstat($path);
+                    if (
+                        !is_array($postLstat)
+                        || (($postLstat['mode'] & 0170000) !== 0100000)
+                        || $postLstat['size'] > self::MAX_FILE_BYTES
+                    ) {
+                        return null;
+                    }
+                    if ($postLstat['dev'] !== $fstat['dev'] || $postLstat['ino'] !== $fstat['ino']) {
+                        continue;
+                    }
+                }
+
+                if (!flock($handle, \LOCK_SH)) {
+                    return null;
+                }
+                $content = stream_get_contents($handle, self::MAX_FILE_BYTES + 1);
+                flock($handle, \LOCK_UN);
+            } finally {
+                fclose($handle);
+            }
+
+            if (!is_string($content) || $content === '' || strlen($content) > self::MAX_FILE_BYTES) {
+                return null;
+            }
+
+            $decoded = json_decode($content, true, 32);
+
+            return is_array($decoded) ? $decoded : null;
         }
 
-        if (!is_string($content) || $content === '' || strlen($content) > self::MAX_FILE_BYTES) {
-            return null;
-        }
-
-        $decoded = json_decode($content, true, 32);
-
-        return is_array($decoded) ? $decoded : null;
+        return null;
     }
 
     private function assertPathInsideStorageDir(string $path): void
@@ -492,9 +642,24 @@ final class JsonFileMenuStorage implements MenuStorageInterface
         }
     }
 
+    private function normalizedStorageDir(): string
+    {
+        $trimmed = rtrim($this->storageDir, '/\\');
+
+        return $trimmed !== '' ? $trimmed : $this->storageDir;
+    }
+
+    private function isStorageDirSymlink(): bool
+    {
+        return is_link($this->normalizedStorageDir());
+    }
+
     private function resolveFilePath(string $code, ?string $locale): string
     {
-        if (preg_match('/^[a-zA-Z0-9_\-]{1,120}\z/', $code) !== 1) {
+        if (
+            preg_match('/^[a-zA-Z0-9_\-]{1,120}\z/', $code) !== 1
+            || preg_match('/^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])\z/i', $code) === 1
+        ) {
             throw new \InvalidArgumentException(sprintf('Invalid menu code "%s".', $code));
         }
 
@@ -545,7 +710,7 @@ final class JsonFileMenuStorage implements MenuStorageInterface
             name: isset($data['name']) && is_string($data['name']) ? $data['name'] : $fallbackCode,
             items: $items,
             maxDepth: isset($data['maxDepth']) && is_int($data['maxDepth']) ? $data['maxDepth'] : 4,
-            locale: $fallbackLocale,
+            locale: ($fallbackLocale !== null && $fallbackLocale !== '') ? $fallbackLocale : null,
             metadata: $metadata,
             updatedAt: $updatedAt,
         );

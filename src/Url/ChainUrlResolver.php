@@ -6,6 +6,7 @@ namespace LiveUX\MenuBuilderBundle\Url;
 
 use LiveUX\MenuBuilderBundle\Contract\UrlResolverInterface;
 use LiveUX\MenuBuilderBundle\Model\MenuItemNode;
+use Symfony\Contracts\Service\ResetInterface;
 
 final class ChainUrlResolver
 {
@@ -37,10 +38,24 @@ final class ChainUrlResolver
     public function reset(): void
     {
         foreach ($this->resolvers as $resolver) {
-            if ($resolver instanceof SourceEntityUrlResolver) {
+            if ($resolver instanceof ResetInterface) {
                 $resolver->reset();
             }
         }
+    }
+
+    /**
+     * @return array{key: string, cacheable: bool}
+     */
+    public function getCacheContextState(): array
+    {
+        foreach ($this->resolvers as $resolver) {
+            if ($resolver instanceof RouteUrlResolver) {
+                return $resolver->getCacheContextState();
+            }
+        }
+
+        return ['key' => '', 'cacheable' => true];
     }
 
     public function resolve(MenuItemNode $node): string

@@ -49,28 +49,35 @@ final readonly class KnpMenuFactoryBridge
     {
         foreach ($nodes as $node) {
             $isStructural = $node->type === 'divider' || $node->type === 'heading';
+            $extras = [
+                'icon' => $node->icon,
+                'badge' => $node->badge,
+                'badgeVariant' => $node->badgeVariant,
+                'badgeColor' => $node->badgeColor,
+                'type' => $node->type,
+                'entityId' => $node->entityId,
+                'route' => $node->route,
+                'routeParams' => $node->routeParams,
+                'hideOnMobile' => $node->hideOnMobile,
+                'hideOnDesktop' => $node->hideOnDesktop,
+                'syncLabel' => $node->syncLabel,
+                'syncBadge' => $node->syncBadge,
+                'dynamic' => $node->dynamic,
+                'extra' => $node->extra,
+                'safe_label' => false,
+            ];
+            if (!$isStructural && $node->route !== null && $node->route !== '') {
+                $extras['routes'] = [
+                    ['route' => $node->route, 'parameters' => $node->routeParams],
+                ];
+            }
+
             $options = [
                 'label' => $node->type === 'divider' ? '' : $node->label,
                 'uri' => $isStructural ? null : ($node->url !== '' ? $node->url : '#'),
                 'attributes' => $this->buildItemAttributes($node),
                 'linkAttributes' => $isStructural ? [] : $this->buildLinkAttributes($node),
-                'extras' => [
-                    'icon' => $node->icon,
-                    'badge' => $node->badge,
-                    'badgeVariant' => $node->badgeVariant,
-                    'badgeColor' => $node->badgeColor,
-                    'type' => $node->type,
-                    'entityId' => $node->entityId,
-                    'route' => $node->route,
-                    'routeParams' => $node->routeParams,
-                    'hideOnMobile' => $node->hideOnMobile,
-                    'hideOnDesktop' => $node->hideOnDesktop,
-                    'syncLabel' => $node->syncLabel,
-                    'syncBadge' => $node->syncBadge,
-                    'dynamic' => $node->dynamic,
-                    'extra' => $node->extra,
-                    'safe_label' => false,
-                ],
+                'extras' => $extras,
             ];
 
             $childKey = $this->resolveUniqueChildKey($parent, $node->id);
@@ -136,7 +143,7 @@ final readonly class KnpMenuFactoryBridge
 
         $relTokens = [];
         foreach ($node->attributes as $name => $value) {
-            $lower = strtolower($name);
+            $lower = strtolower((string) $name);
             if ($lower === 'rel') {
                 foreach (preg_split('/\s+/', trim($value)) ?: [] as $token) {
                     if ($token !== '') {

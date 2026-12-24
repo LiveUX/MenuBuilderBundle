@@ -10,8 +10,9 @@ return static function (RoutingConfigurator $routes): void {
         ->controller([MenuBuilderApiController::class, 'resolveSubtree'])
         ->requirements([
             'source' => '[a-zA-Z0-9_-]{1,64}',
-            'entityId' => '(?![.]{1,2}\z)[^\x00-\x1F\x7F/\\\\]{1,120}',
+            'entityId' => '(?!\s*[.]{1,2}\s*\z)[^\x00-\x1F\x7F/\\\\]{1,128}',
         ])
+        ->utf8()
         ->methods(['GET']);
 
     $routes->add('liveux_menu_builder_source_dynamic', '/sources/{source}/dynamic')
