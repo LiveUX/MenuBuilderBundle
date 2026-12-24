@@ -4775,7 +4775,7 @@ final class DeepAuditRegressionTest extends TestCase
                 'iconify_search' => '%env(bool:MENU_ICONIFY_SEARCH)%',
             ],
         ]);
-        (new \Symfony\Component\DependencyInjection\Compiler\MergeExtensionConfigurationPass(['liveux_menu_builder']))->process($cb);
+        $this->mergeExtensionConfiguration($cb);
         self::assertIsString($cb->getParameter('liveux_menu_builder.max_depth'));
         self::assertStringContainsString('MENU_MAX_DEPTH', $cb->getParameter('liveux_menu_builder.max_depth'));
         self::assertIsString($cb->getParameter('liveux_menu_builder.allow_menu_management'));
@@ -4916,7 +4916,7 @@ final class DeepAuditRegressionTest extends TestCase
                 'iconify_prefixes' => ['%env(MENU_ICON_PREFIX)%'],
             ],
         ]);
-        (new \Symfony\Component\DependencyInjection\Compiler\MergeExtensionConfigurationPass(['liveux_menu_builder']))->process($cb);
+        $this->mergeExtensionConfiguration($cb);
         $uxDef = $cb->getDefinition(UxIconProvider::class);
         $prefixesArg = $uxDef->getArgument('$remotePrefixes');
         self::assertIsArray($prefixesArg);
@@ -5090,7 +5090,7 @@ final class DeepAuditRegressionTest extends TestCase
             ],
         ]);
         try {
-            (new \Symfony\Component\DependencyInjection\Compiler\MergeExtensionConfigurationPass(['liveux_menu_builder']))->process($cb);
+            $this->mergeExtensionConfiguration($cb);
             self::fail('Expected InvalidConfigurationException when compile-time ux_icons.enabled uses %env(bool:...)%.');
         } catch (\Symfony\Component\Config\Definition\Exception\InvalidConfigurationException $e) {
             self::assertStringContainsString('ux_icons.enabled', $e->getMessage());
@@ -6121,6 +6121,26 @@ final class DeepAuditRegressionTest extends TestCase
         $hubTwig = file_get_contents(\dirname(__DIR__, 3) . '/templates/profiler/liveux_hub.html.twig');
         self::assertIsString($hubTwig);
         self::assertStringContainsString('matched_tab is not null ? item.panel.id is same as(matched_tab) : loop.first', $hubTwig);
+    }
+
+    private function mergeExtensionConfiguration(ContainerBuilder $cb, string $alias = 'liveux_menu_builder'): void
+    {
+        foreach ([
+            'kernel.environment' => 'test',
+            'kernel.debug' => true,
+            'kernel.build_dir' => sys_get_temp_dir(),
+            'kernel.cache_dir' => sys_get_temp_dir(),
+        ] as $param => $value) {
+            if (!$cb->hasParameter($param)) {
+                $cb->setParameter($param, $value);
+            }
+        }
+        $ref = new \ReflectionClass(\Symfony\Component\DependencyInjection\Compiler\MergeExtensionConfigurationPass::class);
+        $pass = $ref->getConstructor() !== null
+            ? $ref->newInstance([$alias])
+            : $ref->newInstance();
+        self::assertInstanceOf(\Symfony\Component\DependencyInjection\Compiler\MergeExtensionConfigurationPass::class, $pass);
+        $pass->process($cb);
     }
 
     private function makeFileManagerProfile(string $name, bool $allowView): ProfileConfig

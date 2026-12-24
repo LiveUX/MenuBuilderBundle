@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace LiveUX\MenuBuilderBundle\DependencyInjection;
 
+use Symfony\Component\Config\Definition\Builder\ArrayNodeDefinition;
 use Symfony\Component\Config\Definition\Builder\TreeBuilder;
 use Symfony\Component\Config\Definition\ConfigurationInterface;
 
@@ -14,141 +15,119 @@ final class Configuration implements ConfigurationInterface
     public function getConfigTreeBuilder(): TreeBuilder
     {
         $treeBuilder = new TreeBuilder(self::ALIAS);
+        /** @var ArrayNodeDefinition $rootNode */
         $rootNode = $treeBuilder->getRootNode();
+        $children = $rootNode->children();
 
-        $rootNode
-            ->children()
-                ->scalarNode('skin')->defaultValue('modern')->end()
-                ->integerNode('max_depth')->defaultValue(4)->min(1)->max(10)->end()
-                ->scalarNode('cache_pool')->defaultValue('cache.app')->end()
-                ->integerNode('cache_ttl')->defaultValue(3600)->min(0)->end()
-                ->booleanNode('allow_menu_management')->defaultTrue()->end()
-                ->arrayNode('security')
-                    ->addDefaultsIfNotSet()
-                    ->children()
-                        ->scalarNode('editor_role')->defaultValue('ROLE_ADMIN')->end()
-                    ->end()
-                ->end()
-                ->arrayNode('storage')
-                    ->addDefaultsIfNotSet()
-                    ->children()
-                        ->enumNode('driver')
-                            ->values(['doctrine_dbal', 'json', 'memory'])
-                            ->defaultValue('doctrine_dbal')
-                        ->end()
-                        ->scalarNode('connection')->defaultValue('default')->end()
-                        ->scalarNode('table_prefix')
-                            ->defaultValue('liveux_mb_')
-                            ->validate()
-                                ->ifTrue(static fn (mixed $v): bool => !is_string($v) || preg_match('/^(?:[a-zA-Z_][a-zA-Z0-9_]{0,31})?\z/', $v) !== 1)
-                                ->thenInvalid('storage.table_prefix must be empty or start with a letter/underscore followed by up to 31 alphanumeric/underscore characters.')
-                            ->end()
-                        ->end()
-                        ->booleanNode('auto_create_tables')->defaultTrue()->end()
-                        ->scalarNode('json_dir')->defaultValue('%kernel.project_dir%/var/menu-builder')->end()
-                    ->end()
-                ->end()
-                ->arrayNode('knp_menu')
-                    ->addDefaultsIfNotSet()
-                    ->children()
-                        ->booleanNode('enabled')->defaultTrue()->end()
-                        ->scalarNode('prefix')->defaultValue('liveux:')->end()
-                    ->end()
-                ->end()
-                ->arrayNode('file_manager')
-                    ->addDefaultsIfNotSet()
-                    ->children()
-                        ->booleanNode('enabled')->defaultTrue()->end()
-                        ->scalarNode('profile')->defaultValue('default')->end()
-                    ->end()
-                ->end()
-                ->arrayNode('ux_icons')
-                    ->addDefaultsIfNotSet()
-                    ->children()
-                        ->booleanNode('enabled')->defaultTrue()->end()
-                        ->scalarNode('icon_dir')->defaultValue('%kernel.project_dir%/assets/icons')->end()
-                        ->booleanNode('iconify_search')->defaultTrue()->end()
-                        ->booleanNode('allow_lock')->defaultNull()->end()
-                        ->arrayNode('iconify_prefixes')
-                            ->scalarPrototype()
-                                ->validate()
-                                    ->ifTrue(static fn (mixed $v): bool => !is_string($v) || ($v !== '' && preg_match('/^%env\([^)]+\)%\z/', trim($v)) !== 1 && preg_match('/^[a-z0-9][a-z0-9-]{0,39}\z/i', trim($v)) !== 1))
-                                    ->thenInvalid('Each ux_icons.iconify_prefixes entry must be a valid Iconify prefix (letters, digits, hyphens).')
-                                ->end()
-                            ->end()
-                            ->defaultValue(['lucide', 'tabler', 'heroicons', 'bi'])
-                        ->end()
-                    ->end()
-                ->end()
-                ->arrayNode('extra_fields')
-                    ->normalizeKeys(false)
-                    ->useAttributeAsKey('name')
-                    ->arrayPrototype()
-                        ->children()
-                            ->scalarNode('label')->isRequired()->cannotBeEmpty()->end()
-                            ->enumNode('type')
-                                ->values(['text', 'select', 'checkbox', 'color', 'url', 'image'])
-                                ->defaultValue('text')
-                            ->end()
-                            ->scalarNode('placeholder')->defaultValue('')->end()
-                            ->arrayNode('options')
-                                ->normalizeKeys(false)
-                                ->scalarPrototype()->end()
-                            ->end()
-                        ->end()
-                    ->end()
-                ->end()
-                ->arrayNode('icons')
-                    ->scalarPrototype()->end()
-                ->end()
-                ->arrayNode('locales')
-                    ->scalarPrototype()
-                        ->validate()
-                            ->ifTrue(static fn (mixed $v): bool => !is_string($v) || ($v !== '' && preg_match('/^[a-zA-Z0-9_\-]{1,16}\z/', trim($v)) !== 1))
-                            ->thenInvalid('Each locales entry must be 1 to 16 alphanumeric, underscore, or hyphen characters.')
-                        ->end()
-                    ->end()
-                    ->defaultValue([])
-                ->end()
-                ->arrayNode('routes_source')
-                    ->addDefaultsIfNotSet()
-                    ->children()
-                        ->booleanNode('enabled')->defaultTrue()->end()
-                        ->scalarNode('label')->defaultValue('Application Routes')->end()
-                        ->scalarNode('badge_color')
-                            ->defaultValue('#0ea5e9')
-                            ->validate()
-                                ->ifTrue(static fn (mixed $v): bool => !is_string($v) || ($v !== '' && preg_match('/^#([0-9a-fA-F]{3}|[0-9a-fA-F]{4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})\z/', trim($v)) !== 1))
-                                ->thenInvalid('routes_source.badge_color must be a valid hex color (e.g. #0ea5e9).')
-                            ->end()
-                        ->end()
-                        ->arrayNode('include_patterns')
-                            ->scalarPrototype()
-                                ->validate()
-                                    ->ifTrue(static fn (mixed $v): bool => !is_string($v) || ($v !== '' && @preg_match($v, '') === false))
-                                    ->thenInvalid('Invalid PCRE regex pattern in routes_source.include_patterns: %s')
-                                ->end()
-                            ->end()
-                            ->defaultValue([])
-                        ->end()
-                        ->arrayNode('exclude_patterns')
-                            ->scalarPrototype()
-                                ->validate()
-                                    ->ifTrue(static fn (mixed $v): bool => !is_string($v) || ($v !== '' && @preg_match($v, '') === false))
-                                    ->thenInvalid('Invalid PCRE regex pattern in routes_source.exclude_patterns: %s')
-                                ->end()
-                            ->end()
-                            ->defaultValue(['/^_/', '/^panel_/', '/^admin_/', '/^api_/', '/^liveux_/', '/^ux_/'])
-                        ->end()
-                    ->end()
-                ->end()
-                ->arrayNode('cache_invalidation_entities')
-                    ->useAttributeAsKey('entity')
-                    ->arrayPrototype()
-                        ->scalarPrototype()->end()
-                    ->end()
+        $children->scalarNode('skin')->defaultValue('modern')->end();
+        $children->integerNode('max_depth')->defaultValue(4)->min(1)->max(10)->end();
+        $children->scalarNode('cache_pool')->defaultValue('cache.app')->end();
+        $children->integerNode('cache_ttl')->defaultValue(3600)->min(0)->end();
+        $children->booleanNode('allow_menu_management')->defaultTrue()->end();
+        $securityChildren = $children->arrayNode('security')
+            ->addDefaultsIfNotSet()
+            ->children();
+        $securityChildren->scalarNode('editor_role')->defaultValue('ROLE_ADMIN')->end();
+        $storageChildren = $children->arrayNode('storage')
+            ->addDefaultsIfNotSet()
+            ->children();
+        $storageChildren->enumNode('driver')
+            ->values(['doctrine_dbal', 'json', 'memory'])
+            ->defaultValue('doctrine_dbal')
+        ->end();
+        $storageChildren->scalarNode('connection')->defaultValue('default')->end();
+        $storageChildren->scalarNode('table_prefix')
+            ->defaultValue('liveux_mb_')
+            ->validate()
+                ->ifTrue(static fn (mixed $v): bool => !is_string($v) || preg_match('/^(?:[a-zA-Z_][a-zA-Z0-9_]{0,31})?\z/', $v) !== 1)
+                ->thenInvalid('storage.table_prefix must be empty or start with a letter/underscore followed by up to 31 alphanumeric/underscore characters.')
+            ->end()
+        ->end();
+        $storageChildren->booleanNode('auto_create_tables')->defaultTrue()->end();
+        $storageChildren->scalarNode('json_dir')->defaultValue('%kernel.project_dir%/var/menu-builder')->end();
+        $knpChildren = $children->arrayNode('knp_menu')
+            ->addDefaultsIfNotSet()
+            ->children();
+        $knpChildren->booleanNode('enabled')->defaultTrue()->end();
+        $knpChildren->scalarNode('prefix')->defaultValue('liveux:')->end();
+        $fmChildren = $children->arrayNode('file_manager')
+            ->addDefaultsIfNotSet()
+            ->children();
+        $fmChildren->booleanNode('enabled')->defaultTrue()->end();
+        $fmChildren->scalarNode('profile')->defaultValue('default')->end();
+        $uxChildren = $children->arrayNode('ux_icons')
+            ->addDefaultsIfNotSet()
+            ->children();
+        $uxChildren->booleanNode('enabled')->defaultTrue()->end();
+        $uxChildren->scalarNode('icon_dir')->defaultValue('%kernel.project_dir%/assets/icons')->end();
+        $uxChildren->booleanNode('iconify_search')->defaultTrue()->end();
+        $uxChildren->booleanNode('allow_lock')->defaultNull()->end();
+        $iconifyPrefixesNode = $uxChildren->arrayNode('iconify_prefixes');
+        $iconifyPrefixesNode
+            ->scalarPrototype()
+                ->validate()
+                    ->ifTrue(static fn (mixed $v): bool => !is_string($v) || ($v !== '' && preg_match('/^%env\([^)]+\)%\z/', trim($v)) !== 1 && preg_match('/^[a-z0-9][a-z0-9-]{0,39}\z/i', trim($v)) !== 1))
+                    ->thenInvalid('Each ux_icons.iconify_prefixes entry must be a valid Iconify prefix (letters, digits, hyphens).')
                 ->end()
             ->end();
+        $iconifyPrefixesNode->defaultValue(['lucide', 'tabler', 'heroicons', 'bi']);
+        $extraChildren = $children->arrayNode('extra_fields')
+            ->normalizeKeys(false)
+            ->useAttributeAsKey('name')
+            ->arrayPrototype()
+                ->children();
+        $extraChildren->scalarNode('label')->isRequired()->cannotBeEmpty()->end();
+        $extraChildren->enumNode('type')
+            ->values(['text', 'select', 'checkbox', 'color', 'url', 'image'])
+            ->defaultValue('text')
+        ->end();
+        $extraChildren->scalarNode('placeholder')->defaultValue('')->end();
+        $extraOptionsNode = $extraChildren->arrayNode('options');
+        $extraOptionsNode->normalizeKeys(false);
+        $extraOptionsNode->scalarPrototype()->end();
+        $children->arrayNode('icons')->scalarPrototype()->end();
+        $localesNode = $children->arrayNode('locales');
+        $localesNode
+            ->scalarPrototype()
+                ->validate()
+                    ->ifTrue(static fn (mixed $v): bool => !is_string($v) || ($v !== '' && preg_match('/^[a-zA-Z0-9_\-]{1,16}\z/', trim($v)) !== 1))
+                    ->thenInvalid('Each locales entry must be 1 to 16 alphanumeric, underscore, or hyphen characters.')
+                ->end()
+            ->end();
+        $localesNode->defaultValue([]);
+        $routeChildren = $children->arrayNode('routes_source')
+            ->addDefaultsIfNotSet()
+            ->children();
+        $routeChildren->booleanNode('enabled')->defaultTrue()->end();
+        $routeChildren->scalarNode('label')->defaultValue('Application Routes')->end();
+        $routeChildren->scalarNode('badge_color')
+            ->defaultValue('#0ea5e9')
+            ->validate()
+                ->ifTrue(static fn (mixed $v): bool => !is_string($v) || ($v !== '' && preg_match('/^#([0-9a-fA-F]{3}|[0-9a-fA-F]{4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})\z/', trim($v)) !== 1))
+                ->thenInvalid('routes_source.badge_color must be a valid hex color (e.g. #0ea5e9).')
+            ->end()
+        ->end();
+        $includePatternsNode = $routeChildren->arrayNode('include_patterns');
+        $includePatternsNode
+            ->scalarPrototype()
+                ->validate()
+                    ->ifTrue(static fn (mixed $v): bool => !is_string($v) || ($v !== '' && @preg_match($v, '') === false))
+                    ->thenInvalid('Invalid PCRE regex pattern in routes_source.include_patterns: %s')
+                ->end()
+            ->end();
+        $includePatternsNode->defaultValue([]);
+        $excludePatternsNode = $routeChildren->arrayNode('exclude_patterns');
+        $excludePatternsNode
+            ->scalarPrototype()
+                ->validate()
+                    ->ifTrue(static fn (mixed $v): bool => !is_string($v) || ($v !== '' && @preg_match($v, '') === false))
+                    ->thenInvalid('Invalid PCRE regex pattern in routes_source.exclude_patterns: %s')
+                ->end()
+            ->end();
+        $excludePatternsNode->defaultValue(['/^_/', '/^panel_/', '/^admin_/', '/^api_/', '/^liveux_/', '/^ux_/']);
+        $cacheEntitiesNode = $children->arrayNode('cache_invalidation_entities');
+        $cacheEntitiesNode->useAttributeAsKey('entity');
+        $cacheEntitiesNode->arrayPrototype()->scalarPrototype()->end();
 
         return $treeBuilder;
     }

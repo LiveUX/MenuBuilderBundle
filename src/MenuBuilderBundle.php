@@ -38,6 +38,7 @@ use LiveUX\MenuBuilderBundle\Storage\DoctrineDbalMenuStorage;
 use LiveUX\MenuBuilderBundle\Storage\InMemoryMenuStorage;
 use LiveUX\MenuBuilderBundle\Storage\JsonFileMenuStorage;
 use Symfony\Component\AssetMapper\AssetMapperInterface;
+use Symfony\Component\Config\Definition\Builder\ArrayNodeDefinition;
 use Symfony\Component\Config\Definition\Configurator\DefinitionConfigurator;
 use Symfony\Component\Config\Definition\Exception\InvalidConfigurationException;
 use Symfony\Component\DependencyInjection\ChildDefinition;
@@ -69,10 +70,13 @@ final class MenuBuilderBundle extends AbstractBundle
     public function configure(DefinitionConfigurator $definition): void
     {
         $configuration = new Configuration();
+        /** @var ArrayNodeDefinition $rootNode */
         $rootNode = $configuration->getConfigTreeBuilder()->getRootNode();
+        /** @var ArrayNodeDefinition $targetRoot */
+        $targetRoot = $definition->rootNode();
 
         foreach ($rootNode->getChildNodeDefinitions() as $childNode) {
-            $definition->rootNode()->append($childNode);
+            $targetRoot->append($childNode);
         }
     }
 
