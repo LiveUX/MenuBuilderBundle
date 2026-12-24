@@ -4,6 +4,12 @@ All notable changes to `liveux/menu-builder-bundle` are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.5] - 2026-12-24
+
+### Fixed
+- **Symfony 6.4 LTS Compatibility:** Fixed PHPStan Level 9 `TreeBuilder::getRootNode()` / `NodeBuilder` chaining type narrowing in `Configuration` and `MenuBuilderBundle::configure()`, and updated `DeepAuditRegressionTest` to support Symfony 6.4's parameterless `MergeExtensionConfigurationPass` and kernel parameters (`kernel.environment`, `kernel.debug`, `kernel.build_dir`, `kernel.cache_dir`).
+- **GitHub Actions CI Matrix:** Updated tested Symfony branches from EOL `7.2.*` / `8.0.*` to actively maintained **`6.4.*`**, **`7.4.*`**, and **`8.2.*`** so Composer security advisory blocking passes across all 5 PHP/Symfony matrix jobs.
+
 ## [0.1.4] - 2026-12-24
 
 ### Added

@@ -51,7 +51,7 @@ use function Symfony\Component\DependencyInjection\Loader\Configurator\service;
 
 final class MenuBuilderBundle extends AbstractBundle
 {
-    public const string VERSION = '0.1.4';
+    public const string VERSION = '0.1.5';
 
     protected string $extensionAlias = Configuration::ALIAS;
 
