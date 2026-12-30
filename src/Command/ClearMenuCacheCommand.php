@@ -33,14 +33,15 @@ final class ClearMenuCacheCommand extends Command
     protected function execute(InputInterface $input, OutputInterface $output): int
     {
         if (!$this->menuManager->isCacheEnabled()) {
+            $this->menuManager->reset();
             $output->writeln('<comment>MenuBuilder caching is currently disabled (no cache pool or cache_ttl = 0).</comment>');
 
             return Command::SUCCESS;
         }
 
         $rawCode = $input->getArgument('code');
-        if (is_string($rawCode)) {
-            $code = trim($rawCode);
+        $code = is_string($rawCode) ? trim($rawCode) : '';
+        if ($code !== '') {
             try {
                 $this->menuManager->invalidateCache($code);
             } catch (InvalidMenuTreeException|\InvalidArgumentException $e) {

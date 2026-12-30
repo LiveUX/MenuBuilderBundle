@@ -25,6 +25,7 @@ use LiveUX\MenuBuilderBundle\Bridge\KnpMenu\LiveUXKnpMenuProvider;
 use LiveUX\MenuBuilderBundle\Bridge\UxIcons\IconNameHelper;
 use LiveUX\MenuBuilderBundle\Bridge\UxIcons\MenuIconFinder;
 use LiveUX\MenuBuilderBundle\Bridge\UxIcons\UxIconProvider;
+use LiveUX\MenuBuilderBundle\Command\ClearMenuCacheCommand;
 use LiveUX\MenuBuilderBundle\Command\ExportMenuCommand;
 use LiveUX\MenuBuilderBundle\Command\ImportMenuCommand;
 use LiveUX\MenuBuilderBundle\Contract\BatchResolvableMenuSourceInterface;
@@ -81,7 +82,9 @@ use Symfony\Component\HttpFoundation\Request;
 use Symfony\Component\HttpFoundation\RequestStack;
 use Symfony\Component\HttpFoundation\Response;
 use Symfony\Component\Routing\Exception\RouteNotFoundException;
+use Symfony\Component\Routing\Generator\UrlGenerator;
 use Symfony\Component\Routing\Generator\UrlGeneratorInterface;
+use Symfony\Component\Routing\RequestContext;
 use Symfony\Component\Routing\Route;
 use Symfony\Component\Routing\RouteCollection;
 use Symfony\Component\Routing\RouterInterface;
@@ -3787,7 +3790,7 @@ final class DeepAuditRegressionTest extends TestCase
         self::assertSame('/99', $resolver->resolve($liveNode99));
 
         // 2. RouteMenuSource invalidates cached URLs when RequestContext changes (e.g. locale switch in sub-request)
-        $routeCtx = new \Symfony\Component\Routing\RequestContext();
+        $routeCtx = new RequestContext();
         $routeCtx->setParameter('_locale', 'en');
         $routeCollection = new RouteCollection();
         $routeCollection->add('app_about', new Route('/{_locale}/about', ['_locale' => 'en']));
@@ -3934,7 +3937,7 @@ final class DeepAuditRegressionTest extends TestCase
         self::assertStringContainsString('"item":"/about"', $jsonLd);
 
         // 3. SourceEntityUrlResolver defers app_route with routeParams to RouteUrlResolver (only when route === entityId & eligible)
-        $routeCtx = new \Symfony\Component\Routing\RequestContext();
+        $routeCtx = new RequestContext();
         $routeCollection = new RouteCollection();
         $routeCollection->add('app_about', new Route('/about'));
         $routeCollection->add('admin_secret', new Route('/admin/secret'));
@@ -3976,7 +3979,7 @@ final class DeepAuditRegressionTest extends TestCase
     public function testRound32RequestContextCacheIsolationDbalCaseExactPortMatchingAndRevisionAttribution(): void
     {
         // 1. RequestContext cache isolation prevents /index.php front-controller poisoning and separates hosts
-        $routeCtx = new \Symfony\Component\Routing\RequestContext('/index.php', 'GET', 'example.com', 'https', 80, 443);
+        $routeCtx = new RequestContext('/index.php', 'GET', 'example.com', 'https', 80, 443);
         $router = $this->createStub(RouterInterface::class);
         $router->method('getContext')->willReturn($routeCtx);
         $router->method('generate')->willReturnCallback(
@@ -4078,7 +4081,7 @@ final class DeepAuditRegressionTest extends TestCase
     public function testRound33RequestContextParamsCacheIsolationLocaleSwitcherMemoDbalDeleteByIdAndComponentAuth(): void
     {
         // 1. RouteUrlResolver::getCacheContextState() isolates RequestContext parameters (_locale, tenant, Stringable)
-        $routeCtx = new \Symfony\Component\Routing\RequestContext('', 'GET', 'example.com', 'https', 80, 443);
+        $routeCtx = new RequestContext('', 'GET', 'example.com', 'https', 80, 443);
         $routeCtx->setParameter('_locale', 'fr');
         $router = $this->createStub(RouterInterface::class);
         $router->method('getContext')->willReturn($routeCtx);
@@ -4183,7 +4186,7 @@ final class DeepAuditRegressionTest extends TestCase
     public function testRound34ContextParamCollisionGuardsExpressionSuspiciousHostAndJsonCaseCollision(): void
     {
         // 1. RouteUrlResolver::getCacheContextState() prevents delimiter, scalar-type, and control-char/int-key collisions
-        $routeCtx = new \Symfony\Component\Routing\RequestContext('', 'GET', 'example.com', 'https', 80, 443);
+        $routeCtx = new RequestContext('', 'GET', 'example.com', 'https', 80, 443);
         $router = $this->createStub(RouterInterface::class);
         $router->method('getContext')->willReturn($routeCtx);
         $resolver = new RouteUrlResolver($router);
@@ -4269,7 +4272,7 @@ final class DeepAuditRegressionTest extends TestCase
         self::assertIsResource($resB);
 
         try {
-            $routeCtx = new \Symfony\Component\Routing\RequestContext('', 'GET', 'example.com', 'https', 80, 443);
+            $routeCtx = new RequestContext('', 'GET', 'example.com', 'https', 80, 443);
             $routeCollection = new RouteCollection();
             $routeCollection->add('app_home', new Route('/home'));
             $router = $this->createStub(RouterInterface::class);
@@ -4390,19 +4393,19 @@ final class DeepAuditRegressionTest extends TestCase
     public function testRound34Sweep5RouteParamsCacheHasMenuFastPathFractionalDatesMergeAliasAndCollationCaseSafety(): void
     {
         // 1. RouteUrlResolver::getCacheContextState() includes RequestContext parameters and rejects non-scalar/control-char params
-        $context = new \Symfony\Component\Routing\RequestContext('/app', 'GET', 'example.com', 'https', 80, 443);
+        $context = new RequestContext('/app', 'GET', 'example.com', 'https', 80, 443);
         $context->setParameters(['_locale' => 'tr', 'tenant' => 'acme']);
         $router = new class($context) implements RouterInterface {
-            public function __construct(private \Symfony\Component\Routing\RequestContext $context)
+            public function __construct(private RequestContext $context)
             {
             }
 
-            public function setContext(\Symfony\Component\Routing\RequestContext $context): void
+            public function setContext(RequestContext $context): void
             {
                 $this->context = $context;
             }
 
-            public function getContext(): \Symfony\Component\Routing\RequestContext
+            public function getContext(): RequestContext
             {
                 return $this->context;
             }
@@ -4617,23 +4620,23 @@ final class DeepAuditRegressionTest extends TestCase
     public function testRound35Sweep6UnserializableContextParamsUxIconsLockAndCaseLastSavedByAndEnvPlaceholders(): void
     {
         // 1. RouteUrlResolver & RouteMenuSource must not throw on unserializable array parameters (e.g. Closure in RequestContext)
-        $ctx = new \Symfony\Component\Routing\RequestContext('/app', 'GET', 'example.com', 'https', 80, 443);
+        $ctx = new RequestContext('/app', 'GET', 'example.com', 'https', 80, 443);
         $ctx->setParameter('meta', ['cb' => static fn (): int => 1]);
         $routes = new RouteCollection();
         $routes->add('app_home', new Route('/home'));
         $router = new class($ctx, $routes) implements RouterInterface {
             public function __construct(
-                private \Symfony\Component\Routing\RequestContext $context,
+                private RequestContext $context,
                 private readonly RouteCollection $routes,
             ) {
             }
 
-            public function setContext(\Symfony\Component\Routing\RequestContext $context): void
+            public function setContext(RequestContext $context): void
             {
                 $this->context = $context;
             }
 
-            public function getContext(): \Symfony\Component\Routing\RequestContext
+            public function getContext(): RequestContext
             {
                 return $this->context;
             }
@@ -6123,6 +6126,1971 @@ final class DeepAuditRegressionTest extends TestCase
         self::assertStringContainsString('matched_tab is not null ? item.panel.id is same as(matched_tab) : loop.first', $hubTwig);
     }
 
+    public function testRound51AuthorityConfusionUrlParityJsonListPayloadAndIconDirBatchCheck(): void
+    {
+        // 1. TreeValidator::isSafeUrl() blocks backslash-authority & empty-authority parser-differential URLs
+        self::assertFalse(TreeValidator::isSafeUrl('https://trusted.com\\@evil.com/path'));
+        self::assertFalse(TreeValidator::isSafeUrl('http://trusted.com\\evil.com'));
+        self::assertFalse(TreeValidator::isSafeUrl('https:///evil.com'));
+        self::assertFalse(TreeValidator::isSafeUrl('http:///evil.com'));
+        self::assertTrue(TreeValidator::isSafeUrl('https://example.com'));
+        self::assertTrue(TreeValidator::isSafeUrl('https://example.com:8443/path?a=1#b'));
+        self::assertTrue(TreeValidator::isSafeUrl('https://example.com/a\\b'));
+
+        // 2. Twig _link.html.twig and mega.html.twig enforce matching authority regex
+        $linkTwig = file_get_contents(\dirname(__DIR__, 3) . '/templates/render/_link.html.twig');
+        $megaTwig = file_get_contents(\dirname(__DIR__, 3) . '/templates/render/mega.html.twig');
+        self::assertIsString($linkTwig);
+        self::assertIsString($megaTwig);
+        $expectedTwigPattern = <<<'TWIG'
+https?:\\/\\/[^\\/?#\\\\]+(?:[\\/?#]|\\z)
+TWIG;
+        self::assertStringContainsString($expectedTwigPattern, $linkTwig);
+        self::assertSame(2, substr_count($megaTwig, $expectedTwigPattern));
+
+        // 3. MenuBuilderApiController::decodeJsonPayload() rejects non-empty JSON lists with 400 Bad Request
+        $apiStorage = new InMemoryMenuStorage();
+        $apiManager = new MenuManager($apiStorage, new TreeValidator(), new TreeSerializer(), new ChainUrlResolver(), new MenuSecurityChecker(null, ''));
+        $apiController = new MenuBuilderApiController($apiManager, new MenuSourceRegistry(), new MenuSecurityChecker(null, ''));
+        $listRequest = Request::create('/liveux-menu/save', 'POST', [], [], [], ['CONTENT_TYPE' => 'application/json'], '[{"code":"main"}]');
+        $listResponse = $apiController->save($listRequest);
+        self::assertSame(Response::HTTP_BAD_REQUEST, $listResponse->getStatusCode());
+        self::assertStringContainsString('JSON payload must be an object.', (string) $listResponse->getContent());
+
+        // 4. UxIconProvider::searchRemote() short-circuits lock checks cleanly when iconDir does not exist
+        $missingDir = sys_get_temp_dir() . '/lmb_missing_icons_' . bin2hex(random_bytes(4));
+        $iconRenderer = $this->createStub(IconRendererInterface::class);
+        $mockClient = new MockHttpClient(static function (string $method, string $url): MockResponse {
+            if (str_contains($url, '/search')) {
+                return new MockResponse(json_encode(['icons' => ['lucide:home'], 'total' => 1], \JSON_THROW_ON_ERROR));
+            }
+
+            return new MockResponse(json_encode([
+                'prefix' => 'lucide',
+                'width' => 24,
+                'height' => 24,
+                'icons' => ['home' => ['body' => '<path d="M3 10l9-7 9 7"/>']],
+            ], \JSON_THROW_ON_ERROR));
+        });
+        $provider = new UxIconProvider($iconRenderer, $missingDir, $mockClient);
+        $search = $provider->searchRemote('home');
+        self::assertCount(1, $search['items']);
+        self::assertFalse($search['items'][0]['locked']);
+    }
+
+    public function testRound52RouteResolverInclusionBypassSiblingLocaleSaveDepthEscalationAndKnpMenuSafeUri(): void
+    {
+        // 1. RouteUrlResolver blocks forged custom nodes targeting excluded/internal/POST-only Symfony routes
+        $routeCtx = new RequestContext();
+        $routeCollection = new RouteCollection();
+        $routeCollection->add('app_about', new Route('/about', methods: ['GET']));
+        $routeCollection->add('admin_secret', new Route('/admin/secret'));
+        $routeCollection->add('_profiler_phpinfo', new Route('/_profiler/phpinfo'));
+        $routeCollection->add('app_post_only', new Route('/internal-submit', methods: ['POST']));
+
+        $router = $this->createStub(RouterInterface::class);
+        $router->method('getContext')->willReturn($routeCtx);
+        $router->method('getRouteCollection')->willReturn($routeCollection);
+        $router->method('generate')->willReturnCallback(
+            static function (string $name, array $params = []): string {
+                $map = [
+                    'app_about' => '/about',
+                    'admin_secret' => '/admin/secret',
+                    '_profiler_phpinfo' => '/_profiler/phpinfo',
+                    'app_post_only' => '/internal-submit',
+                ];
+                $base = $map[$name] ?? ('/' . $name);
+
+                return $params !== [] ? $base . '?' . http_build_query($params) : $base;
+            },
+        );
+
+        $routeResolver = new RouteUrlResolver($router);
+        $chain = new ChainUrlResolver([
+            new SourceEntityUrlResolver(new MenuSourceRegistry([new RouteMenuSource($router)])),
+            $routeResolver,
+        ]);
+
+        self::assertSame(
+            '/safe-fallback',
+            $chain->resolve(new MenuItemNode('f1', 'custom', 'Forged Admin', '/safe-fallback', route: 'admin_secret', routeParams: ['id' => 1])),
+            'Forged type=custom node with route=admin_secret must not bypass RouteUrlResolver exclude patterns',
+        );
+        self::assertSame(
+            '#',
+            $chain->resolve(new MenuItemNode('f2', 'custom', 'Forged Profiler', '', route: '_profiler_phpinfo')),
+            'Internal _profiler* route must never resolve onto storefront menus',
+        );
+        self::assertSame(
+            '#',
+            $chain->resolve(new MenuItemNode('f3', 'custom', 'Forged POST', '', route: 'app_post_only')),
+            'POST-only Symfony route must never resolve as a GET navigation link',
+        );
+        self::assertSame(
+            '/about?ref=nav',
+            $chain->resolve(new MenuItemNode('ok1', 'custom', 'About', '', route: 'app_about', routeParams: ['ref' => 'nav'])),
+        );
+        $routeResolver->reset();
+        self::assertSame(
+            '/about',
+            $chain->resolve(new MenuItemNode('ok2', 'custom', 'About', '', route: 'app_about')),
+        );
+
+        // DI wires exclude_patterns onto RouteUrlResolver even when routes_source.enabled is false
+        $cb = new ContainerBuilder(new \Symfony\Component\DependencyInjection\ParameterBag\EnvPlaceholderParameterBag([
+            'kernel.bundles' => [],
+            'kernel.project_dir' => sys_get_temp_dir(),
+        ]));
+        $bundle = new MenuBuilderBundle();
+        $ext = $bundle->getContainerExtension();
+        self::assertNotNull($ext);
+        $cb->registerExtension($ext);
+        $cb->loadFromExtension('liveux_menu_builder', [
+            'routes_source' => [
+                'enabled' => false,
+                'exclude_patterns' => ['/^_/', '/^secret_/'],
+            ],
+        ]);
+        $this->mergeExtensionConfiguration($cb);
+        $resolverDef = $cb->getDefinition(RouteUrlResolver::class);
+        self::assertSame([], $resolverDef->getArgument('$includePatterns'));
+        self::assertSame(['/^_/', '/^secret_/'], $resolverDef->getArgument('$excludePatterns'));
+
+        // 2. MenuManager::saveRawTree() inherits sibling maxDepth & display name on first locale save (preventing depth privilege escalation when allow_menu_management: false)
+        $depthStorage = new InMemoryMenuStorage();
+        $depthManager = new MenuManager(
+            storage: $depthStorage,
+            validator: new TreeValidator(),
+            serializer: new TreeSerializer(),
+            urlResolver: new ChainUrlResolver(),
+            securityChecker: new MenuSecurityChecker(null, ''),
+        );
+        $depthManager->save(new MenuDefinition('header', 'Üst Menü', [
+            new MenuItemNode('h1', 'custom', 'Home', '/'),
+        ], maxDepth: 2));
+
+        $lockedController = new MenuBuilderApiController(
+            menuManager: $depthManager,
+            sourceRegistry: new MenuSourceRegistry(),
+            securityChecker: new MenuSecurityChecker(null, ''),
+            configuredMaxDepth: 5,
+            allowMenuManagement: false,
+        );
+
+        $depth3Payload = json_encode([
+            'code' => 'header',
+            'locale' => 'tr',
+            'name' => 'Attacker Override',
+            'maxDepth' => 5,
+            'items' => [[
+                'id' => 'lvl1',
+                'type' => 'custom',
+                'label' => 'L1',
+                'url' => '/1',
+                'children' => [[
+                    'id' => 'lvl2',
+                    'type' => 'custom',
+                    'label' => 'L2',
+                    'url' => '/2',
+                    'children' => [[
+                        'id' => 'lvl3',
+                        'type' => 'custom',
+                        'label' => 'L3',
+                        'url' => '/3',
+                    ]],
+                ]],
+            ]],
+        ], \JSON_THROW_ON_ERROR);
+        $escalateResp = $lockedController->save(Request::create('/save', 'POST', [], [], [], ['CONTENT_TYPE' => 'application/json'], $depth3Payload));
+        self::assertSame(Response::HTTP_UNPROCESSABLE_ENTITY, $escalateResp->getStatusCode(), 'Editor with allow_menu_management=false must not bypass menu maxDepth=2 via an uninitialized locale tab');
+
+        $depth2Payload = json_encode([
+            'code' => 'header',
+            'locale' => 'tr',
+            'items' => [[
+                'id' => 'lvl1',
+                'type' => 'custom',
+                'label' => 'Ana Sayfa',
+                'url' => '/tr',
+                'children' => [[
+                    'id' => 'lvl2',
+                    'type' => 'custom',
+                    'label' => 'Alt',
+                    'url' => '/tr/alt',
+                ]],
+            ]],
+        ], \JSON_THROW_ON_ERROR);
+        $validLocaleResp = $lockedController->save(Request::create('/save', 'POST', [], [], [], ['CONTENT_TYPE' => 'application/json'], $depth2Payload));
+        self::assertSame(Response::HTTP_OK, $validLocaleResp->getStatusCode());
+        $savedTr = $depthStorage->find('header', 'tr');
+        self::assertNotNull($savedTr);
+        self::assertSame('Üst Menü', $savedTr->name, 'First save of locale variant must inherit sibling display name instead of clobbering to "Header"');
+        self::assertSame(2, $savedTr->maxDepth);
+
+        // 3. KnpMenuFactoryBridge enforces TreeValidator::isSafeUrl() defense-in-depth on KnpMenu item URIs
+        $knpStorage = new InMemoryMenuStorage();
+        $knpStorage->save(new MenuDefinition('knp_sec', 'Knp Security', [
+            new MenuItemNode('k_bad1', 'custom', 'XSS', 'javascript:alert(1)'),
+            new MenuItemNode('k_bad2', 'custom', 'Authority', 'https://trusted.com\\@evil.com/p'),
+            new MenuItemNode('k_good', 'custom', 'Catalog', '/products?page=2'),
+        ]));
+        $knpManager = new MenuManager($knpStorage, new TreeValidator(), new TreeSerializer(), new ChainUrlResolver(), new MenuSecurityChecker(null, ''));
+        $knpBridge = new KnpMenuFactoryBridge(new MenuFactory(), $knpManager);
+        $knpRoot = $knpBridge->createMenu('knp_sec');
+        self::assertSame('#', $knpRoot->getChild('k_bad1')?->getUri());
+        self::assertSame('#', $knpRoot->getChild('k_bad2')?->getUri());
+        self::assertSame('/products?page=2', $knpRoot->getChild('k_good')?->getUri());
+    }
+
+    public function testRound53RouteResolverFastFailUpdateSettingsParitySvgSrcBlockAndTypedQueryActiveMatch(): void
+    {
+        // 1. RouteUrlResolver fast-fails via patterns & compiled URL generator before loading RouteCollection, and ChainUrlResolver::reset() preserves routeEligibilityCache mid-request
+        $routeCtx = new RequestContext();
+        $routeCollection = new RouteCollection();
+        $routeCollection->add('app_contact', new Route('/contact', methods: ['GET']));
+        $routeCollection->add('app_submit', new Route('/submit', methods: ['POST']));
+        $collectionLoads = 0;
+
+        $router = $this->createStub(RouterInterface::class);
+        $router->method('getContext')->willReturn($routeCtx);
+        $router->method('getRouteCollection')->willReturnCallback(
+            static function () use ($routeCollection, &$collectionLoads): RouteCollection {
+                ++$collectionLoads;
+
+                return $routeCollection;
+            },
+        );
+        $router->method('generate')->willReturnCallback(
+            static function (string $name, array $params = []): string {
+                if ($name === 'app_contact') {
+                    return $params !== [] ? '/contact?' . http_build_query($params) : '/contact';
+                }
+                if ($name === 'app_submit') {
+                    return '/submit';
+                }
+
+                throw new RouteNotFoundException(sprintf('Missing route "%s".', $name));
+            },
+        );
+
+        $routeResolver = new RouteUrlResolver($router);
+        $chain = new ChainUrlResolver([$routeResolver]);
+
+        self::assertSame('#', $chain->resolve(new MenuItemNode('r_excl', 'custom', 'Admin', '', route: 'admin_dashboard')));
+        self::assertSame('#', $chain->resolve(new MenuItemNode('r_miss', 'custom', 'Missing', '', route: 'app_nonexistent')));
+        self::assertSame(0, $collectionLoads, 'Excluded and non-existent routes must fast-fail without loading RouteCollection');
+
+        self::assertSame('/contact', $chain->resolve(new MenuItemNode('r_ok1', 'custom', 'Contact', '', route: 'app_contact')));
+        self::assertSame(1, $collectionLoads);
+
+        $chain->reset();
+        self::assertSame('/contact?from=footer', $chain->resolve(new MenuItemNode('r_ok2', 'custom', 'Contact 2', '', route: 'app_contact', routeParams: ['from' => 'footer'])));
+        self::assertSame(1, $collectionLoads, 'ChainUrlResolver::reset() must keep RouteUrlResolver eligibility cache warm within the same request');
+
+        self::assertSame('#', $chain->resolve(new MenuItemNode('r_post', 'custom', 'Submit', '', route: 'app_submit')));
+        self::assertSame(2, $collectionLoads);
+
+        $routeResolver->reset();
+        self::assertSame('/contact', $chain->resolve(new MenuItemNode('r_ok3', 'custom', 'Contact 3', '', route: 'app_contact')));
+        self::assertSame(3, $collectionLoads, 'Direct RouteUrlResolver::reset() (kernel.reset) must clear routeEligibilityCache between worker requests');
+
+        // 2. MenuManager::updateMenuSettings() inherits sibling maxDepth & marks uninitialized records neverPublished; discardDraft returns inherited name/maxDepth
+        $settingsStorage = new InMemoryMenuStorage();
+        $settingsManager = new MenuManager(
+            storage: $settingsStorage,
+            validator: new TreeValidator(),
+            serializer: new TreeSerializer(),
+            urlResolver: new ChainUrlResolver(),
+            securityChecker: new MenuSecurityChecker(null, ''),
+        );
+        $settingsManager->createMenu('catalog', 'EN Catalog', maxDepth: 2, locale: 'en');
+        self::assertFalse($settingsManager->hasMenu('catalog', 'tr'));
+
+        $trPlaceholder = $settingsManager->updateMenuSettings(
+            code: 'catalog',
+            name: 'TR Katalog',
+            maxDepth: null,
+            locale: 'tr',
+            defaultMaxDepth: 5,
+            maxDepthCeiling: 5,
+        );
+        self::assertSame(2, $trPlaceholder->maxDepth, 'updateMenuSettings on uninitialized locale must inherit sibling maxDepth when maxDepth is omitted');
+        self::assertTrue(($trPlaceholder->metadata['neverPublished'] ?? false) === true);
+        self::assertFalse($settingsManager->hasMenu('catalog', 'tr'), 'Settings-only placeholder must not report as published before items are saved');
+
+        $settingsManager->saveRawTree(
+            code: 'catalog',
+            rawItems: [['id' => 'd1', 'type' => 'custom', 'label' => 'Taslak', 'url' => '/tr']],
+            name: 'TR Taslak Başlık',
+            maxDepth: 4,
+            locale: 'tr',
+            asDraft: true,
+            defaultMaxDepth: 5,
+            maxDepthCeiling: 5,
+        );
+        $apiCtrl = new MenuBuilderApiController(
+            menuManager: $settingsManager,
+            sourceRegistry: new MenuSourceRegistry(),
+            securityChecker: new MenuSecurityChecker(null, ''),
+            configuredMaxDepth: 5,
+        );
+        $discardPayload = json_encode(['code' => 'catalog', 'locale' => 'tr', 'discardDraft' => true], \JSON_THROW_ON_ERROR);
+        $discardResp = $apiCtrl->save(Request::create('/save', 'POST', [], [], [], ['CONTENT_TYPE' => 'application/json'], $discardPayload));
+        self::assertSame(Response::HTTP_OK, $discardResp->getStatusCode());
+        $discardData = json_decode((string) $discardResp->getContent(), true, 16, \JSON_THROW_ON_ERROR);
+        self::assertIsArray($discardData);
+        self::assertSame('EN Catalog', $discardData['name'] ?? null);
+        self::assertSame(2, $discardData['maxDepth'] ?? null);
+
+        // 3. UxIconProvider blocks CSS Values Level 4 src(...) external URLs in sanitized SVG attributes
+        $iconRenderer = $this->createStub(IconRendererInterface::class);
+        $mockClient = new MockHttpClient(static function (string $method, string $url): MockResponse {
+            if (str_contains($url, '/search')) {
+                return new MockResponse(json_encode(['icons' => ['lucide:shield'], 'total' => 1], \JSON_THROW_ON_ERROR));
+            }
+
+            return new MockResponse(json_encode([
+                'prefix' => 'lucide',
+                'width' => 24,
+                'height' => 24,
+                'icons' => [
+                    'shield' => [
+                        'body' => '<path d="M12 2L4 5v6" fill="src(&quot;https://evil.example/ping.svg&quot;)" stroke="currentColor"/>',
+                    ],
+                ],
+            ], \JSON_THROW_ON_ERROR));
+        });
+        $iconProvider = new UxIconProvider($iconRenderer, '', $mockClient);
+        $svgSearch = $iconProvider->searchRemote('shield');
+        self::assertCount(1, $svgSearch['items']);
+        self::assertStringNotContainsString('evil.example', $svgSearch['items'][0]['svg']);
+        self::assertStringNotContainsString('src(', $svgSearch['items'][0]['svg']);
+        self::assertStringContainsString('stroke="currentColor"', $svgSearch['items'][0]['svg']);
+
+        // 4. MenuBuilderExtension::isNodeActive() matches typed int/bool/nested-array query params (Request::create / sub-requests) without loose juggling
+        $twigReqStack = new RequestStack();
+        $typedRequest = Request::create('/shop', 'GET', [
+            'page' => 2,
+            'featured' => true,
+            'filter' => ['cat' => 5],
+        ]);
+        $twigReqStack->push($typedRequest);
+        $twigExt = new MenuBuilderExtension($settingsManager, $twigReqStack);
+
+        self::assertTrue($twigExt->isNodeActive(new MenuItemNode('q1', 'custom', 'Page 2', '/shop?page=2'), false));
+        self::assertTrue($twigExt->isNodeActive(new MenuItemNode('q2', 'custom', 'Featured Page 2', '?page=2&featured=1'), false));
+        self::assertTrue($twigExt->isNodeActive(new MenuItemNode('q3', 'custom', 'Category 5', '/shop?filter[cat]=5'), false));
+        self::assertFalse($twigExt->isNodeActive(new MenuItemNode('q4', 'custom', 'Leading Zero', '/shop?page=02'), false));
+        self::assertFalse($twigExt->isNodeActive(new MenuItemNode('q5', 'custom', 'Missing Param', '/shop?missing='), false));
+    }
+
+    public function testRound54CliFilesystemHardeningAssetUsageIndexRevisionDedupeAndExtraFieldsGuard(): void
+    {
+        // 1. CLI ExportMenuCommand & ImportMenuCommand block Windows reserved device segments, ancestor symlinks, non-force clobber, and preserve existing maxDepth when omitted
+        self::assertTrue(ExportMenuCommand::hasWindowsReservedSegment('NUL'));
+        self::assertTrue(ExportMenuCommand::hasWindowsReservedSegment('CON.json'));
+        self::assertTrue(ExportMenuCommand::hasWindowsReservedSegment('var/export/AUX.menu.json'));
+        self::assertTrue(ExportMenuCommand::hasWindowsReservedSegment('C:\\exports\\LPT1.json'));
+        self::assertFalse(ExportMenuCommand::hasWindowsReservedSegment('var/export/menu_con.json'));
+        self::assertFalse(ExportMenuCommand::hasWindowsReservedSegment('var/export/console.json'));
+
+        $cliStorage = new InMemoryMenuStorage();
+        $cliManager = new MenuManager(
+            storage: $cliStorage,
+            validator: new TreeValidator(),
+            serializer: new TreeSerializer(),
+            urlResolver: new ChainUrlResolver(),
+            securityChecker: new MenuSecurityChecker(null, ''),
+        );
+        $cliManager->save(new MenuDefinition(
+            code: 'cli_header',
+            name: 'CLI Header',
+            items: [new MenuItemNode('c1', 'custom', 'Home', '/')],
+            maxDepth: 2,
+        ));
+
+        $exportTester = new CommandTester(new ExportMenuCommand($cliManager));
+        self::assertSame(Command::FAILURE, $exportTester->execute(['code' => 'cli_header', '--output' => 'NUL']));
+        self::assertSame(Command::FAILURE, $exportTester->execute(['code' => 'cli_header', '--output' => sys_get_temp_dir() . '/CON.json']));
+
+        $importTester = new CommandTester(new ImportMenuCommand($cliManager, configuredMaxDepth: 5));
+        self::assertSame(Command::FAILURE, $importTester->execute(['file' => 'CON.json']));
+
+        $tmpDir = sys_get_temp_dir() . '/lmb_r54_' . bin2hex(random_bytes(4));
+        mkdir($tmpDir, 0755, true);
+        try {
+            $exportPath = $tmpDir . '/exported.json';
+            self::assertSame(Command::SUCCESS, $exportTester->execute(['code' => 'cli_header', '--output' => $exportPath]));
+            self::assertSame(Command::FAILURE, $exportTester->execute(['code' => 'cli_header', '--output' => $exportPath]), 'Export without --force must not overwrite existing file');
+
+            // Import JSON that omits maxDepth must preserve existing menu maxDepth=2 instead of escalating to configuredMaxDepth=5
+            $noDepthPath = $tmpDir . '/no_depth.json';
+            file_put_contents($noDepthPath, json_encode([
+                'code' => 'cli_header',
+                'items' => [
+                    ['id' => 'c1', 'type' => 'custom', 'label' => 'Home Updated', 'url' => '/'],
+                ],
+            ], \JSON_THROW_ON_ERROR));
+            self::assertSame(Command::SUCCESS, $importTester->execute(['file' => $noDepthPath]));
+            $reloadedHeader = $cliStorage->find('cli_header');
+            self::assertNotNull($reloadedHeader);
+            self::assertSame(2, $reloadedHeader->maxDepth);
+            self::assertSame('CLI Header', $reloadedHeader->name);
+
+            $realSub = $tmpDir . '/real_target';
+            mkdir($realSub . '/nested', 0755, true);
+            file_put_contents($realSub . '/nested/in.json', '{"code":"cli_header","items":[]}');
+            $linkDir = $tmpDir . '/link_dir';
+            if (@symlink($realSub, $linkDir)) {
+                self::assertTrue(ExportMenuCommand::hasSymlinkInPathHierarchy($linkDir . '/nested/out.json'));
+                self::assertSame(Command::FAILURE, $exportTester->execute(['code' => 'cli_header', '--output' => $linkDir . '/nested/out.json']));
+                self::assertSame(Command::FAILURE, $importTester->execute(['file' => $linkDir . '/nested/in.json']));
+                if (\DIRECTORY_SEPARATOR === '\\') {
+                    @rmdir($linkDir);
+                } else {
+                    @unlink($linkDir);
+                }
+            }
+        } finally {
+            foreach ([
+                $tmpDir . '/real_target/nested/in.json',
+                $tmpDir . '/real_target/nested/out.json',
+                $tmpDir . '/exported.json',
+                $tmpDir . '/no_depth.json',
+            ] as $f) {
+                if (is_file($f)) {
+                    @unlink($f);
+                }
+            }
+            @rmdir($tmpDir . '/real_target/nested');
+            @rmdir($tmpDir . '/real_target');
+            @rmdir($tmpDir);
+        }
+
+        // 2. MenuBuilderAssetUsageChecker caches pre-normalized media entries per MenuManager runtimeVersion (0 extra findAll() calls on batch checks)
+        $findAllCount = 0;
+        $countingStorage = new class($findAllCount) implements \LiveUX\MenuBuilderBundle\Contract\MenuStorageInterface {
+            private InMemoryMenuStorage $inner;
+
+            public function __construct(private int &$calls)
+            {
+                $this->inner = new InMemoryMenuStorage();
+            }
+
+            public function find(string $code, ?string $locale = null): ?MenuDefinition
+            {
+                return $this->inner->find($code, $locale);
+            }
+
+            public function findAll(?string $locale = null): array
+            {
+                ++$this->calls;
+
+                return $this->inner->findAll($locale);
+            }
+
+            public function save(MenuDefinition $menu): void
+            {
+                $this->inner->save($menu);
+            }
+
+            public function delete(string $code, ?string $locale = null): void
+            {
+                $this->inner->delete($code, $locale);
+            }
+        };
+        $usageManager = new MenuManager(
+            storage: $countingStorage,
+            validator: new TreeValidator(),
+            serializer: new TreeSerializer(),
+            urlResolver: new ChainUrlResolver(),
+            securityChecker: new MenuSecurityChecker(null, ''),
+        );
+        $usageManager->save(new MenuDefinition('main', 'Main', [
+            new MenuItemNode('m_plain', 'custom', 'Plain', '/plain'),
+            new MenuItemNode('m_banner', 'custom', 'Hero', '/hero', extra: ['bannerImage' => '/uploads/campaigns/summer.webp']),
+        ]));
+
+        $profile = $this->makeFileManagerProfile('default', true);
+        $volume = new VolumeConfig(name: 'uploads', urlPrefix: '/uploads');
+        $indexedChecker = new MenuBuilderAssetUsageChecker($countingStorage, [], $usageManager);
+
+        self::assertCount(1, $indexedChecker->findUsages($profile, $volume, 'campaigns/summer.webp'));
+        self::assertSame([], $indexedChecker->findUsages($profile, $volume, 'campaigns/other.webp'));
+        self::assertCount(1, $indexedChecker->findUsages($profile, $volume, 'campaigns', true));
+        self::assertSame(1, $findAllCount, 'Batch usage checks within the same runtimeVersion must scan storage only once');
+
+        // Mutating a menu via MenuManager bumps runtimeVersion and refreshes the index automatically
+        $usageManager->saveRawTree('main', [
+            ['id' => 'm_banner', 'type' => 'custom', 'label' => 'Hero', 'url' => '/hero', 'extra' => ['bannerImage' => '/uploads/campaigns/autumn.webp']],
+        ]);
+        self::assertSame([], $indexedChecker->findUsages($profile, $volume, 'campaigns/summer.webp'));
+        self::assertCount(1, $indexedChecker->findUsages($profile, $volume, 'campaigns/autumn.webp'));
+        self::assertSame(2, $findAllCount);
+
+        $indexedChecker->reset();
+        self::assertCount(1, $indexedChecker->findUsages($profile, $volume, 'campaigns/autumn.webp'));
+        self::assertSame(3, $findAllCount);
+
+        // 3. MenuManager::appendRevisionSnapshot() skips duplicate +0/-0/~0 snapshots when only menu name or maxDepth changed
+        $revStorage = new InMemoryMenuStorage();
+        $revManager = new MenuManager($revStorage, new TreeValidator(), new TreeSerializer(), new ChainUrlResolver(), new MenuSecurityChecker(null, ''));
+        $revManager->saveRawTree('rev_dedupe', [
+            ['id' => 'i1', 'type' => 'custom', 'label' => 'V1', 'url' => '/v1'],
+        ], name: 'Initial Name', maxDepth: 3);
+        $revManager->saveRawTree('rev_dedupe', [
+            ['id' => 'i1', 'type' => 'custom', 'label' => 'V2', 'url' => '/v2'],
+        ], name: 'Initial Name', maxDepth: 3);
+        self::assertCount(1, $revManager->getRevisions('rev_dedupe'));
+
+        for ($r = 1; $r <= 5; ++$r) {
+            $revManager->saveRawTree('rev_dedupe', [
+                ['id' => 'i1', 'type' => 'custom', 'label' => 'V2', 'url' => '/v2'],
+            ], name: 'Renamed ' . $r, maxDepth: ($r % 2) + 2);
+        }
+        $revisionsAfterMetadataSaves = $revManager->getRevisions('rev_dedupe');
+        self::assertCount(1, $revisionsAfterMetadataSaves, 'Metadata-only saves with identical items must not push duplicate revision snapshots');
+
+        // 4. Configuration rejects forbidden prototype keys in extra_fields; TreeValidator never weakens built-in bannerImage rule
+        $processor = new Processor();
+        try {
+            $processor->processConfiguration(new Configuration(), [[
+                'extra_fields' => [
+                    '__proto__' => ['label' => 'Polluted'],
+                ],
+            ]]);
+            self::fail('Expected InvalidConfigurationException for reserved __proto__ extra_fields key.');
+        } catch (\Symfony\Component\Config\Definition\Exception\InvalidConfigurationException $e) {
+            self::assertStringContainsString('extra_fields keys', $e->getMessage());
+        }
+
+        $hardenedValidator = new TreeValidator(500, [
+            'bannerImage' => ['type' => 'url', 'label' => 'Attempted Downgrade'],
+        ]);
+        try {
+            $hardenedValidator->validate([
+                new MenuItemNode('b1', 'custom', 'Mega', '/mega', extra: ['bannerImage' => 'mailto:evil@example.com']),
+            ]);
+            self::fail('Expected InvalidMenuTreeException when bannerImage contains mailto: even if overridden in extra_fields.');
+        } catch (InvalidMenuTreeException $e) {
+            self::assertStringContainsString('bannerImage', $e->getMessage());
+        }
+
+        // 5. MenuBuilderExtension::renderBreadcrumbJsonLd() survives malformed UTF-8 labels via JSON_INVALID_UTF8_SUBSTITUTE
+        $utf8Storage = new InMemoryMenuStorage();
+        $utf8Storage->save(new MenuDefinition('bc_utf8', 'BC', [
+            new MenuItemNode('bc1', 'custom', "Catalog\xFF", '/catalog'),
+        ]));
+        $utf8Manager = new MenuManager($utf8Storage, new TreeValidator(), new TreeSerializer(), new ChainUrlResolver(), new MenuSecurityChecker(null, ''));
+        $bcStack = new RequestStack();
+        $bcStack->push(Request::create('https://shop.example.com/catalog'));
+        $bcExt = new MenuBuilderExtension($utf8Manager, $bcStack);
+        $jsonLd = $bcExt->renderBreadcrumbJsonLd('bc_utf8');
+        self::assertStringStartsWith('<script type="application/ld+json">', $jsonLd);
+        self::assertStringContainsString('https://shop.example.com/catalog', $jsonLd);
+    }
+
+    public function testRound55Html5EntityUrlParitySubRequestActiveStateParameterizedRoutesAndUtf8Boundary(): void
+    {
+        // 1. WHATWG HTML5 leading-zero & semicolon-less numeric entity URL hardening across TreeValidator & Twig templates
+        foreach ([
+            'javascript&#58alert(1)',
+            'javascript&#000000000058;alert(1)',
+            'javascript&#000000000058alert(1)',
+            'javascript&#x000000003a;alert(1)',
+            'javascript&#x000000003a(1)',
+            '&#47&#47evil.example/phish',
+            "https://example.com/\xFFbad",
+        ] as $unsafeUrl) {
+            self::assertFalse(TreeValidator::isSafeUrl($unsafeUrl), sprintf('Expected URL "%s" to be rejected.', $unsafeUrl));
+        }
+        self::assertTrue(TreeValidator::isSafeUrl('/products?sort=price&amp;page=2'));
+
+        $tplStorage = new InMemoryMenuStorage();
+        $tplManager = new MenuManager($tplStorage, new TreeValidator(), new TreeSerializer(), new ChainUrlResolver(), new MenuSecurityChecker(null, ''));
+        $twigLoader = new FilesystemLoader();
+        $twigLoader->addPath(\dirname(__DIR__, 3) . '/templates', 'LiveUXMenuBuilder');
+        $twig = new Environment($twigLoader, ['strict_variables' => true]);
+        $twig->addExtension(new MenuBuilderExtension($tplManager, new RequestStack()));
+
+        $obfuscatedNode = new MenuItemNode(
+            id: 'obf_1',
+            type: 'custom',
+            label: 'Obfuscated',
+            url: 'javascript&#58alert(1)',
+            extra: [
+                'bannerUrl' => 'javascript&colon;alert(1)',
+                'bannerImage' => '&#47&#47evil.example/banner.png',
+                'bannerTitle' => 'Promo',
+                'bannerCta' => 'Click',
+            ],
+        );
+        $renderedMega = $twig->render('@LiveUXMenuBuilder/render/mega.html.twig', [
+            'code' => 'mega_sec',
+            'items' => [$obfuscatedNode],
+            'options' => [],
+        ]);
+        self::assertStringNotContainsString('javascript', $renderedMega);
+        self::assertStringNotContainsString('evil.example', $renderedMega);
+        self::assertStringNotContainsString('lmb-mega-banner-cta', $renderedMega);
+        self::assertStringNotContainsString('lmb-mega-banner-img', $renderedMega);
+        self::assertStringContainsString('href="#"', $renderedMega);
+
+        // 2. Symfony sub-request & in-place Request mutation refresh active menu highlighting and breadcrumbs
+        $subStorage = new InMemoryMenuStorage();
+        $subStorage->save(new MenuDefinition('nav', 'Nav', [
+            new MenuItemNode('n_blog', 'custom', 'Blog', '/blog'),
+            new MenuItemNode('n_contact', 'custom', 'Contact', '/contact', children: [
+                new MenuItemNode('n_faq', 'custom', 'FAQ Tab', '/contact?tab=faq'),
+            ]),
+        ]));
+        $subManager = new MenuManager($subStorage, new TreeValidator(), new TreeSerializer(), new ChainUrlResolver(), new MenuSecurityChecker(null, ''));
+        $stack = new RequestStack();
+        $ext = new MenuBuilderExtension($subManager, $stack);
+        $subTwig = new Environment($twigLoader, ['strict_variables' => true]);
+        $subTwig->addExtension($ext);
+
+        $collapseWs = static function (string $html): string {
+            $normalized = str_replace(["\r", "\n", "\t"], ' ', $html);
+            while (str_contains($normalized, '  ')) {
+                $normalized = str_replace('  ', ' ', $normalized);
+            }
+
+            return $normalized;
+        };
+
+        $parentReq = Request::create('https://shop.example.com/blog');
+        $stack->push($parentReq);
+        $parentHtml = $collapseWs($ext->renderMenu($subTwig, 'nav'));
+        self::assertStringContainsString('href="/blog" target="_self" aria-current="page"', $parentHtml);
+        self::assertSame(['n_blog'], array_map(static fn (MenuItemNode $n): string => $n->id, $ext->getBreadcrumb('nav')));
+
+        // Push sub-request onto RequestStack without calling reset()
+        $subReq = Request::create('https://shop.example.com/contact');
+        $stack->push($subReq);
+        $subHtml = $collapseWs($ext->renderMenu($subTwig, 'nav'));
+        self::assertStringContainsString('href="/contact" target="_self" aria-current="page"', $subHtml);
+        self::assertStringNotContainsString('href="/blog" target="_self" aria-current="page"', $subHtml);
+        self::assertSame(['n_contact'], array_map(static fn (MenuItemNode $n): string => $n->id, $ext->getBreadcrumb('nav')));
+
+        // Mutate sub-request query parameters in-place
+        $subReq->query->set('tab', 'faq');
+        self::assertSame(['n_contact', 'n_faq'], array_map(static fn (MenuItemNode $n): string => $n->id, $ext->getBreadcrumb('nav')));
+
+        // Pop sub-request and verify parent request active trail is restored accurately
+        $stack->pop();
+        self::assertSame(['n_blog'], array_map(static fn (MenuItemNode $n): string => $n->id, $ext->getBreadcrumb('nav')));
+
+        // 3. Parameterized app_route resolves via RouteUrlResolver while broken/POST-only parameterized routes are flagged & pruned
+        $routes = new RouteCollection();
+        $routes->add('app_blog_show', new Route('/blog/{slug}', [], [], [], '', [], ['GET']));
+        $routes->add('app_post_only', new Route('/mutate/{id}', [], [], [], '', [], ['POST']));
+        $context = new RequestContext();
+        $urlGen = new UrlGenerator($routes, $context);
+        $router = $this->createStub(RouterInterface::class);
+        $router->method('getRouteCollection')->willReturn($routes);
+        $router->method('getContext')->willReturn($context);
+        $router->method('generate')->willReturnCallback(
+            static fn (string $name, array $params = [], int $refType = UrlGeneratorInterface::ABSOLUTE_PATH): string => $urlGen->generate($name, $params, $refType),
+        );
+
+        $routeSource = new RouteMenuSource($router);
+        $sourceRegistry = new MenuSourceRegistry([$routeSource]);
+        $chainResolver = new ChainUrlResolver([
+            new SourceEntityUrlResolver($sourceRegistry),
+            new RouteUrlResolver($urlGen, [], RouteUrlResolver::DEFAULT_EXCLUDE_PATTERNS, $router),
+        ]);
+        $routeStorage = new InMemoryMenuStorage();
+        $routeManager = new MenuManager($routeStorage, new TreeValidator(), new TreeSerializer(), $chainResolver, new MenuSecurityChecker(null, ''), sourceRegistry: $sourceRegistry);
+        $routeMenu = $routeManager->saveRawTree('routes_nav', [
+            [
+                'id' => 'r_valid',
+                'type' => RouteMenuSource::KEY,
+                'entityId' => 'app_blog_show',
+                'route' => 'app_blog_show',
+                'routeParams' => ['slug' => 'hello-world'],
+                'label' => 'Hello World',
+                'url' => '',
+            ],
+            [
+                'id' => 'r_missing',
+                'type' => RouteMenuSource::KEY,
+                'entityId' => 'app_deleted_route',
+                'route' => 'app_deleted_route',
+                'routeParams' => ['slug' => 'gone'],
+                'label' => 'Deleted Route',
+                'url' => '/stale',
+            ],
+            [
+                'id' => 'r_post',
+                'type' => RouteMenuSource::KEY,
+                'entityId' => 'app_post_only',
+                'route' => 'app_post_only',
+                'routeParams' => ['id' => 7],
+                'label' => 'Post Only',
+                'url' => '/mutate/7',
+            ],
+        ]);
+
+        $health = $routeManager->inspectNodes($routeMenu->items);
+        self::assertSame(['r_missing', 'r_post'], $health['brokenIds']);
+        $renderable = $routeManager->getRenderableItems('routes_nav');
+        self::assertCount(1, $renderable);
+        self::assertSame('r_valid', $renderable[0]->id);
+        self::assertSame('/blog/hello-world', $renderable[0]->url);
+
+        // 4. Strict UTF-8 validation boundary in TreeValidator/MenuManager & lossless DBAL/JSON metadata persistence
+        $validator = new TreeValidator();
+        foreach ([
+            new MenuItemNode('u1', 'custom', "Bad\xFFLabel", '/ok'),
+            new MenuItemNode('u2', 'custom', 'Ok', '/ok', extra: ['note' => "Bad\xFEExtra"]),
+            new MenuItemNode('u3', 'custom', 'Ok', '/ok', attributes: ['title' => "Bad\xFFTitle"]),
+            new MenuItemNode('u4', 'custom', 'Ok', '/ok', route: 'app_home', routeParams: ['q' => "Bad\xFFParam"]),
+        ] as $invalidUtf8Node) {
+            $threwUtf8 = false;
+            try {
+                $validator->validate([$invalidUtf8Node]);
+            } catch (InvalidMenuTreeException) {
+                $threwUtf8 = true;
+            }
+            self::assertTrue($threwUtf8, sprintf('Expected malformed UTF-8 rejection on node "%s".', $invalidUtf8Node->id));
+        }
+
+        $conn = DriverManager::getConnection(['driver' => 'pdo_sqlite', 'memory' => true]);
+        $dbalStorage = new DoctrineDbalMenuStorage($conn, new TreeSerializer());
+        $dbalManager = new MenuManager($dbalStorage, $validator, new TreeSerializer(), new ChainUrlResolver(), new MenuSecurityChecker(null, ''));
+
+        $threwBadMenuName = false;
+        try {
+            $dbalManager->save(new MenuDefinition('bad_name', "Invalid\xFFName"));
+        } catch (InvalidMenuTreeException) {
+            $threwBadMenuName = true;
+        }
+        self::assertTrue($threwBadMenuName);
+
+        // Scrubbed saveRawTree name + metadata with raw binary bytes + draft summary fast-path in DoctrineDbalMenuStorage
+        $scrubbedSaved = $dbalManager->saveRawTree('clean_meta', [], name: "Clean\xFFTitle");
+        self::assertStringStartsWith('Clean', $scrubbedSaved->name);
+        $dbalStorage->save($scrubbedSaved->withMetadata(['customBinary' => "bin\xFFdata"]));
+        $dbalManager->saveRawTree('draft_summary', [
+            ['id' => 'ds1', 'type' => 'custom', 'label' => 'Draft 1', 'url' => '/d1'],
+            ['id' => 'ds2', 'type' => 'custom', 'label' => 'Draft 2', 'url' => '/d2'],
+        ], asDraft: true);
+
+        $summaries = $dbalStorage->listSummaries();
+        $byCode = [];
+        foreach ($summaries as $s) {
+            $byCode[$s['code']] = $s;
+        }
+        self::assertArrayHasKey('clean_meta', $byCode);
+        self::assertArrayHasKey('draft_summary', $byCode);
+        self::assertSame(0, $byCode['clean_meta']['itemCount']);
+        self::assertSame(2, $byCode['draft_summary']['itemCount']);
+        self::assertTrue($byCode['draft_summary']['hasDraft']);
+    }
+
+    public function testRound56HttpAuthorityHardeningSymlinkHierarchyUtf8TwigResilienceAndProfilerMemo(): void
+    {
+        // 1. WHATWG http(s):// decoded/whitespace/hostless authority confusion defense across PHP & Twig
+        foreach ([
+            'https://   /evil.com',
+            'https://&#9;/evil.com',
+            'https://&#32;/evil.com',
+            'https://&#x09;evil.com/',
+            'https://evil.com /foo',
+            'https://evil.com&#9;@trusted.com/',
+            'https://:80/foo',
+            'https://user@/',
+            'https://user@:443/foo',
+        ] as $unsafeHttpUrl) {
+            self::assertFalse(TreeValidator::isSafeUrl($unsafeHttpUrl), sprintf('Expected authority-confused URL "%s" to be rejected.', $unsafeHttpUrl));
+        }
+        foreach ([
+            'https://example.com',
+            'https://example.com:8443/path?a=1&amp;b=2#top',
+            'http://[::1]:8000/admin',
+            'https://user:pass@example.com/path',
+        ] as $validHttpUrl) {
+            self::assertTrue(TreeValidator::isSafeUrl($validHttpUrl), sprintf('Expected valid HTTP URL "%s" to be accepted.', $validHttpUrl));
+        }
+
+        $twigLoader = new FilesystemLoader();
+        $twigLoader->addPath(\dirname(__DIR__, 3) . '/templates', 'LiveUXMenuBuilder');
+        $twig = new Environment($twigLoader, ['strict_variables' => true]);
+        $twig->addFilter(new \Twig\TwigFilter('trans', static fn (string $id): string => $id));
+        $tplManager = new MenuManager(new InMemoryMenuStorage(), new TreeValidator(), new TreeSerializer(), new ChainUrlResolver(), new MenuSecurityChecker(null, ''));
+        $twig->addExtension(new MenuBuilderExtension($tplManager, new RequestStack()));
+
+        $renderedLink = $twig->render('@LiveUXMenuBuilder/render/navbar.html.twig', [
+            'code' => 'auth_sec',
+            'items' => [
+                new MenuItemNode('a1', 'custom', 'Tab Authority', 'https://&#9;/evil.com'),
+                new MenuItemNode('a2', 'custom', 'Space Authority', 'https://   /evil.com'),
+                new MenuItemNode('a3', 'custom', 'Port Only', 'https://:80/evil'),
+            ],
+            'options' => [],
+        ]);
+        self::assertStringNotContainsString('evil.com', $renderedLink);
+        self::assertStringNotContainsString(':80', $renderedLink);
+
+        // 2. Twig component & MenuBuilderType resilience against malformed UTF-8 bytes in external source metadata / model arrays
+        $badUtf8Source = new class implements MenuSourceInterface {
+            public function getKey(): string
+            {
+                return 'legacy_src';
+            }
+
+            public function getLabel(): string
+            {
+                return "Legacy\xFFSource";
+            }
+
+            public function getBadgeColor(): string
+            {
+                return '#4f46e5';
+            }
+
+            public function isSearchable(): bool
+            {
+                return true;
+            }
+
+            public function search(string $query = '', int $page = 1, int $limit = 20): MenuSourceResult
+            {
+                return new MenuSourceResult([], 1, 20, false, 0);
+            }
+
+            public function resolveItem(string $entityId): ?MenuSourceItem
+            {
+                return null;
+            }
+        };
+        $compRegistry = new MenuSourceRegistry([$badUtf8Source]);
+        $compManager = new MenuManager(new InMemoryMenuStorage(), new TreeValidator(), new TreeSerializer(), new ChainUrlResolver(), new MenuSecurityChecker(null, ''), sourceRegistry: $compRegistry);
+        $urlGenStub = $this->createStub(UrlGeneratorInterface::class);
+        $urlGenStub->method('generate')->willReturn('/_liveux/menu-builder/test');
+        $component = new MenuBuilderComponent($compManager, $compRegistry, new TreeSerializer(), $urlGenStub);
+        $compHtml = $twig->render('@LiveUXMenuBuilder/components/menu_builder.html.twig', ['this' => $component]);
+        self::assertStringContainsString('data-controller="liveux--menu-builder"', $compHtml);
+
+        $formFactory = Forms::createFormFactoryBuilder()->getFormFactory();
+        $form = $formFactory->create(MenuBuilderType::class, [
+            ['id' => 'f1', 'type' => 'custom', 'label' => "Legacy\xFFLabel", 'url' => '/legacy'],
+        ]);
+        $formView = $form->createView();
+        self::assertIsString($formView->vars['value']);
+        self::assertStringContainsString('/legacy', $formView->vars['value']);
+
+        // 3. MenuBuilderExtension::getMenuItems() invalidates memoized items when Request path/host changes for visibilityExpression
+        $exprEval = new MenuExpressionEvaluator(null, null, $exprStack = new RequestStack());
+        $exprChecker = new MenuSecurityChecker(null, '', null, $exprEval);
+        $exprStorage = new InMemoryMenuStorage();
+        $exprStorage->save(new MenuDefinition('vip_nav', 'VIP Nav', [
+            new MenuItemNode('all_1', 'custom', 'Public', '/'),
+            new MenuItemNode('vip_1', 'custom', 'VIP Deals', '/vip/deals', visibilityExpression: "path starts with '/vip'"),
+        ]));
+        $exprManager = new MenuManager($exprStorage, new TreeValidator(), new TreeSerializer(), new ChainUrlResolver(), $exprChecker);
+        $exprExt = new MenuBuilderExtension($exprManager, $exprStack);
+
+        $exprStack->push(Request::create('https://shop.example.com/catalog'));
+        self::assertCount(1, $exprExt->getMenuItems('vip_nav'));
+
+        // Push sub-request with a /vip path while Router RequestContext stays unchanged
+        $exprStack->push(Request::create('https://shop.example.com/vip/lounge'));
+        self::assertCount(2, $exprExt->getMenuItems('vip_nav'));
+        $exprStack->pop();
+        self::assertCount(1, $exprExt->getMenuItems('vip_nav'));
+
+        // 4. TreeSerializer auto-generates ID for blank/whitespace 'id' & rejects non-array 'children'
+        $serializer = new TreeSerializer();
+        $validator = new TreeValidator();
+        $autoIdNodes = $serializer->denormalizeItems([
+            ['id' => '   ', 'type' => 'custom', 'label' => 'Auto ID', 'url' => '/auto'],
+        ]);
+        self::assertMatchesRegularExpression('/^item_[0-9a-f]{12}\z/', $autoIdNodes[0]->id);
+        $validator->validate($autoIdNodes);
+
+        $threwBadChildren = false;
+        try {
+            $serializer->denormalizeItems([
+                ['id' => 'bad_c', 'type' => 'custom', 'label' => 'Bad Children', 'url' => '/', 'children' => 'not-a-list'],
+            ]);
+        } catch (InvalidMenuTreeException) {
+            $threwBadChildren = true;
+        }
+        self::assertTrue($threwBadChildren);
+
+        // 5. LiveUXKnpMenuProvider reserved Windows device names & ClearMenuCacheCommand whitespace/reset handling
+        $knpManager = new MenuManager(new InMemoryMenuStorage(), $validator, $serializer, new ChainUrlResolver(), new MenuSecurityChecker(null, ''));
+        $knpProvider = new LiveUXKnpMenuProvider(new KnpMenuFactoryBridge(new MenuFactory(), $knpManager), $knpManager, null, '');
+        self::assertFalse($knpProvider->has('CON'));
+        self::assertFalse($knpProvider->has('aux'));
+
+        $verBefore = $knpManager->getRuntimeVersion();
+        $disabledClearTester = new CommandTester(new ClearMenuCacheCommand($knpManager));
+        self::assertSame(Command::SUCCESS, $disabledClearTester->execute([]));
+        self::assertGreaterThan($verBefore, $knpManager->getRuntimeVersion());
+
+        $cachedManager = new MenuManager(new InMemoryMenuStorage(), $validator, $serializer, new ChainUrlResolver(), new MenuSecurityChecker(null, ''), cache: new ArrayAdapter(), cacheTtl: 3600);
+        $enabledClearTester = new CommandTester(new ClearMenuCacheCommand($cachedManager));
+        self::assertSame(Command::SUCCESS, $enabledClearTester->execute(['code' => '   ']));
+        self::assertStringContainsString('Invalidated menu cache for all stored menus.', $enabledClearTester->getDisplay());
+
+        // 6. LiveUXHubDataCollector 3x summarize() memoization & NAN/INF float metric safety
+        $summaryCalls = 0;
+        $mockCollector = new class($summaryCalls) {
+            public function __construct(private int &$calls)
+            {
+            }
+
+            /**
+             * @return array<string, mixed>
+             */
+            public function getLiveuxProfilerSummary(): array
+            {
+                ++$this->calls;
+
+                return [
+                    'label' => 'MenuBuilder',
+                    'count' => 2,
+                    'status' => 'success',
+                    'metrics' => [
+                        ['label' => 'Finite', 'value' => 1.25],
+                        ['label' => 'NaNMetric', 'value' => \NAN],
+                        ['label' => 'InfMetric', 'value' => \INF],
+                    ],
+                ];
+            }
+        };
+        $hub = new LiveUXHubDataCollector();
+        $s1 = $hub->summarize($mockCollector, 'Fallback');
+        $s2 = $hub->summarize($mockCollector, 'Fallback');
+        $s3 = $hub->summarize($mockCollector, 'Fallback');
+        self::assertSame(1, $summaryCalls);
+        self::assertSame($s1, $s2);
+        self::assertSame($s2, $s3);
+        self::assertSame('1.25', $s1['metrics'][0]['value']);
+        self::assertSame('', $s1['metrics'][1]['value']);
+        self::assertSame('', $s1['metrics'][2]['value']);
+
+        $hub->reset();
+        $hub->summarize($mockCollector, 'Fallback');
+        self::assertSame(2, $summaryCalls);
+    }
+
+    public function testRound57OriginHeaderGuardRevisionFreeInspectionRepeatableCacheAttrAndIconMemo(): void
+    {
+        // 1. MenuBuilderApiController Origin header CSRF/CORS defense & bounded optional string fields
+        $apiStorage = new InMemoryMenuStorage();
+        $apiValidator = new TreeValidator();
+        $apiSerializer = new TreeSerializer();
+        $apiManager = new MenuManager($apiStorage, $apiValidator, $apiSerializer, new ChainUrlResolver(), new MenuSecurityChecker(null, ''));
+        $apiManager->saveRawTree('main', [
+            ['id' => 'm1', 'type' => 'custom', 'label' => 'Home', 'url' => '/'],
+        ]);
+        $apiController = new MenuBuilderApiController(
+            menuManager: $apiManager,
+            sourceRegistry: new MenuSourceRegistry(),
+            securityChecker: new MenuSecurityChecker(null, ''),
+        );
+
+        // Cross-origin & sandboxed null Origin rejected with 403 on both read and mutation endpoints
+        foreach (['https://evil.example', 'null', 'http://admin.example.com', 'https://admin.example.com:8443'] as $badOrigin) {
+            $badReadReq = Request::create('https://admin.example.com/_liveux/menu-builder/menu/main', 'GET');
+            $badReadReq->headers->set('Origin', $badOrigin);
+            self::assertSame(Response::HTTP_FORBIDDEN, $apiController->loadMenu('main', $badReadReq)->getStatusCode());
+
+            $badSaveReq = Request::create(
+                'https://admin.example.com/_liveux/menu-builder/save',
+                'POST',
+                server: ['CONTENT_TYPE' => 'application/json'],
+                content: (string) json_encode(['code' => 'main', 'items' => []]),
+            );
+            $badSaveReq->headers->set('Origin', $badOrigin);
+            self::assertSame(Response::HTTP_FORBIDDEN, $apiController->save($badSaveReq)->getStatusCode());
+        }
+
+        // Matching Origin and omitted Origin succeed
+        $goodReadReq = Request::create('https://admin.example.com/_liveux/menu-builder/menu/main', 'GET');
+        $goodReadReq->headers->set('Origin', 'https://admin.example.com');
+        self::assertSame(Response::HTTP_OK, $apiController->loadMenu('main', $goodReadReq)->getStatusCode());
+
+        // Oversized or control-char optional string fields (expectedVersion, locale) return 400 cleanly
+        $oversizedVerReq = Request::create(
+            'https://admin.example.com/_liveux/menu-builder/save',
+            'POST',
+            server: ['CONTENT_TYPE' => 'application/json'],
+            content: (string) json_encode([
+                'code' => 'main',
+                'expectedVersion' => str_repeat('a', 65),
+                'items' => [],
+            ]),
+        );
+        $oversizedVerReq->headers->set('Origin', 'https://admin.example.com');
+        self::assertSame(Response::HTTP_BAD_REQUEST, $apiController->save($oversizedVerReq)->getStatusCode());
+
+        $ctrlCharLocaleReq = Request::create(
+            'https://admin.example.com/_liveux/menu-builder/save',
+            'POST',
+            server: ['CONTENT_TYPE' => 'application/json'],
+            content: (string) json_encode([
+                'code' => 'main',
+                'locale' => "tr\x07",
+                'items' => [],
+            ]),
+        );
+        self::assertSame(Response::HTTP_BAD_REQUEST, $apiController->save($ctrlCharLocaleReq)->getStatusCode());
+
+        // TreeValidator error reflection truncation & control-char stripping
+        $hugeInvalidCode = "bad\r\n" . str_repeat('X', 5000);
+        try {
+            $apiValidator->assertValidCode($hugeInvalidCode);
+            self::fail('Expected InvalidMenuTreeException for oversized invalid code.');
+        } catch (InvalidMenuTreeException $e) {
+            self::assertLessThan(160, mb_strlen($e->getMessage(), 'UTF-8'));
+            self::assertStringNotContainsString("\n", $e->getMessage());
+            self::assertStringNotContainsString("\r", $e->getMessage());
+            self::assertStringContainsString('...', $e->getMessage());
+        }
+
+        // 2. Revision-free bulk inspection in DoctrineDbalMenuStorage & JsonFileMenuStorage
+        $sqliteConn = DriverManager::getConnection(['driver' => 'pdo_sqlite', 'memory' => true]);
+        $dbalStorage = new DoctrineDbalMenuStorage($sqliteConn, $apiSerializer);
+        $tmpJsonDir = sys_get_temp_dir() . '/lmb_r57_json_' . bin2hex(random_bytes(5));
+
+        try {
+            $jsonStorage = new JsonFileMenuStorage($tmpJsonDir, $apiSerializer);
+            foreach ([$dbalStorage, $jsonStorage] as $inspStorage) {
+                $inspManager = new MenuManager($inspStorage, $apiValidator, $apiSerializer, new ChainUrlResolver(), new MenuSecurityChecker(null, ''));
+                // First publish + second publish creates a revision; then save a server draft
+                $inspManager->saveRawTree('hero', [
+                    ['id' => 'h1', 'type' => 'custom', 'label' => 'V1', 'url' => '/v1', 'icon' => 'lucide:home'],
+                ]);
+                $inspManager->saveRawTree('hero', [
+                    ['id' => 'h1', 'type' => 'custom', 'label' => 'V2', 'url' => '/v2', 'icon' => 'lucide:home', 'extra' => ['bannerImage' => '/uploads/live.png']],
+                ]);
+                $inspManager->saveRawTree('hero', [
+                    ['id' => 'h1', 'type' => 'custom', 'label' => 'DraftV3', 'url' => '/v3', 'icon' => 'lucide:sparkles', 'extra' => ['bannerImage' => '/uploads/draft.png']],
+                ], asDraft: true);
+
+                $fullDef = $inspStorage->find('hero');
+                self::assertNotNull($fullDef);
+                self::assertArrayHasKey('revisions', $fullDef->metadata);
+                self::assertArrayHasKey('draft', $fullDef->metadata);
+
+                $noMetaList = $inspStorage->findAllForInspection(false);
+                self::assertCount(1, $noMetaList);
+                self::assertSame([], $noMetaList[0]->metadata);
+
+                $draftOnlyList = $inspStorage->findAllForInspection(true);
+                self::assertCount(1, $draftOnlyList);
+                self::assertArrayHasKey('draft', $draftOnlyList[0]->metadata);
+                self::assertArrayNotHasKey('revisions', $draftOnlyList[0]->metadata);
+
+                // Verify consumers: broken-link checker, FileManager asset usage checker, and MenuIconFinder
+                self::assertSame([], $inspManager->checkAllMenusForBrokenLinks());
+
+                $volume = new VolumeConfig(
+                    name: 'uploads',
+                    path: '/tmp/uploads',
+                    urlPrefix: '/uploads',
+                );
+                $profile = $this->makeFileManagerProfile('default', true);
+                $usageChecker = new MenuBuilderAssetUsageChecker($inspStorage, [], $inspManager);
+                self::assertCount(1, $usageChecker->findUsages($profile, $volume, 'live.png'));
+                self::assertCount(1, $usageChecker->findUsages($profile, $volume, 'draft.png'));
+
+                $finder = new MenuIconFinder($inspStorage, '');
+                $foundIcons = iterator_to_array($finder->icons(), false);
+                self::assertContains('lucide:home', $foundIcons);
+                self::assertContains('lucide:sparkles', $foundIcons);
+            }
+        } finally {
+            if (is_dir($tmpJsonDir)) {
+                foreach (glob($tmpJsonDir . '/*') ?: [] as $f) {
+                    @unlink($f);
+                }
+                @rmdir($tmpJsonDir);
+            }
+        }
+
+        // 3. UxIconProvider ResetInterface, resolveRealIconDir() memoization + mkdir invalidation & strict clip-path/mask
+        $tmpIconDir = sys_get_temp_dir() . '/lmb_r57_icons_' . bin2hex(random_bytes(5));
+        try {
+            $iconRenderer = $this->createStub(IconRendererInterface::class);
+            $iconRenderer->method('renderIcon')->willReturn('<svg viewBox="0 0 24 24"><path d="M0 0"/></svg>');
+            $mockHttp = new MockHttpClient(static function (): MockResponse {
+                return new MockResponse((string) json_encode([
+                    'prefix' => 'lucide',
+                    'width' => 24,
+                    'height' => 24,
+                    'icons' => [
+                        'star' => [
+                            'body' => '<defs><clipPath id="c1"><rect width="10" height="10"/></clipPath></defs>'
+                                . '<g clip-path="url(#c1)" mask="none"><path clip-path="inset(0)" mask="polygon(0 0)" d="M1 1h5"/></g>',
+                        ],
+                    ],
+                ]), ['http_code' => 200, 'response_headers' => ['content-type' => 'application/json']]);
+            });
+
+            $uxProvider = new UxIconProvider($iconRenderer, $tmpIconDir, $mockHttp);
+            self::assertInstanceOf(\Symfony\Contracts\Service\ResetInterface::class, $uxProvider);
+            // Negative memoization before directory exists
+            self::assertFalse($uxProvider->isIconLocked('lucide:star'));
+            // lockIcon creates directory & invalidates negative cache so isIconLocked immediately returns true
+            $lockResult = $uxProvider->lockIcon('lucide:star');
+            self::assertTrue($lockResult['locked']);
+            self::assertFalse($lockResult['alreadyLocked']);
+            self::assertTrue($uxProvider->isIconLocked('lucide:star'));
+
+            $lockedFile = $tmpIconDir . '/lucide/star.svg';
+            self::assertFileExists($lockedFile);
+            $lockedSvg = (string) file_get_contents($lockedFile);
+            self::assertMatchesRegularExpression('/clip-path="url\(#lmb_[0-9a-f]{8}_c1\)"/', $lockedSvg);
+            self::assertStringContainsString('mask="none"', $lockedSvg);
+            self::assertStringNotContainsString('inset(0)', $lockedSvg);
+            self::assertStringNotContainsString('polygon(', $lockedSvg);
+
+            @unlink($lockedFile);
+            @rmdir($tmpIconDir . '/lucide');
+            @rmdir($tmpIconDir);
+            $uxProvider->reset();
+            self::assertFalse($uxProvider->isIconLocked('lucide:star'));
+        } finally {
+            if (is_dir($tmpIconDir)) {
+                @unlink($tmpIconDir . '/lucide/star.svg');
+                @rmdir($tmpIconDir . '/lucide');
+                @rmdir($tmpIconDir);
+            }
+        }
+
+        // 4. Repeatable #[InvalidatesMenuCache] + trimmed codes, AbstractDoctrineMenuSource identifier guard & poisoned baseUrl non-caching
+        $repCache = new ArrayAdapter();
+        $repStorage = new InMemoryMenuStorage();
+        $repManager = new MenuManager($repStorage, $apiValidator, $apiSerializer, new ChainUrlResolver(), new MenuSecurityChecker(null, ''), cache: $repCache, cacheTtl: 3600);
+        $repManager->saveRawTree('header_nav', [['id' => 'hn1', 'type' => 'custom', 'label' => 'Header V1', 'url' => '/h1']]);
+        $repManager->saveRawTree('footer_nav', [['id' => 'fn1', 'type' => 'custom', 'label' => 'Footer V1', 'url' => '/f1']]);
+        self::assertSame('Header V1', $repManager->getRenderableItems('header_nav')[0]->label);
+        self::assertSame('Footer V1', $repManager->getRenderableItems('footer_nav')[0]->label);
+
+        // Mutate underlying storage directly to prove cache is warm, then fire repeatable attribute entity
+        $repStorage->save(new MenuDefinition('header_nav', 'Header', [new MenuItemNode('hn1', 'custom', 'Header V2', '/h2')]));
+        $repStorage->save(new MenuDefinition('footer_nav', 'Footer', [new MenuItemNode('fn1', 'custom', 'Footer V2', '/f2')]));
+        self::assertSame('Header V1', $repManager->getRenderableItems('header_nav')[0]->label);
+
+        $repListener = new MenuCacheDoctrineListener($repManager);
+        $repListener->handleEntity(new DummyRepeatableCachedEntity());
+        self::assertSame('Header V2', $repManager->getRenderableItems('header_nav')[0]->label);
+        self::assertSame('Footer V2', $repManager->getRenderableItems('footer_nav')[0]->label);
+
+        // AbstractDoctrineMenuSource invalid getIdentifierField() guard
+        $emStub = $this->createStub(EntityManagerInterface::class);
+        $badIdSource = new class($emStub) extends AbstractDoctrineMenuSource {
+            public function getKey(): string
+            {
+                return 'bad_id_src';
+            }
+
+            public function getLabel(): string
+            {
+                return 'Bad ID';
+            }
+
+            protected function getEntityClass(): string
+            {
+                return DummyCachedEntity::class;
+            }
+
+            protected function getIdentifierField(): string
+            {
+                return 'id) OR 1=1 --';
+            }
+
+            protected function applySearchFilter(\Doctrine\ORM\QueryBuilder $qb, string $alias, string $query): void
+            {
+            }
+
+            protected function mapEntityToItem(object $entity): MenuSourceItem
+            {
+                return new MenuSourceItem('1', 'X', '/x');
+            }
+        };
+        $threwBadIdField = false;
+        try {
+            $badIdSource->resolveItems(['1']);
+        } catch (\LogicException) {
+            $threwBadIdField = true;
+        }
+        self::assertTrue($threwBadIdField);
+
+        // RouteUrlResolver::buildContextState marks suspicious baseUrl non-cacheable
+        $poisonedCtx1 = new RequestContext('/../evil');
+        self::assertFalse(RouteUrlResolver::buildContextState($poisonedCtx1)['cacheable']);
+        $poisonedCtx2 = new RequestContext('/sub\\evil');
+        self::assertFalse(RouteUrlResolver::buildContextState($poisonedCtx2)['cacheable']);
+        $cleanCtx = new RequestContext('/subdir');
+        self::assertTrue(RouteUrlResolver::buildContextState($cleanCtx)['cacheable']);
+    }
+
+    public function testRound58HttpHostPortParityRevisionDraftSummaryAccuracyExplicitLocaleResilienceAndParameterizedRouteHealth(): void
+    {
+        // 1. 4-Layer HTTP(S) Host / Bracketed IPv6 / Port & Forbidden Authority Code Points
+        foreach ([
+            'https://foo"bar.com/x',
+            'https://foo&quot;bar.com/x',
+            'https://ex<ample.com/',
+            'https://"><script>@example.com/',
+            'https://[::1/admin',
+            'https://[]/admin',
+            'https://[1234]/admin',
+            'https://foo[bar].com/',
+            'https://example.com:abc/',
+            'https://example.com:0/',
+            'https://example.com:65536/',
+            'https://example.com:/',
+            'https://a:b:c/',
+            'https://./admin',
+            'https://../admin',
+        ] as $badHttpUrl) {
+            self::assertFalse(TreeValidator::isSafeUrl($badHttpUrl), sprintf('Expected malformed HTTP URL "%s" to be rejected.', $badHttpUrl));
+        }
+
+        foreach ([
+            'https://example.com:8443/path?a=1&b=2#top',
+            'http://[::1]:8000/admin',
+            'https://[2001:db8::1]/docs',
+            'https://münchen.de/path',
+            'https://user:pass@example.com:443/path',
+        ] as $goodHttpUrl) {
+            self::assertTrue(TreeValidator::isSafeUrl($goodHttpUrl), sprintf('Expected valid HTTP URL "%s" to be accepted.', $goodHttpUrl));
+        }
+
+        // 2. DoctrineDbalMenuStorage::listSummaries() immunity when revision items contain "draft" strings
+        $validator = new TreeValidator();
+        $serializer = new TreeSerializer();
+        $sqlite = DriverManager::getConnection(['driver' => 'pdo_sqlite', 'memory' => true]);
+        $dbalStorage = new DoctrineDbalMenuStorage($sqlite, $serializer);
+        $dbalManager = new MenuManager($dbalStorage, $validator, $serializer, new ChainUrlResolver(), new MenuSecurityChecker(null, ''));
+
+        // Save V1 (contains "draft" token in extra), V2 (creates revision 1 with "draft"), and V3 (creates revision 2 with "itemCount" after revision 1's "draft" — wait: array_unshift puts newer first, so V2 has "draft" and V3 makes V2 revision 0 and V1 revision 1!)
+        $dbalManager->saveRawTree('rev_trap', [
+            ['id' => 'r1', 'type' => 'custom', 'label' => 'First', 'url' => '/1'],
+        ]);
+        $dbalManager->saveRawTree('rev_trap', [
+            ['id' => 'r1', 'type' => 'custom', 'label' => 'Second', 'url' => '/2', 'extra' => ['mode' => 'draft']],
+            ['id' => 'r2', 'type' => 'custom', 'label' => 'Second B', 'url' => '/2b'],
+        ]);
+        $dbalManager->saveRawTree('rev_trap', [
+            ['id' => 'r1', 'type' => 'custom', 'label' => 'Live A', 'url' => '/3a'],
+            ['id' => 'r2', 'type' => 'custom', 'label' => 'Live B', 'url' => '/3b'],
+            ['id' => 'r3', 'type' => 'custom', 'label' => 'Live C', 'url' => '/3c'],
+        ]);
+
+        $summaries = $dbalStorage->listSummaries();
+        self::assertCount(1, $summaries);
+        self::assertFalse($summaries[0]['hasDraft']);
+        self::assertSame(3, $summaries[0]['itemCount']);
+
+        // 3. Storefront explicit non-standard locale & MenuBuilderComponent untrusted code/locale crash immunity
+        $memStorage = new InMemoryMenuStorage();
+        $memManager = new MenuManager($memStorage, $validator, $serializer, new ChainUrlResolver(), new MenuSecurityChecker(null, ''));
+        $memManager->saveRawTree('main', [
+            ['id' => 'g1', 'type' => 'custom', 'label' => 'Global Home', 'url' => '/'],
+        ]);
+
+        $reqStack = new RequestStack();
+        $reqStack->push(Request::create('https://shop.example.com/'));
+        $ext = new MenuBuilderExtension($memManager, $reqStack);
+        self::assertCount(1, $ext->getMenuItems('main', 'en_US.UTF-8'));
+        self::assertNotSame('', $ext->getMenuEtag('main', 'en_US.UTF-8'));
+        self::assertCount(1, $ext->getBreadcrumb('main', 'sr_Latn@posix'));
+
+        $knpBridge = new KnpMenuFactoryBridge(new MenuFactory(), $memManager, $reqStack);
+        $knpMenu = $knpBridge->createMenu('main', 'en_US.UTF-8');
+        self::assertNotNull($knpMenu->getChild('g1'));
+
+        $comp = new MenuBuilderComponent(
+            menuManager: $memManager,
+            sourceRegistry: new MenuSourceRegistry(),
+            serializer: $serializer,
+            urlGenerator: $this->createStub(UrlGeneratorInterface::class),
+            configuredLocales: ['tr', 'en'],
+        );
+        $comp->code = 'invalid!code';
+        $comp->locale = 'bad!locale';
+        $safeMenu = $comp->getMenu();
+        self::assertSame('main', $safeMenu->code);
+        self::assertSame('tr', $safeMenu->locale);
+
+        $comp->code = 'CON';
+        $comp->locales = ['bad!1'];
+        $safeConMenu = $comp->getMenu();
+        self::assertSame('main', $safeConMenu->code);
+        self::assertNull($safeConMenu->locale);
+
+        $oversizedComp = new MenuBuilderComponent(
+            menuManager: $memManager,
+            sourceRegistry: new MenuSourceRegistry(),
+            serializer: $serializer,
+            urlGenerator: $this->createStub(UrlGeneratorInterface::class),
+        );
+        $oversizedComp->code = str_repeat('a', 5000);
+        self::assertLessThanOrEqual(40, strlen($oversizedComp->getInstanceId()));
+        self::assertStringStartsWith('main-', $oversizedComp->getInstanceId());
+
+        // Query-only breadcrumb links (?page=2) resolve to full Schema.org absolute URLs in JSON-LD
+        $memManager->saveRawTree('paged_bc', [
+            [
+                'id' => 'cat_root',
+                'type' => 'custom',
+                'label' => 'Catalog',
+                'url' => '/catalog',
+                'children' => [
+                    ['id' => 'cat_p2', 'type' => 'custom', 'label' => 'Page 2', 'url' => '?page=2#list'],
+                ],
+            ],
+        ]);
+        $bcStack = new RequestStack();
+        $bcStack->push(Request::create('https://shop.example.com/catalog?page=2'));
+        $bcExt = new MenuBuilderExtension($memManager, $bcStack);
+        $jsonLd = $bcExt->renderBreadcrumbJsonLd('paged_bc');
+        self::assertStringContainsString('https://shop.example.com/catalog?page=2', $jsonLd);
+        self::assertStringNotContainsString('#list', $jsonLd);
+
+        // 4. Parameterized app_route defaulted parameter does NOT trigger false staleLabels or overwrite custom label
+        $routes = new RouteCollection();
+        $routes->add('app_blog_list', new Route('/blog/{page}', ['page' => 1], methods: ['GET']));
+        $routerCtx = new RequestContext();
+        $urlGen = new UrlGenerator($routes, $routerCtx);
+        $routerStub = new class($routes, $urlGen, $routerCtx) implements RouterInterface {
+            public function __construct(
+                private readonly RouteCollection $routes,
+                private readonly UrlGenerator $generator,
+                private RequestContext $context,
+            ) {
+            }
+
+            public function setContext(RequestContext $context): void
+            {
+                $this->context = $context;
+                $this->generator->setContext($context);
+            }
+
+            public function getContext(): RequestContext
+            {
+                return $this->context;
+            }
+
+            public function getRouteCollection(): RouteCollection
+            {
+                return $this->routes;
+            }
+
+            /**
+             * @param array<string, mixed> $parameters
+             */
+            public function generate(string $name, array $parameters = [], int $referenceType = self::ABSOLUTE_PATH): string
+            {
+                return $this->generator->generate($name, $parameters, $referenceType);
+            }
+
+            /**
+             * @return array<string, mixed>
+             */
+            public function match(string $pathinfo): array
+            {
+                return [];
+            }
+        };
+
+        $routeSource = new RouteMenuSource($routerStub);
+        $routeRegistry = new MenuSourceRegistry([$routeSource]);
+        $chainResolver = new ChainUrlResolver([
+            new SourceEntityUrlResolver($routeRegistry),
+            new RouteUrlResolver($routerStub),
+        ]);
+        $routeManager = new MenuManager(new InMemoryMenuStorage(), $validator, $serializer, $chainResolver, new MenuSecurityChecker(null, ''), sourceRegistry: $routeRegistry);
+        $routeManager->saveRawTree('blog_nav', [
+            [
+                'id' => 'bp2',
+                'type' => RouteMenuSource::KEY,
+                'entityId' => 'app_blog_list',
+                'route' => 'app_blog_list',
+                'routeParams' => ['page' => 2],
+                'label' => 'Blog — Page 2',
+                'syncLabel' => true,
+            ],
+        ]);
+        $savedBlogMenu = $routeManager->getMenu('blog_nav');
+        self::assertNotNull($savedBlogMenu);
+        $blogHealth = $routeManager->inspectNodes($savedBlogMenu->items);
+        self::assertSame([], $blogHealth['brokenIds']);
+        self::assertSame([], $blogHealth['staleLabels']);
+
+        $renderedBlog = $routeManager->getRenderableItems('blog_nav');
+        self::assertCount(1, $renderedBlog);
+        self::assertSame('/blog/2', $renderedBlog[0]->url);
+        self::assertSame('Blog — Page 2', $renderedBlog[0]->label);
+
+        $clonedBlog = $routeManager->cloneMenu('blog_nav', null, 'blog_nav_copy');
+        self::assertCount(1, $clonedBlog->items);
+        self::assertNotSame('bp2', $clonedBlog->items[0]->id);
+
+        // 5. MenuBuilderApiController Referer fallback & reverse-proxy default-port normalization
+        $apiCtrl = new MenuBuilderApiController(
+            menuManager: $memManager,
+            sourceRegistry: new MenuSourceRegistry(),
+            securityChecker: new MenuSecurityChecker(null, ''),
+        );
+
+        // Reverse proxy appending :443 to Host on HTTPS matches standard browser Origin without port
+        $proxyReq = Request::create('https://admin.example.com:443/_liveux/menu-builder/menu/main', 'GET');
+        $proxyReq->headers->set('Origin', 'https://admin.example.com');
+        self::assertSame(Response::HTTP_OK, $apiCtrl->loadMenu('main', $proxyReq)->getStatusCode());
+
+        // Cross-origin or malformed Referer when Origin is absent is rejected with 403
+        foreach (['https://evil.example/attack.html', 'javascript:alert(1)', 'http://admin.example.com/menus'] as $badReferer) {
+            $badRefReq = Request::create('https://admin.example.com/_liveux/menu-builder/menu/main', 'GET');
+            $badRefReq->headers->set('Referer', $badReferer);
+            self::assertSame(Response::HTTP_FORBIDDEN, $apiCtrl->loadMenu('main', $badRefReq)->getStatusCode());
+        }
+
+        // Same-origin Referer passes cleanly
+        $goodRefReq = Request::create('https://admin.example.com/_liveux/menu-builder/menu/main', 'GET');
+        $goodRefReq->headers->set('Referer', 'https://admin.example.com/admin/menus?tab=1');
+        self::assertSame(Response::HTTP_OK, $apiCtrl->loadMenu('main', $goodRefReq)->getStatusCode());
+
+        // Invalid source key with control characters rejected with 400 without reflecting raw input
+        $badSrcRes = $apiCtrl->searchSource("bad\r\nsrc!", $goodRefReq);
+        self::assertSame(Response::HTTP_BAD_REQUEST, $badSrcRes->getStatusCode());
+        self::assertStringNotContainsString("\r", (string) $badSrcRes->getContent());
+    }
+
+    public function testRound59BidirectionalOptimisticLockingPgNullByteDefenseZeroRevisionRenderAndO1SiblingLookup(): void
+    {
+        // 1. Bidirectional Optimistic Locking (UNPERSISTED_VERSION = 'absent') across save, updateMenu, discardDraft, and MenuBuilderComponent
+        $lockStorage = new InMemoryMenuStorage();
+        $lockManager = new MenuManager(
+            storage: $lockStorage,
+            validator: new TreeValidator(),
+            serializer: new TreeSerializer(),
+            urlResolver: new ChainUrlResolver(),
+            securityChecker: new MenuSecurityChecker(null, ''),
+        );
+        $lockController = new MenuBuilderApiController(
+            menuManager: $lockManager,
+            sourceRegistry: new MenuSourceRegistry(),
+            securityChecker: new MenuSecurityChecker(null, ''),
+        );
+
+        // Unpersisted menu emits 'absent' version token on both API loadMenu and SSR MenuBuilderComponent
+        $freshLoadRes = $lockController->loadMenu('fresh_menu', Request::create('/menu/fresh_menu', 'GET'));
+        self::assertSame(Response::HTTP_OK, $freshLoadRes->getStatusCode());
+        $freshLoadData = json_decode((string) $freshLoadRes->getContent(), true, 16, \JSON_THROW_ON_ERROR);
+        self::assertIsArray($freshLoadData);
+        self::assertSame(MenuManager::UNPERSISTED_VERSION, $freshLoadData['version'] ?? null);
+
+        $urlGenStub = $this->createStub(UrlGeneratorInterface::class);
+        $urlGenStub->method('generate')->willReturn('/_liveux/menu');
+        $ssrComponent = new MenuBuilderComponent(
+            menuManager: $lockManager,
+            sourceRegistry: new MenuSourceRegistry(),
+            serializer: new TreeSerializer(),
+            urlGenerator: $urlGenStub,
+        );
+        $ssrComponent->code = 'fresh_menu';
+        $ssrMenu = $ssrComponent->getMenu();
+        self::assertSame(MenuManager::UNPERSISTED_VERSION, $ssrComponent->getEditorVersion($ssrMenu));
+
+        // Tab B creates/saves 'fresh_menu' first; Tab A trying to save with expectedVersion='absent' gets 409 Conflict
+        $tabBSaved = $lockManager->saveRawTree('fresh_menu', [
+            ['id' => 'b1', 'type' => 'custom', 'label' => 'Created By B', 'url' => '/b'],
+        ]);
+        self::assertSame($tabBSaved->getVersionHash(), $ssrComponent->getEditorVersion($lockComponentMenu = $lockManager->getOrCreateMenu('fresh_menu')));
+        self::assertNotSame(MenuManager::UNPERSISTED_VERSION, $lockComponentMenu->getVersionHash());
+
+        $tabACreateRaceReq = Request::create('/save', 'POST', [], [], [], ['CONTENT_TYPE' => 'application/json'], json_encode([
+            'code' => 'fresh_menu',
+            'expectedVersion' => MenuManager::UNPERSISTED_VERSION,
+            'items' => [['id' => 'a1', 'type' => 'custom', 'label' => 'Stale Tab A', 'url' => '/a']],
+        ], \JSON_THROW_ON_ERROR));
+        $tabACreateRaceRes = $lockController->save($tabACreateRaceReq);
+        self::assertSame(Response::HTTP_CONFLICT, $tabACreateRaceRes->getStatusCode());
+        $raceData = json_decode((string) $tabACreateRaceRes->getContent(), true, 16, \JSON_THROW_ON_ERROR);
+        self::assertIsArray($raceData);
+        self::assertSame('version_conflict', $raceData['code'] ?? null);
+        self::assertSame($tabBSaved->getVersionHash(), $raceData['currentVersion'] ?? null);
+
+        // Reverse race: Tab A holds persisted version hash, Tab B deletes 'fresh_menu' -> save, updateMenu, and discardDraft all return 409 instead of silently resurrecting
+        $persistedHash = $tabBSaved->getVersionHash();
+        $lockManager->deleteMenuAllLocales('fresh_menu');
+        self::assertNull($lockManager->getMenu('fresh_menu'));
+
+        $staleSaveAfterDeleteReq = Request::create('/save', 'POST', [], [], [], ['CONTENT_TYPE' => 'application/json'], json_encode([
+            'code' => 'fresh_menu',
+            'expectedVersion' => $persistedHash,
+            'items' => [['id' => 'a2', 'type' => 'custom', 'label' => 'Zombie Save', 'url' => '/z']],
+        ], \JSON_THROW_ON_ERROR));
+        $staleSaveRes = $lockController->save($staleSaveAfterDeleteReq);
+        self::assertSame(Response::HTTP_CONFLICT, $staleSaveRes->getStatusCode());
+        $staleSaveBody = json_decode((string) $staleSaveRes->getContent(), true, 16, \JSON_THROW_ON_ERROR);
+        self::assertIsArray($staleSaveBody);
+        self::assertSame(MenuManager::UNPERSISTED_VERSION, $staleSaveBody['currentVersion'] ?? null);
+        self::assertNull($lockManager->getMenu('fresh_menu'));
+
+        $staleUpdateAfterDeleteReq = Request::create('/menu/update', 'POST', [], [], [], ['CONTENT_TYPE' => 'application/json'], json_encode([
+            'code' => 'fresh_menu',
+            'name' => 'Zombie Settings',
+            'expectedVersion' => $persistedHash,
+        ], \JSON_THROW_ON_ERROR));
+        self::assertSame(Response::HTTP_CONFLICT, $lockController->updateMenu($staleUpdateAfterDeleteReq)->getStatusCode());
+        self::assertNull($lockManager->getMenu('fresh_menu'));
+
+        $staleDiscardAfterDeleteReq = Request::create('/save', 'POST', [], [], [], ['CONTENT_TYPE' => 'application/json'], json_encode([
+            'code' => 'fresh_menu',
+            'discardDraft' => true,
+            'expectedVersion' => $persistedHash,
+        ], \JSON_THROW_ON_ERROR));
+        self::assertSame(Response::HTTP_CONFLICT, $lockController->save($staleDiscardAfterDeleteReq)->getStatusCode());
+
+        // Intentional forceOverwrite=true recovers cleanly after 409 confirmation
+        $forcedRecreateReq = Request::create('/save', 'POST', [], [], [], ['CONTENT_TYPE' => 'application/json'], json_encode([
+            'code' => 'fresh_menu',
+            'expectedVersion' => $persistedHash,
+            'forceOverwrite' => true,
+            'items' => [['id' => 'rec1', 'type' => 'custom', 'label' => 'Recovered', 'url' => '/recovered']],
+        ], \JSON_THROW_ON_ERROR));
+        self::assertSame(Response::HTTP_OK, $lockController->save($forcedRecreateReq)->getStatusCode());
+        self::assertCount(1, $lockManager->getRenderableItems('fresh_menu'));
+
+        // 2. PostgreSQL 0x00 / Control-Char & String-ID SQL Safety + MenuSourceItem JsonSerializable Object Maps
+        $emStub = $this->createStub(EntityManagerInterface::class);
+        $qbStub = $this->createStub(\Doctrine\ORM\QueryBuilder::class);
+        $emStub->method('createQueryBuilder')->willReturn($qbStub);
+        $qbStub->method('select')->willReturnSelf();
+        $qbStub->method('from')->willReturnSelf();
+
+        $pgSafeSource = new class($emStub) extends AbstractDoctrineMenuSource {
+            public string $capturedSearch = '';
+
+            public function getKey(): string
+            {
+                return 'pg_slug_src';
+            }
+
+            public function getLabel(): string
+            {
+                return 'PG Slug Source';
+            }
+
+            protected function getEntityClass(): string
+            {
+                return DummyCachedEntity::class;
+            }
+
+            protected function getIdentifierField(): string
+            {
+                return 'slug';
+            }
+
+            protected function applySearchFilter(\Doctrine\ORM\QueryBuilder $qb, string $alias, string $query): void
+            {
+                $this->capturedSearch = $query;
+                throw new \InvalidArgumentException('captured_filter');
+            }
+
+            protected function mapEntityToItem(object $entity): MenuSourceItem
+            {
+                return new MenuSourceItem('ok-slug', 'OK', '/ok');
+            }
+        };
+
+        try {
+            $pgSafeSource->search("metal\x00pen\r\n" . str_repeat('a', 200), 1, 20);
+        } catch (\InvalidArgumentException $e) {
+            self::assertSame('captured_filter', $e->getMessage());
+        }
+        self::assertStringNotContainsString("\0", $pgSafeSource->capturedSearch);
+        self::assertStringNotContainsString("\r", $pgSafeSource->capturedSearch);
+        self::assertStringStartsWith('metal pen ', $pgSafeSource->capturedSearch);
+        self::assertSame(120, mb_strlen($pgSafeSource->capturedSearch, 'UTF-8'));
+
+        // String identifier batch preparation strips empty, NUL-byte, invalid UTF-8, and >255-byte IDs
+        self::assertSame([], $pgSafeSource->resolveItems(['', "bad\x00slug", "\xFF\xFE", str_repeat('s', 256)]));
+        $prepMethod = new \ReflectionMethod(AbstractDoctrineMenuSource::class, 'prepareIdentifierBatch');
+        /** @var array{values: list<mixed>} $preparedBatch */
+        $preparedBatch = $prepMethod->invoke($pgSafeSource, 'string', ['valid-slug-1', "poison\x00id", '', 'valid-slug-1', str_repeat('z', 256)]);
+        self::assertSame(['valid-slug-1'], $preparedBatch['values']);
+
+        // RouteMenuSource::search & MenuBuilderApiController::searchSource strip NUL bytes and serialize routeParams/metadata as JSON objects {}
+        $routeCol = new RouteCollection();
+        $routeCol->add('app_contact_page', new Route('/contact-us', methods: ['GET']));
+        $routerStub = $this->createStub(RouterInterface::class);
+        $routerStub->method('getContext')->willReturn(new RequestContext());
+        $routerStub->method('getRouteCollection')->willReturn($routeCol);
+        $routerStub->method('generate')->willReturn('/contact-us');
+
+        $routeSource = new RouteMenuSource($routerStub);
+        $nulRouteRes = $routeSource->search("contact\x00page");
+        self::assertSame(1, $nulRouteRes->total);
+
+        $srcApi = new MenuBuilderApiController(
+            menuManager: $lockManager,
+            sourceRegistry: new MenuSourceRegistry([$routeSource]),
+            securityChecker: new MenuSecurityChecker(null, ''),
+        );
+        $srcHttpRes = $srcApi->searchSource('app_route', Request::create('/sources/app_route', 'GET', ['q' => "contact\x00page"]));
+        self::assertSame(Response::HTTP_OK, $srcHttpRes->getStatusCode());
+        $rawSrcJson = (string) $srcHttpRes->getContent();
+        self::assertStringContainsString('"routeParams":{}', $rawSrcJson);
+        self::assertStringContainsString('"metadata":{}', $rawSrcJson);
+        self::assertSame([], $nulRouteRes->items[0]->toArray()['routeParams']);
+
+        // UxIconProvider::searchRemote strips NUL/control chars and caps query at 120 chars before outbound HTTP request
+        $capturedIconUrl = '';
+        $iconClient = new MockHttpClient(static function (string $method, string $url) use (&$capturedIconUrl): MockResponse {
+            $capturedIconUrl = $url;
+
+            return new MockResponse(json_encode(['icons' => [], 'total' => 0], \JSON_THROW_ON_ERROR));
+        });
+        $uxProvider = new UxIconProvider(
+            iconRenderer: $this->createStub(IconRendererInterface::class),
+            iconDir: sys_get_temp_dir() . '/lmb_no_icons_' . bin2hex(random_bytes(4)),
+            httpClient: $iconClient,
+        );
+        $uxProvider->searchRemote("arrow\x00right\t" . str_repeat('q', 200));
+        self::assertNotSame('', $capturedIconUrl);
+        $parsedIconQuery = [];
+        parse_str((string) parse_url($capturedIconUrl, \PHP_URL_QUERY), $parsedIconQuery);
+        self::assertIsString($parsedIconQuery['query'] ?? null);
+        self::assertStringNotContainsString("\0", $parsedIconQuery['query']);
+        self::assertSame(120, mb_strlen($parsedIconQuery['query'], 'UTF-8'));
+
+        // 3. Zero-Revision Storefront Projection (findPublishedForRender) & O(1) Sibling Lookup (findFirstSiblingDefaults)
+        $dbConn = DriverManager::getConnection(['driver' => 'pdo_sqlite', 'memory' => true]);
+        $dbStorage = new DoctrineDbalMenuStorage($dbConn, new TreeSerializer());
+        $dbManager = new MenuManager($dbStorage, new TreeValidator(), new TreeSerializer(), new ChainUrlResolver(), new MenuSecurityChecker(null, ''));
+
+        $dbManager->saveRawTree('store_nav', [['id' => 's1', 'type' => 'custom', 'label' => 'V1', 'url' => '/v1']], 'Store Header', 3);
+        $dbManager->saveRawTree('store_nav', [['id' => 's1', 'type' => 'custom', 'label' => 'V2 Live', 'url' => '/v2']], 'Store Header', 3);
+        $dbManager->saveRawTree('store_nav', [['id' => 's1', 'type' => 'custom', 'label' => 'V3 Draft', 'url' => '/v3']], 'Store Header', 3, asDraft: true);
+        // Unpublished 'tr' locale draft placeholder must fall back to global 'V2 Live' without loading revisions/drafts
+        $dbManager->saveRawTree('store_nav', [['id' => 'tr1', 'type' => 'custom', 'label' => 'TR Draft Only', 'url' => '/tr']], locale: 'tr', asDraft: true);
+
+        $fullStored = $dbStorage->find('store_nav');
+        self::assertNotNull($fullStored);
+        self::assertArrayHasKey('revisions', $fullStored->metadata);
+        self::assertArrayHasKey('draft', $fullStored->metadata);
+
+        $renderProjected = $dbStorage->findPublishedForRender('store_nav', 'tr');
+        self::assertNotNull($renderProjected);
+        self::assertSame([], $renderProjected->metadata, 'Storefront render projection must omit historical revisions and draft payloads');
+        self::assertSame('V2 Live', $renderProjected->items[0]->label);
+        self::assertSame('V2 Live', $dbManager->getRenderableItems('store_nav', 'tr')[0]->label);
+        self::assertSame(['name' => 'Store Header', 'maxDepth' => 3], $dbStorage->findFirstSiblingDefaults('store_nav'));
+        self::assertNull($dbStorage->findFirstSiblingDefaults('STORE_NAV'));
+
+        $jsonTmpDir = sys_get_temp_dir() . '/lmb_r59_json_' . bin2hex(random_bytes(4));
+        try {
+            $jsonStorage = new JsonFileMenuStorage($jsonTmpDir, new TreeSerializer());
+            $jsonManager = new MenuManager($jsonStorage, new TreeValidator(), new TreeSerializer(), new ChainUrlResolver(), new MenuSecurityChecker(null, ''));
+            $jsonManager->saveRawTree('catalog_nav', [['id' => 'c1', 'type' => 'custom', 'label' => 'J1', 'url' => '/j1']], 'Catalog Menu', 2, locale: 'en');
+            $jsonManager->saveRawTree('catalog_nav', [['id' => 'c1', 'type' => 'custom', 'label' => 'J2 Live', 'url' => '/j2']], 'Catalog Menu', 2, locale: 'en');
+            $jsonManager->saveRawTree('catalog_nav', [['id' => 'c1', 'type' => 'custom', 'label' => 'J3 Draft', 'url' => '/j3']], 'Catalog Menu', 2, locale: 'en', asDraft: true);
+
+            $jsonProjected = $jsonStorage->findPublishedForRender('catalog_nav', 'en');
+            self::assertNotNull($jsonProjected);
+            self::assertSame([], $jsonProjected->metadata);
+            self::assertSame('J2 Live', $jsonProjected->items[0]->label);
+            self::assertSame(['name' => 'Catalog Menu', 'maxDepth' => 2], $jsonStorage->findFirstSiblingDefaults('catalog_nav'));
+            self::assertNull($jsonStorage->findFirstSiblingDefaults('CATALOG_NAV'));
+            self::assertSame(2, $jsonManager->getOrCreateMenu('catalog_nav', null, 5, 'de')->maxDepth);
+        } finally {
+            foreach (glob($jsonTmpDir . '/*.json') ?: [] as $f) {
+                @unlink($f);
+            }
+            @rmdir($jsonTmpDir);
+        }
+
+        // 4. MenuBuilderAssetUsageChecker control-char guard & O(1) lookup + MenuBuilderComponent skin/initialJson bounds
+        $usageChecker = new MenuBuilderAssetUsageChecker($dbStorage);
+        $usageProfile = $this->makeFileManagerProfile('default', true);
+        $usageVol = new VolumeConfig('uploads', 'Uploads', 'media', 'Local', '/tmp/uploads', '/uploads');
+        self::assertSame([], $usageChecker->findUsages($usageProfile, $usageVol, "banner\x00.jpg", false));
+
+        $ssrComponent->skin = 'evil" onclick=alert(1)';
+        self::assertSame('modern', $ssrComponent->getEffectiveSkin());
+        $ssrComponent->skin = 'warm-sand';
+        self::assertSame('warm-sand', $ssrComponent->getEffectiveSkin());
+
+        $ssrComponent->inputName = 'form[menu]';
+        $ssrComponent->initialJson = '{"not":"a_list"}';
+        self::assertCount(0, $ssrComponent->getMenu()->items);
+
+        $oversizedComponent = new MenuBuilderComponent(
+            menuManager: $lockManager,
+            sourceRegistry: new MenuSourceRegistry(),
+            serializer: new TreeSerializer(),
+            urlGenerator: $urlGenStub,
+        );
+        $oversizedComponent->inputName = 'form[menu]';
+        $oversizedComponent->initialJson = '[' . str_repeat(' ', 524300) . ']';
+        self::assertCount(0, $oversizedComponent->getMenu()->items);
+    }
+
+    public function testRound60StreamingBoundedPayloadLocalizedRouteSecurityControlCharExpressionsAndDividerBounds(): void
+    {
+        // 1. Streaming bounded payload reader stops reading oversized chunked streams (> 512 KB without Content-Length) + previewIcon/searchIcons control-char scrubbing
+        $apiStorage = new InMemoryMenuStorage();
+        $apiManager = new MenuManager($apiStorage, new TreeValidator(), new TreeSerializer(), new ChainUrlResolver(), new MenuSecurityChecker(null, ''));
+        $capturedIconSearchPrefix = 'uncalled';
+        $capturedPreviewName = '';
+        $stubIconProvider = new class($capturedIconSearchPrefix, $capturedPreviewName) implements IconProviderInterface {
+            public function __construct(
+                private string &$lastPrefix,
+                private string &$lastPreview,
+            ) {
+            }
+
+            public function isAvailable(): bool
+            {
+                return true;
+            }
+
+            public function render(string $name, array $attributes = []): string
+            {
+                return '<svg></svg>';
+            }
+
+            public function warmAndRender(string $name, int $size = 18): string
+            {
+                $this->lastPreview = $name;
+
+                return '<svg></svg>';
+            }
+
+            public function isRemoteSearchAvailable(): bool
+            {
+                return true;
+            }
+
+            public function isLockAllowed(): bool
+            {
+                return false;
+            }
+
+            public function isIconLocked(string $name): bool
+            {
+                return false;
+            }
+
+            public function getRemotePrefixes(): array
+            {
+                return ['lucide'];
+            }
+
+            public function searchRemote(string $query, ?string $prefix = null, int $limit = 36): array
+            {
+                $this->lastPrefix = $prefix ?? '';
+
+                return ['items' => [], 'total' => 0];
+            }
+
+            public function lockIcon(string $name): array
+            {
+                return ['locked' => false, 'alreadyLocked' => false, 'path' => null, 'svg' => ''];
+            }
+        };
+        $apiCtrl = new MenuBuilderApiController(
+            menuManager: $apiManager,
+            sourceRegistry: new MenuSourceRegistry(),
+            securityChecker: new MenuSecurityChecker(null, ''),
+            iconProvider: $stubIconProvider,
+        );
+
+        $chunkedStream = fopen('php://temp', 'r+');
+        self::assertIsResource($chunkedStream);
+        try {
+            fwrite($chunkedStream, '{"code":"main","items":[' . str_repeat(' ', 2 * 1024 * 1024) . ']}');
+            rewind($chunkedStream);
+            $streamReq = Request::create('/save', 'POST', [], [], [], ['CONTENT_TYPE' => 'application/json'], $chunkedStream);
+            $streamReq->headers->remove('Content-Length');
+            $streamRes = $apiCtrl->save($streamReq);
+            $readPos = ftell($chunkedStream);
+            self::assertSame(Response::HTTP_REQUEST_ENTITY_TOO_LARGE, $streamRes->getStatusCode());
+            self::assertIsInt($readPos);
+            self::assertLessThan(600000, $readPos, 'decodeJsonPayload() must cap stream reads around 512 KB instead of buffering multi-MB chunked bodies');
+        } finally {
+            fclose($chunkedStream);
+        }
+
+        $ctrlOnlyPreviewRes = $apiCtrl->previewIcon(Request::create('/icons/preview', 'GET', ['name' => "\x00\r\n\x07"]));
+        self::assertSame(Response::HTTP_BAD_REQUEST, $ctrlOnlyPreviewRes->getStatusCode());
+
+        $nulPreviewRes = $apiCtrl->previewIcon(Request::create('/icons/preview', 'GET', ['name' => "lucide:home\x00"]));
+        self::assertSame(Response::HTTP_OK, $nulPreviewRes->getStatusCode());
+        self::assertSame('lucide:home', $capturedPreviewName);
+        self::assertStringNotContainsString('\\u0000', (string) $nulPreviewRes->getContent());
+
+        $nulIconsSearchRes = $apiCtrl->searchIcons(Request::create('/icons', 'GET', ['q' => 'home', 'prefix' => "lucide\x00\x07"]));
+        self::assertSame(Response::HTTP_OK, $nulIconsSearchRes->getStatusCode());
+        self::assertSame('lucide', $capturedIconSearchPrefix);
+
+        // 2. Localized Symfony routes (_canonical_route): POST-only localized routes are blocked in RouteUrlResolver, while GET canonical localized routes deduplicate & resolve without false pruning
+        $locRoutes = new RouteCollection();
+        $locRoutes->add('app_about', new Route('/about-default', [], [], [], '', [], ['GET']));
+        $locRoutes->add('app_about.en', new Route('/about', ['_locale' => 'en', '_canonical_route' => 'app_about'], [], [], '', [], ['GET']));
+        $locRoutes->add('app_about.tr', new Route('/hakkimizda', ['_locale' => 'tr', '_canonical_route' => 'app_about'], [], [], '', [], ['GET']));
+        $locRoutes->add('app_delete.en', new Route('/account/delete', ['_locale' => 'en', '_canonical_route' => 'app_delete'], [], [], '', [], ['POST']));
+        $locRoutes->add('app_delete.tr', new Route('/hesap/sil', ['_locale' => 'tr', '_canonical_route' => 'app_delete'], [], [], '', [], ['POST']));
+
+        $locCtx = new RequestContext();
+        $locCtx->setParameter('_locale', 'tr');
+        $locUrlGen = new UrlGenerator($locRoutes, $locCtx, null, 'en');
+        $locRouter = $this->createStub(RouterInterface::class);
+        $locRouter->method('getRouteCollection')->willReturn($locRoutes);
+        $locRouter->method('getContext')->willReturn($locCtx);
+        $locRouter->method('generate')->willReturnCallback(
+            static fn (string $name, array $params = [], int $refType = UrlGeneratorInterface::ABSOLUTE_PATH): string => $locUrlGen->generate($name, $params, $refType),
+        );
+
+        $locRouteSource = new RouteMenuSource($locRouter);
+        $locSearch = $locRouteSource->search('');
+        self::assertSame(1, $locSearch->total, 'Localized route variants must deduplicate into one canonical RouteMenuSource entry');
+        self::assertSame('app_about', $locSearch->items[0]->entityId);
+        self::assertSame('/hakkimizda', $locSearch->items[0]->subtitle, 'An exact active-locale route must win over the generic canonical route');
+
+        $locRegistry = new MenuSourceRegistry([$locRouteSource]);
+        $locResolver = new RouteUrlResolver($locUrlGen, [], RouteUrlResolver::DEFAULT_EXCLUDE_PATTERNS, $locRouter);
+        $locChain = new ChainUrlResolver([
+            new SourceEntityUrlResolver($locRegistry),
+            $locResolver,
+        ]);
+
+        self::assertSame(
+            '#',
+            $locChain->resolve(new MenuItemNode('post_loc', 'custom', 'Delete Account', '', route: 'app_delete')),
+            'POST-only localized Symfony route must not bypass RouteUrlResolver GET-only check',
+        );
+        $locCtx->setParameter('_locale', '');
+        $locResolver->reset();
+        self::assertSame(
+            '#',
+            $locChain->resolve(new MenuItemNode('post_loc_cli', 'custom', 'Delete Account CLI', '', route: 'app_delete')),
+            'POST-only localized Symfony route must still be blocked when RequestContext _locale is empty (defaultLocale fallback)',
+        );
+
+        $locCtx->setParameter('_locale', 'tr');
+        $locRouteSource->reset();
+        $locMenuStorage = new InMemoryMenuStorage();
+        $locMenuManager = new MenuManager($locMenuStorage, new TreeValidator(), new TreeSerializer(), $locChain, new MenuSecurityChecker(null, ''), sourceRegistry: $locRegistry);
+        $savedLocMenu = $locMenuManager->saveRawTree('loc_routes', [
+            [
+                'id' => 'lr_about',
+                'type' => RouteMenuSource::KEY,
+                'entityId' => 'app_about',
+                'route' => 'app_about',
+                'label' => 'Hakkımızda',
+                'url' => '',
+            ],
+        ]);
+        self::assertSame([], $locMenuManager->inspectNodes($savedLocMenu->items)['brokenIds']);
+        $renderedLocItems = $locMenuManager->getRenderableItems('loc_routes');
+        self::assertCount(1, $renderedLocItems);
+        self::assertSame('/hakkimizda', $renderedLocItems[0]->url);
+
+        // 3. visibilityExpression rejects NUL & control characters in both TreeValidator and MenuExpressionEvaluator
+        $validator = new TreeValidator();
+        $threwValidatorCtrl = false;
+        try {
+            $validator->validate([
+                new MenuItemNode('expr_nul', 'custom', 'VIP', '/vip', visibilityExpression: "locale == 'tr\x00'"),
+            ]);
+        } catch (InvalidMenuTreeException) {
+            $threwValidatorCtrl = true;
+        }
+        self::assertTrue($threwValidatorCtrl, 'TreeValidator must reject NUL/control characters in visibilityExpression');
+
+        $evaluator = new MenuExpressionEvaluator();
+        if ($evaluator->isAvailable()) {
+            $threwEvalCtrl = false;
+            try {
+                $evaluator->validateExpression("locale == 'tr\x1B'");
+            } catch (InvalidMenuTreeException) {
+                $threwEvalCtrl = true;
+            }
+            self::assertTrue($threwEvalCtrl, 'MenuExpressionEvaluator must reject control characters in visibilityExpression');
+            self::assertFalse($evaluator->evaluate("locale == 'tr\x00'"));
+        }
+
+        // 4. Direct storage name scrubbing, maxDepth 1..10 hydration clamping, divider no-children invariant & guest/user token context disambiguation
+        $sqliteConn = DriverManager::getConnection(['driver' => 'pdo_sqlite', 'memory' => true]);
+        $dbalStorage = new DoctrineDbalMenuStorage($sqliteConn, new TreeSerializer());
+        $dbalStorage->save(new MenuDefinition('clamp_db', "Header\x00\x07Menu", [], maxDepth: 99));
+        $sqliteConn->executeStatement('UPDATE liveux_mb_menus SET max_depth = 9999 WHERE code = :code', ['code' => 'clamp_db']);
+        $hydratedDb = $dbalStorage->find('clamp_db');
+        self::assertNotNull($hydratedDb);
+        self::assertSame('Header Menu', $hydratedDb->name);
+        self::assertSame(10, $hydratedDb->maxDepth);
+        self::assertSame(10, $dbalStorage->listSummaries()[0]['maxDepth']);
+        self::assertSame(['name' => 'Header Menu', 'maxDepth' => 10], $dbalStorage->findFirstSiblingDefaults('clamp_db'));
+
+        $jsonClampDir = sys_get_temp_dir() . '/lmb_r60_json_' . bin2hex(random_bytes(4));
+        mkdir($jsonClampDir, 0755, true);
+        try {
+            file_put_contents($jsonClampDir . '/clamp_json.json', json_encode([
+                'code' => 'clamp_json',
+                'name' => 'Clamped JSON',
+                'maxDepth' => 0,
+                'items' => [],
+            ], \JSON_THROW_ON_ERROR));
+            $jsonClampStorage = new JsonFileMenuStorage($jsonClampDir, new TreeSerializer());
+            $hydratedJson = $jsonClampStorage->find('clamp_json');
+            self::assertNotNull($hydratedJson);
+            self::assertSame(1, $hydratedJson->maxDepth);
+            self::assertSame(1, $jsonClampStorage->listSummaries()[0]['maxDepth']);
+            self::assertSame(['name' => 'Clamped JSON', 'maxDepth' => 1], $jsonClampStorage->findFirstSiblingDefaults('clamp_json'));
+        } finally {
+            @unlink($jsonClampDir . '/clamp_json.json');
+            @rmdir($jsonClampDir);
+        }
+
+        // Programmatic divider with children strips children on MenuManager render and KnpMenuFactoryBridge
+        $divStorage = new InMemoryMenuStorage();
+        $divStorage->save(new MenuDefinition('div_menu', 'Divider Menu', [
+            new MenuItemNode('d_sep', 'divider', '', '', children: [
+                new MenuItemNode('d_leak', 'custom', 'Leaked Child', '/leak'),
+            ]),
+            new MenuItemNode('d_ok', 'custom', 'Visible Link', '/ok'),
+        ]));
+        $divManager = new MenuManager($divStorage, new TreeValidator(), new TreeSerializer(), new ChainUrlResolver(), new MenuSecurityChecker(null, ''));
+        $renderedDiv = $divManager->getRenderableItems('div_menu');
+        self::assertCount(2, $renderedDiv);
+        self::assertSame([], $renderedDiv[0]->children, 'Divider node must never retain children on storefront render');
+        $knpDivRoot = (new KnpMenuFactoryBridge(new MenuFactory(), $divManager))->createMenu('div_menu');
+        self::assertSame([], $knpDivRoot->getChild('d_sep')?->getChildren() ?? []);
+
+        // TokenStorage guest token (getUser() === null) vs authenticated user with empty identifier produce distinct security cache context keys
+        $guestToken = $this->createStub(\Symfony\Component\Security\Core\Authentication\Token\TokenInterface::class);
+        $guestToken->method('getUser')->willReturn(null);
+        $guestToken->method('getUserIdentifier')->willReturn('');
+        $guestToken->method('getRoleNames')->willReturn([]);
+
+        $userObj = $this->createStub(\Symfony\Component\Security\Core\User\UserInterface::class);
+        $userToken = $this->createStub(\Symfony\Component\Security\Core\Authentication\Token\TokenInterface::class);
+        $userToken->method('getUser')->willReturn($userObj);
+        $userToken->method('getUserIdentifier')->willReturn('');
+        $userToken->method('getRoleNames')->willReturn([]);
+
+        $tokenStorage = new TokenStorage();
+        $secChecker = new MenuSecurityChecker(null, '', $tokenStorage);
+        $tokenStorage->setToken($guestToken);
+        $guestStableKey = $secChecker->getStableCacheContextKey();
+        $tokenStorage->setToken($userToken);
+        $userStableKey = $secChecker->getStableCacheContextKey();
+        self::assertNotSame($guestStableKey, $userStableKey);
+    }
+
     private function mergeExtensionConfiguration(ContainerBuilder $cb, string $alias = 'liveux_menu_builder'): void
     {
         foreach ([
@@ -6239,5 +8207,11 @@ class DummyInvalidCodeBaseEntity
 }
 
 class DummyInvalidCodeChildEntity extends DummyInvalidCodeBaseEntity
+{
+}
+
+#[InvalidatesMenuCache(['  header_nav  '])]
+#[InvalidatesMenuCache(['footer_nav'])]
+class DummyRepeatableCachedEntity
 {
 }

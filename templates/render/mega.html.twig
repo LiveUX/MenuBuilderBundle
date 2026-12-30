@@ -40,9 +40,9 @@
                 {% set isCurrent = liveux_menu_is_active(item, false) %}
                 {% set isAncestor = not isCurrent and liveux_menu_is_active(item, true) %}
                 {% set rawBannerUrl = ((item.extra.bannerUrl ?? '') ~ '')|trim %}
-                {% set safeBannerUrl = (rawBannerUrl is not same as('') and not (rawBannerUrl matches '/[\\x00-\\x1F\\x7F]/') and rawBannerUrl matches '/^(?:#|\\?|https?:\\/\\/[^\\\\]|mailto:|tel:|\\/(?![\\/\\\\])|[^:\\/?#\\\\]+(?:[\\/?#]|\\z))/i') ? rawBannerUrl : '' %}
+                {% set safeBannerUrl = (rawBannerUrl is not same as('') and not (rawBannerUrl matches '/[\\x00-\\x1F\\x7F]/') and rawBannerUrl matches '/^(?:#|\\?|https?:\\/\\/[^\\/?#\\\\]+(?:[\\/?#]|\\z)|mailto:|tel:|\\/(?![\\/\\\\])|[^:\\/?#\\\\]+(?:[\\/?#]|\\z))/i' and liveux_menu_is_safe_url(rawBannerUrl)) ? rawBannerUrl : '' %}
                 {% set rawBannerImg = ((item.extra.bannerImage ?? '') ~ '')|trim %}
-                {% set safeBannerImg = (rawBannerImg is not same as('') and not (rawBannerImg matches '/[\\x00-\\x1F\\x7F]/') and rawBannerImg matches '/^(?:https?:\\/\\/[^\\\\]|\\/(?![\\/\\\\])|[^:\\/?#\\\\]+(?:[\\/?#]|\\z))/i') ? rawBannerImg : '' %}
+                {% set safeBannerImg = (rawBannerImg is not same as('') and not (rawBannerImg matches '/[\\x00-\\x1F\\x7F]/') and rawBannerImg matches '/^(?:https?:\\/\\/[^\\/?#\\\\]+(?:[\\/?#]|\\z)|\\/(?![\\/\\\\])|[^:\\/?#\\\\]+(?:[\\/?#]|\\z))/i' and liveux_menu_is_safe_url(rawBannerImg, false, false)) ? rawBannerImg : '' %}
                 {% set bannerTitle = ((item.extra.bannerTitle ?? '') ~ '')|trim %}
                 {% set bannerText = ((item.extra.bannerText ?? '') ~ '')|trim %}
                 {% set bannerCta = ((item.extra.bannerCta ?? '') ~ '')|trim %}

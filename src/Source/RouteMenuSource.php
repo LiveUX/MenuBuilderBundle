@@ -7,7 +7,9 @@ namespace LiveUX\MenuBuilderBundle\Source;
 use LiveUX\MenuBuilderBundle\Contract\MenuSourceInterface;
 use LiveUX\MenuBuilderBundle\Model\MenuSourceItem;
 use LiveUX\MenuBuilderBundle\Model\MenuSourceResult;
+use LiveUX\MenuBuilderBundle\Url\RouteUrlResolver;
 use Symfony\Component\Routing\Route;
+use Symfony\Component\Routing\RouteCollection;
 use Symfony\Component\Routing\RouterInterface;
 use Symfony\Contracts\Service\ResetInterface;
 
@@ -21,6 +23,9 @@ final class RouteMenuSource implements MenuSourceInterface, ResetInterface
 
     /** @var list<MenuSourceItem>|null */
     private ?array $cachedItems = null;
+
+    /** @var list<string>|null */
+    private ?array $cachedSearchHaystacks = null;
 
     /** @var array<string, MenuSourceItem>|null */
     private ?array $cachedItemsByKey = null;
@@ -81,17 +86,23 @@ final class RouteMenuSource implements MenuSourceInterface, ResetInterface
     {
         $safePage = min(1000, max(1, $page));
         $safeLimit = min(50, max(1, $limit));
-        $trimmed = mb_strtolower(trim($query), 'UTF-8');
+        $utf8Query = preg_match('//u', $query) === 1 ? $query : mb_scrub($query, 'UTF-8');
+        $cleanQuery = preg_replace('/[\x00-\x1F\x7F]+/', ' ', $utf8Query) ?? $utf8Query;
+        $trimmed = mb_strtolower(mb_substr(trim($cleanQuery), 0, 120, 'UTF-8'), 'UTF-8');
 
         $all = $this->loadRoutes();
-        $filtered = $trimmed === ''
-            ? $all
-            : array_values(array_filter(
-                $all,
-                static fn (MenuSourceItem $item): bool => str_contains(mb_strtolower($item->label, 'UTF-8'), $trimmed)
-                    || str_contains(mb_strtolower($item->entityId, 'UTF-8'), $trimmed)
-                    || str_contains(mb_strtolower($item->url, 'UTF-8'), $trimmed),
-            ));
+        if ($trimmed === '') {
+            $filtered = $all;
+        } else {
+            $haystacks = $this->cachedSearchHaystacks ?? [];
+            $filtered = [];
+            foreach ($all as $idx => $item) {
+                $haystack = $haystacks[$idx] ?? mb_strtolower($item->label . "\0" . $item->entityId . "\0" . $item->url, 'UTF-8');
+                if (str_contains($haystack, $trimmed)) {
+                    $filtered[] = $item;
+                }
+            }
+        }
 
         $total = count($filtered);
         $offset = ($safePage - 1) * $safeLimit;
@@ -109,6 +120,7 @@ final class RouteMenuSource implements MenuSourceInterface, ResetInterface
     public function reset(): void
     {
         $this->cachedItems = null;
+        $this->cachedSearchHaystacks = null;
         $this->cachedItemsByKey = null;
         $this->resolvedItemCache = [];
         $this->cachedContextFingerprint = null;
@@ -137,7 +149,7 @@ final class RouteMenuSource implements MenuSourceInterface, ResetInterface
             return $this->resolvedItemCache[$entityId] = null;
         }
 
-        $route = $this->router->getRouteCollection()->get($entityId);
+        $route = $this->resolveRouteDefinition($this->router->getRouteCollection(), $entityId);
         if (!$route instanceof Route || !$this->isEligibleRoute($entityId, $route)) {
             return $this->resolvedItemCache[$entityId] = null;
         }
@@ -163,81 +175,106 @@ final class RouteMenuSource implements MenuSourceInterface, ResetInterface
             return $this->cachedItems;
         }
 
-        $items = [];
-        $byKey = [];
-        foreach ($this->router->getRouteCollection()->all() as $rawName => $route) {
-            $name = (string) $rawName;
-            if (!$this->isEligibleRoute($name, $route)) {
+        $ctxLocaleRaw = $this->router->getContext()->getParameter('_locale');
+        $ctxLocale = is_string($ctxLocaleRaw) ? trim($ctxLocaleRaw) : '';
+        $shortCtxLocale = $ctxLocale !== '' && str_contains($ctxLocale, '_')
+            ? (string) strstr($ctxLocale, '_', true)
+            : $ctxLocale;
+
+        $candidatesByName = [];
+        foreach ($this->extractAllRoutes($this->router->getRouteCollection()) as $rawName => $route) {
+            $rawNameStr = (string) $rawName;
+            $canonicalRaw = $route->getDefault('_canonical_route');
+            $effectiveName = is_string($canonicalRaw) && trim($canonicalRaw) !== '' ? trim($canonicalRaw) : $rawNameStr;
+            if (!$this->isEligibleRoute($effectiveName, $route)) {
                 continue;
             }
-            $item = $this->buildItem($name, $route);
+            $routeLocale = $route->getDefault('_locale');
+            $priority = 1;
+            if (is_string($routeLocale) && $ctxLocale !== '' && $routeLocale === $ctxLocale) {
+                $priority = 5;
+            } elseif (is_string($routeLocale) && $shortCtxLocale !== '' && $routeLocale === $shortCtxLocale) {
+                $priority = 4;
+            } elseif ($effectiveName === $rawNameStr) {
+                $priority = 3;
+            }
+            if (!isset($candidatesByName[$effectiveName]) || $priority > $candidatesByName[$effectiveName]['priority']) {
+                $candidatesByName[$effectiveName] = ['route' => $route, 'priority' => $priority];
+            }
+        }
+
+        $items = [];
+        $byKey = [];
+        foreach ($candidatesByName as $rawEffectiveName => $entry) {
+            $effectiveName = (string) $rawEffectiveName;
+            $item = $this->buildItem($effectiveName, $entry['route']);
             if ($item !== null) {
                 $items[] = $item;
-                $byKey[$name] = $item;
+                $byKey[$effectiveName] = $item;
             }
         }
 
         usort($items, static fn (MenuSourceItem $a, MenuSourceItem $b): int => strcmp($a->label, $b->label));
 
+        $haystacks = [];
+        foreach ($items as $item) {
+            $haystacks[] = mb_strtolower($item->label . "\0" . $item->entityId . "\0" . $item->url, 'UTF-8');
+        }
+        $this->cachedSearchHaystacks = $haystacks;
         $this->cachedItemsByKey = $byKey;
 
         return $this->cachedItems = $items;
     }
 
+    /**
+     * @return array<string, Route>
+     */
+    private function extractAllRoutes(?RouteCollection $collection): array
+    {
+        return $collection !== null ? $collection->all() : [];
+    }
+
+    private function resolveRouteDefinition(?RouteCollection $collection, string $name): ?Route
+    {
+        if ($collection === null) {
+            return null;
+        }
+
+        $ctxLocaleRaw = $this->router->getContext()->getParameter('_locale');
+        $locale = is_string($ctxLocaleRaw) ? trim($ctxLocaleRaw) : '';
+        if ($locale !== '') {
+            $candidateLocale = $locale;
+            while ($candidateLocale !== '') {
+                $localized = $collection->get($name . '.' . $candidateLocale);
+                if ($localized instanceof Route && $localized->getDefault('_canonical_route') === $name) {
+                    return $localized;
+                }
+                $sepPos = strpos($candidateLocale, '_');
+                if ($sepPos === false) {
+                    break;
+                }
+                $candidateLocale = substr($candidateLocale, 0, $sepPos);
+            }
+        }
+
+        $direct = $collection->get($name);
+        if ($direct instanceof Route) {
+            return $direct;
+        }
+
+        $prefix = $name . '.';
+        foreach ($collection->all() as $routeName => $candidate) {
+            if (str_starts_with((string) $routeName, $prefix) && $candidate->getDefault('_canonical_route') === $name) {
+                return $candidate;
+            }
+        }
+
+        return null;
+    }
+
     private function syncRouterContext(): void
     {
-        $ctx = $this->router->getContext();
-        $params = $ctx->getParameters();
-        ksort($params);
-        $paramParts = [];
-        foreach ($params as $k => $v) {
-            $keyStr = (string) $k;
-            if ($v === null) {
-                $type = 'null';
-                $valStr = '';
-            } elseif (is_bool($v)) {
-                $type = 'bool';
-                $valStr = $v ? '1' : '0';
-            } elseif (is_int($v)) {
-                $type = 'int';
-                $valStr = (string) $v;
-            } elseif (is_float($v)) {
-                $type = 'float';
-                $valStr = (string) $v;
-            } elseif (is_string($v)) {
-                $type = 'str';
-                $valStr = $v;
-            } elseif ($v instanceof \Stringable) {
-                try {
-                    $type = 'stringable';
-                    $valStr = (string) $v;
-                } catch (\Throwable) {
-                    $type = 'obj';
-                    $valStr = get_debug_type($v) . ':' . spl_object_id($v);
-                }
-            } elseif (is_object($v)) {
-                $type = 'obj';
-                $valStr = get_debug_type($v) . ':' . spl_object_id($v);
-            } elseif (is_resource($v)) {
-                $type = 'resource';
-                $valStr = get_resource_type($v) . ':' . get_resource_id($v);
-            } else {
-                $type = get_debug_type($v);
-                try {
-                    $valStr = hash('sha256', serialize($v));
-                } catch (\Throwable) {
-                    $encoded = json_encode($this->normalizeUnserializableValue($v), \JSON_PARTIAL_OUTPUT_ON_ERROR);
-                    $valStr = hash('sha256', is_string($encoded) ? $encoded : $type);
-                }
-            }
-            $paramParts[] = sprintf('%s:%d:%s=%s:%d:%s', is_int($k) ? 'i' : 's', \strlen($keyStr), $keyStr, $type, \strlen($valStr), $valStr);
-        }
-        $fingerprint = strtolower($ctx->getScheme()) . "\0"
-            . strtolower($ctx->getHost()) . "\0"
-            . $ctx->getHttpPort() . "\0"
-            . $ctx->getHttpsPort() . "\0"
-            . $ctx->getBaseUrl() . "\0"
-            . implode(';', $paramParts);
+        $fingerprint = RouteUrlResolver::buildContextState($this->router->getContext())['key'];
 
         if ($this->cachedContextFingerprint !== $fingerprint) {
             $this->cachedItems = null;
@@ -245,32 +282,6 @@ final class RouteMenuSource implements MenuSourceInterface, ResetInterface
             $this->resolvedItemCache = [];
             $this->cachedContextFingerprint = $fingerprint;
         }
-    }
-
-    private function normalizeUnserializableValue(mixed $val, int $depth = 0): mixed
-    {
-        if ($depth >= 8) {
-            return '__max_depth__';
-        }
-        if ($val === null || is_scalar($val)) {
-            return $val;
-        }
-        if (is_array($val)) {
-            $out = [];
-            foreach ($val as $k => $item) {
-                $out[$k] = $this->normalizeUnserializableValue($item, $depth + 1);
-            }
-
-            return $out;
-        }
-        if (is_object($val)) {
-            return get_debug_type($val) . ':' . spl_object_id($val);
-        }
-        if (is_resource($val)) {
-            return 'resource:' . get_resource_id($val);
-        }
-
-        return get_debug_type($val);
     }
 
     private function matchesPatterns(string $name): bool

@@ -100,7 +100,7 @@ final class MenuBuilderType extends AbstractType
             $items = array_values($modelData);
             try {
                 // Keep MenuItemNode instances intact so jsonSerialize() preserves empty/numeric-key maps as JSON objects.
-                return json_encode($items, \JSON_UNESCAPED_UNICODE | \JSON_THROW_ON_ERROR);
+                return json_encode($items, \JSON_UNESCAPED_UNICODE | \JSON_INVALID_UTF8_SUBSTITUTE | \JSON_THROW_ON_ERROR);
             } catch (\JsonException $e) {
                 throw new TransformationFailedException('Unable to encode menu data to JSON.', 0, $e);
             }
@@ -141,7 +141,7 @@ final class MenuBuilderType extends AbstractType
         }
 
         try {
-            return json_encode($nodes, \JSON_UNESCAPED_UNICODE | \JSON_THROW_ON_ERROR);
+            return json_encode($nodes, \JSON_UNESCAPED_UNICODE | \JSON_INVALID_UTF8_SUBSTITUTE | \JSON_THROW_ON_ERROR);
         } catch (\JsonException $e) {
             throw new TransformationFailedException('Unable to serialize validated menu JSON.', 0, $e);
         }

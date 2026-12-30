@@ -22,6 +22,8 @@ use Symfony\UX\TwigComponent\Attribute\AsTwigComponent;
 #[AsTwigComponent('LiveUX:MenuBuilder', template: '@LiveUXMenuBuilder/components/menu_builder.html.twig')]
 final class MenuBuilderComponent
 {
+    private const int MAX_INITIAL_JSON_BYTES = 524288; // 512 KB
+
     public string $code = 'main';
     public ?string $name = null;
     public ?string $locale = null;
@@ -56,6 +58,9 @@ final class MenuBuilderComponent
     /** @var \WeakMap<MenuDefinition, array{svgs: array<string, string>, locked: list<string>}> */
     private \WeakMap $iconBootstrapCache;
 
+    /** @var \WeakMap<MenuDefinition, bool> */
+    private \WeakMap $persistedMenus;
+
     /**
      * @param array<string, array<string, mixed>> $extraFields
      * @param list<string>                        $customIcons
@@ -80,6 +85,7 @@ final class MenuBuilderComponent
         $this->editorItemsCache = new \WeakMap();
         $this->healthCache = new \WeakMap();
         $this->iconBootstrapCache = new \WeakMap();
+        $this->persistedMenus = new \WeakMap();
     }
 
     public function hasEditPermission(): bool
@@ -105,11 +111,10 @@ final class MenuBuilderComponent
     {
         if ($this->instanceId === null) {
             if ($this->inputId !== null && trim($this->inputId) !== '') {
-                $safeInputId = preg_replace('/[^a-zA-Z0-9_-]/', '_', trim($this->inputId)) ?? 'menu';
+                $safeInputId = substr(preg_replace('/[^a-zA-Z0-9_-]/', '_', trim($this->inputId)) ?? 'menu', 0, 128);
                 $this->instanceId = $safeInputId !== '' ? $safeInputId : 'menu';
             } else {
-                $safeCode = preg_replace('/[^a-zA-Z0-9_-]/', '_', $this->code) ?? 'menu';
-                $this->instanceId = $safeCode . '-' . bin2hex(random_bytes(4));
+                $this->instanceId = $this->resolveSafeCode() . '-' . bin2hex(random_bytes(4));
             }
         }
 
@@ -118,7 +123,13 @@ final class MenuBuilderComponent
 
     public function getEffectiveSkin(): string
     {
-        return $this->skin !== null && trim($this->skin) !== '' ? trim($this->skin) : $this->defaultSkin;
+        $candidate = $this->skin !== null && trim($this->skin) !== '' ? trim($this->skin) : trim($this->defaultSkin);
+        if (preg_match('/^[a-zA-Z0-9_-]{1,64}\z/', $candidate) === 1) {
+            return $candidate;
+        }
+        $fallback = trim($this->defaultSkin);
+
+        return preg_match('/^[a-zA-Z0-9_-]{1,64}\z/', $fallback) === 1 ? $fallback : 'modern';
     }
 
     public function getEffectiveMaxDepth(?MenuDefinition $menu = null): int
@@ -137,13 +148,14 @@ final class MenuBuilderComponent
 
     public function getMenu(): MenuDefinition
     {
+        $safeCode = $this->resolveSafeCode();
         $effectiveLocale = $this->resolveInitialLocale();
 
         if ($this->isFormMode()) {
             $items = [];
-            if ($this->initialJson !== null && trim($this->initialJson) !== '') {
+            if ($this->initialJson !== null && trim($this->initialJson) !== '' && \strlen($this->initialJson) <= self::MAX_INITIAL_JSON_BYTES) {
                 $decoded = json_decode($this->initialJson, true, 32);
-                if (is_array($decoded)) {
+                if (is_array($decoded) && array_is_list($decoded)) {
                     try {
                         $items = $this->serializer->denormalizeItems($decoded);
                     } catch (InvalidMenuTreeException) {
@@ -152,16 +164,33 @@ final class MenuBuilderComponent
                 }
             }
 
-            return new MenuDefinition(
-                code: $this->code,
-                name: $this->name ?? ucfirst(str_replace(['-', '_'], ' ', $this->code)),
+            $formMenu = new MenuDefinition(
+                code: $safeCode,
+                name: $this->name ?? ucfirst(str_replace(['-', '_'], ' ', $safeCode)),
                 items: $items,
                 maxDepth: $this->getEffectiveMaxDepth(),
                 locale: $effectiveLocale,
             );
+            $this->persistedMenus[$formMenu] = false;
+
+            return $formMenu;
         }
 
-        return $this->menuManager->getOrCreateMenu($this->code, $this->name, $this->getEffectiveMaxDepth(), $effectiveLocale);
+        $resolved = $this->menuManager->resolveEditorMenu($safeCode, $this->name, $this->getEffectiveMaxDepth(), $effectiveLocale);
+        $this->persistedMenus[$resolved['menu']] = $resolved['persisted'];
+
+        return $resolved['menu'];
+    }
+
+    public function getEditorVersion(MenuDefinition $menu): string
+    {
+        if ($this->isFormMode()) {
+            return '';
+        }
+
+        $isPersisted = $this->persistedMenus[$menu] ?? ($menu->updatedAt !== null || $menu->items !== [] || $menu->metadata !== []);
+
+        return $isPersisted ? $menu->getVersionHash() : MenuManager::UNPERSISTED_VERSION;
     }
 
     /**
@@ -180,6 +209,19 @@ final class MenuBuilderComponent
         }
 
         return $this->editorItemsCache[$menu] = ($this->menuManager->getDraftItems($menu) ?? $menu->items);
+    }
+
+    /**
+     * Bounded, UTF-8-safe normalized JSON value for disabled form-mode `<input type="hidden" disabled>`.
+     */
+    public function getDisabledInputValue(): string
+    {
+        $items = $this->getEditorItems($this->getMenu());
+
+        return json_encode(
+            $items,
+            \JSON_UNESCAPED_UNICODE | \JSON_HEX_TAG | \JSON_HEX_AMP | \JSON_INVALID_UTF8_SUBSTITUTE | \JSON_THROW_ON_ERROR,
+        );
     }
 
     public function hasDraft(MenuDefinition $menu): bool
@@ -550,12 +592,13 @@ final class MenuBuilderComponent
         $list = [];
         foreach ($source as $loc) {
             $trimmed = trim($loc);
-            if ($trimmed !== '') {
+            if ($trimmed !== '' && self::isValidLocaleToken($trimmed)) {
                 $list[] = $trimmed;
             }
         }
-        if ($list !== [] && $this->locale !== null && trim($this->locale) !== '' && !in_array(trim($this->locale), $list, true)) {
-            array_unshift($list, trim($this->locale));
+        $explicitLocale = $this->locale !== null ? trim($this->locale) : '';
+        if ($list !== [] && $explicitLocale !== '' && self::isValidLocaleToken($explicitLocale) && !in_array($explicitLocale, $list, true)) {
+            array_unshift($list, $explicitLocale);
         }
 
         return array_values(array_unique($list));
@@ -587,11 +630,21 @@ final class MenuBuilderComponent
     {
         $safe = [];
         foreach ($this->inputAttr as $rawName => $rawVal) {
-            if (!is_string($rawName) || (!is_string($rawVal) && !is_int($rawVal) && !is_float($rawVal) && !is_bool($rawVal))) {
+            if (count($safe) >= 32) {
+                break;
+            }
+            if (
+                !is_string($rawName)
+                || (!is_string($rawVal) && !is_int($rawVal) && !(is_float($rawVal) && is_finite($rawVal)) && !is_bool($rawVal))
+            ) {
                 continue;
             }
             $name = strtolower(trim($rawName));
-            if (str_starts_with($name, 'data-liveux--menu-builder-')) {
+            if (
+                $name === 'data-controller'
+                || $name === 'data-action'
+                || str_starts_with($name, 'data-liveux--menu-builder-')
+            ) {
                 continue;
             }
             if (preg_match('/^(?:data-|aria-)[a-z0-9\-]{1,58}\z/', $name) !== 1) {
@@ -603,7 +656,15 @@ final class MenuBuilderComponent
                 }
                 continue;
             }
-            $safe[$name] = (string) $rawVal;
+            $strVal = (string) $rawVal;
+            if (
+                preg_match('//u', $strVal) !== 1
+                || mb_strlen($strVal, 'UTF-8') > 512
+                || preg_match('/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/', $strVal) === 1
+            ) {
+                continue;
+            }
+            $safe[$name] = $strVal;
         }
 
         return $safe;
@@ -641,10 +702,31 @@ final class MenuBuilderComponent
         return $this->getIconBootstrap($menu)['svgs'];
     }
 
+    private function resolveSafeCode(): string
+    {
+        $trimmed = trim($this->code);
+        if (
+            preg_match('/^[a-zA-Z0-9_\-]{1,120}\z/', $trimmed) === 1
+            && preg_match('/^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])\z/i', $trimmed) !== 1
+        ) {
+            return $trimmed;
+        }
+
+        return 'main';
+    }
+
+    private static function isValidLocaleToken(string $locale): bool
+    {
+        return preg_match('/^[a-zA-Z0-9_\-]{1,16}\z/', $locale) === 1;
+    }
+
     private function resolveInitialLocale(): ?string
     {
         if ($this->locale !== null && trim($this->locale) !== '') {
-            return trim($this->locale);
+            $trimmed = trim($this->locale);
+            if (self::isValidLocaleToken($trimmed)) {
+                return $trimmed;
+            }
         }
 
         if (!$this->isFormMode()) {

@@ -6,6 +6,7 @@ namespace LiveUX\MenuBuilderBundle\Url;
 
 use LiveUX\MenuBuilderBundle\Contract\UrlResolverInterface;
 use LiveUX\MenuBuilderBundle\Model\MenuItemNode;
+use LiveUX\MenuBuilderBundle\Source\RouteMenuSource;
 use Symfony\Contracts\Service\ResetInterface;
 
 final class ChainUrlResolver
@@ -38,7 +39,7 @@ final class ChainUrlResolver
     public function reset(): void
     {
         foreach ($this->resolvers as $resolver) {
-            if ($resolver instanceof ResetInterface) {
+            if ($resolver instanceof ResetInterface && !$resolver instanceof RouteUrlResolver) {
                 $resolver->reset();
             }
         }
@@ -69,6 +70,15 @@ final class ChainUrlResolver
             if ($resolved !== null && $resolved !== '') {
                 return $resolved;
             }
+        }
+
+        if (
+            $node->type === RouteMenuSource::KEY
+            && $node->routeParams !== []
+            && $node->route === $node->entityId
+            && $this->isEntityBacked($node)
+        ) {
+            return SourceEntityUrlResolver::UNRESOLVED_SENTINEL;
         }
 
         return $node->url !== '' ? $node->url : '#';

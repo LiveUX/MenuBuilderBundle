@@ -15,7 +15,7 @@ final class TreeValidator
     private const array SAFE_EXACT_ATTRIBUTES = ['title', 'id', 'rel', 'download', 'hreflang', 'role', 'tabindex'];
     private const int DEFAULT_MAX_NODES = 500;
     private const int MAX_LABEL_LENGTH = 255;
-    private const int MAX_URL_LENGTH = 2048;
+    public const int MAX_URL_LENGTH = 2048;
     private const int MAX_CSS_CLASS_LENGTH = 255;
     private const int MAX_BADGE_LENGTH = 64;
     private const int MAX_ICON_LENGTH = 100;
@@ -64,6 +64,9 @@ final class TreeValidator
                 $selectOptions[$fieldName] = $allowed;
             }
         }
+        // Built-in mega-menu fields are rendered as <a href> and <img src>; never allow custom extra_fields config to weaken them.
+        $urlFieldRules['bannerUrl'] = $urlFieldRules['bannerUrl'] ?? true;
+        $urlFieldRules['bannerImage'] = false;
         $this->urlFieldRules = $urlFieldRules;
         $this->colorFields = $colorFields;
         $this->selectOptions = $selectOptions;
@@ -74,7 +77,7 @@ final class TreeValidator
      */
     public static function isSafeUrl(string $url, bool $allowMailtoTel = true, bool $allowFragmentOnly = true): bool
     {
-        if (preg_match('/[\x00-\x1F\x7F]/', $url) === 1) {
+        if (preg_match('//u', $url) !== 1 || preg_match('/[\x00-\x1F\x7F]/', $url) === 1) {
             return false;
         }
         $trimmed = trim($url);
@@ -88,7 +91,7 @@ final class TreeValidator
             return false;
         }
 
-        $decoded = html_entity_decode($trimmed, \ENT_QUOTES | \ENT_HTML5, 'UTF-8');
+        $decoded = self::decodeHtmlEntitiesForUrl($trimmed);
         $normalized = preg_replace('/[\x00-\x20\x7F]+/', '', $decoded) ?? $decoded;
         if (!$allowFragmentOnly && (str_starts_with($normalized, '#') || str_starts_with($normalized, '?'))) {
             return false;
@@ -135,11 +138,83 @@ final class TreeValidator
         }
 
         if ($scheme === 'http' || $scheme === 'https') {
-            return preg_match('/^https?:\/\/[^\\\\]/i', $trimmed) === 1
-                && str_starts_with(strtolower($normalized), $scheme . '://');
+            return self::isValidHttpUrl($trimmed, $decoded, $normalized, $scheme);
         }
 
         return preg_match('/^(?:mailto|tel):/i', $trimmed) === 1;
+    }
+
+    private static function isValidHttpUrl(string $trimmed, string $decoded, string $normalized, string $scheme): bool
+    {
+        if (
+            preg_match('/^https?:\/\/([^\/?#\\\\\x00-\x20\x7F<>"\'`{}|^]+)(?:[\/?#]|\z)/i', $trimmed) !== 1
+            || preg_match('/^https?:\/\/([^\/?#\\\\\x00-\x20\x7F<>"\'`{}|^]+)(?:[\/?#]|\z)/i', $decoded, $decodedMatch) !== 1
+            || preg_match('/^https?:\/\/[^\/?#\\\\]+(?:[\/?#]|\z)/i', $normalized) !== 1
+            || !str_starts_with(strtolower($normalized), $scheme . '://')
+        ) {
+            return false;
+        }
+
+        $authority = $decodedMatch[1];
+        $atPos = strrpos($authority, '@');
+        $hostPort = $atPos !== false ? substr($authority, $atPos + 1) : $authority;
+
+        return self::isValidHttpHostPort($hostPort);
+    }
+
+    private static function isValidHttpHostPort(string $hostPort): bool
+    {
+        if ($hostPort === '' || $hostPort[0] === ':') {
+            return false;
+        }
+
+        if ($hostPort[0] === '[') {
+            if (preg_match('/^\[([0-9a-fA-F:]{2,45})\](?::(\d{1,5}))?\z/', $hostPort, $ipv6Match) !== 1 || !str_contains($ipv6Match[1], ':')) {
+                return false;
+            }
+            $portStr = $ipv6Match[2] ?? '';
+
+            return $portStr === '' || ((int) $portStr >= 1 && (int) $portStr <= 65535);
+        }
+
+        if (preg_match('/^([^:\[\]]+)(?::(\d{1,5}))?\z/', $hostPort, $hostMatch) !== 1) {
+            return false;
+        }
+
+        $host = $hostMatch[1];
+        if ($host === '.' || $host === '..') {
+            return false;
+        }
+
+        $portStr = $hostMatch[2] ?? '';
+
+        return $portStr === '' || ((int) $portStr >= 1 && (int) $portStr <= 65535);
+    }
+
+    /**
+     * Decodes WHATWG HTML5 character references including arbitrary leading zeros and semicolon-less numeric entities.
+     */
+    private static function decodeHtmlEntitiesForUrl(string $raw): string
+    {
+        $numericDecoded = preg_replace_callback(
+            '/&#(?:x0*([0-9a-f]+)|0*(\d+));?/i',
+            static function (array $m): string {
+                $isHex = $m[1] !== '';
+                $digits = $isHex ? $m[1] : ($m[2] ?? '');
+                if (($isHex && \strlen($digits) > 6) || (!$isHex && \strlen($digits) > 7)) {
+                    return "\u{FFFD}";
+                }
+                $cp = $isHex ? (int) hexdec($digits) : (int) $digits;
+                if ($cp <= 0 || $cp > 0x10FFFF || ($cp >= 0xD800 && $cp <= 0xDFFF)) {
+                    return "\u{FFFD}";
+                }
+
+                return mb_chr($cp, 'UTF-8') ?: "\u{FFFD}";
+            },
+            $raw,
+        ) ?? $raw;
+
+        return html_entity_decode($numericDecoded, \ENT_QUOTES | \ENT_HTML5, 'UTF-8');
     }
 
     /**
@@ -162,15 +237,23 @@ final class TreeValidator
             preg_match('/^[a-zA-Z0-9_\-]{1,120}\z/', $code) !== 1
             || preg_match('/^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])\z/i', $code) === 1
         ) {
-            throw new InvalidMenuTreeException(sprintf('Invalid menu code "%s".', $code));
+            throw new InvalidMenuTreeException(sprintf('Invalid menu code "%s".', self::formatSafeErrorValue($code)));
         }
     }
 
     public function assertValidLocale(?string $locale): void
     {
         if ($locale !== null && $locale !== '' && preg_match('/^[a-zA-Z0-9_\-]{1,16}\z/', $locale) !== 1) {
-            throw new InvalidMenuTreeException(sprintf('Invalid menu locale "%s".', $locale));
+            throw new InvalidMenuTreeException(sprintf('Invalid menu locale "%s".', self::formatSafeErrorValue($locale)));
         }
+    }
+
+    private static function formatSafeErrorValue(string $raw): string
+    {
+        $clean = preg_match('//u', $raw) === 1 ? $raw : mb_scrub($raw, 'UTF-8');
+        $clean = preg_replace('/[\x00-\x1F\x7F]+/', ' ', $clean) ?? $clean;
+
+        return mb_strlen($clean, 'UTF-8') > 64 ? mb_substr($clean, 0, 64, 'UTF-8') . '...' : $clean;
     }
 
     /**
@@ -272,6 +355,10 @@ final class TreeValidator
         $this->assertNoControlChars($node->badge, 'badge', $node->id);
         $this->assertNoControlChars($node->route, 'route', $node->id);
         $this->assertNoControlChars($node->entityId, 'entityId', $node->id);
+        $this->assertValidUtf8($node->visibilityExpression, 'visibilityExpression', $node->id);
+        if ($node->visibilityExpression !== null && $node->visibilityExpression !== '' && preg_match('/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/', $node->visibilityExpression) === 1) {
+            throw new InvalidMenuTreeException(sprintf('Menu item "%s" visibilityExpression contains invalid control characters.', $node->id));
+        }
 
         if ($node->route !== null && $node->route !== '' && preg_match('/^[a-zA-Z0-9_.\-:]{1,128}\z/', $node->route) !== 1) {
             throw new InvalidMenuTreeException(sprintf('Invalid route name "%s" on menu item "%s".', $node->route, $node->id));
@@ -300,8 +387,16 @@ final class TreeValidator
 
     private function assertNoControlChars(?string $value, string $field, string $nodeId): void
     {
+        $this->assertValidUtf8($value, $field, $nodeId);
         if ($value !== null && $value !== '' && preg_match('/[\x00-\x1F\x7F]/', $value) === 1) {
             throw new InvalidMenuTreeException(sprintf('Menu item "%s" %s contains invalid control characters.', $nodeId, $field));
+        }
+    }
+
+    private function assertValidUtf8(?string $value, string $field, string $nodeId): void
+    {
+        if ($value !== null && $value !== '' && preg_match('//u', $value) !== 1) {
+            throw new InvalidMenuTreeException(sprintf('Menu item "%s" %s contains malformed UTF-8 characters.', $nodeId, $field));
         }
     }
 
@@ -318,14 +413,19 @@ final class TreeValidator
     private function assertSafeRouteParams(array $routeParams, string $nodeId): void
     {
         foreach ($routeParams as $paramKey => $paramVal) {
-            if (preg_match('/[\x00-\x1F\x7F]/', (string) $paramKey) === 1) {
+            $keyStr = (string) $paramKey;
+            $this->assertValidUtf8($keyStr, 'routeParams key', $nodeId);
+            if (preg_match('/[\x00-\x1F\x7F]/', $keyStr) === 1) {
                 throw new InvalidMenuTreeException(sprintf('Menu item "%s" routeParams key contains invalid control characters.', $nodeId));
             }
             if (is_float($paramVal) && !is_finite($paramVal)) {
-                throw new InvalidMenuTreeException(sprintf('Menu item "%s" routeParams.%s contains a non-finite numeric value.', $nodeId, (string) $paramKey));
+                throw new InvalidMenuTreeException(sprintf('Menu item "%s" routeParams.%s contains a non-finite numeric value.', $nodeId, $keyStr));
             }
-            if (is_string($paramVal) && preg_match('/[\x00-\x1F\x7F]/', $paramVal) === 1) {
-                throw new InvalidMenuTreeException(sprintf('Menu item "%s" routeParams.%s contains invalid control characters.', $nodeId, (string) $paramKey));
+            if (is_string($paramVal)) {
+                $this->assertValidUtf8($paramVal, 'routeParams.' . $keyStr, $nodeId);
+                if (preg_match('/[\x00-\x1F\x7F]/', $paramVal) === 1) {
+                    throw new InvalidMenuTreeException(sprintf('Menu item "%s" routeParams.%s contains invalid control characters.', $nodeId, $keyStr));
+                }
             }
         }
     }
@@ -337,14 +437,18 @@ final class TreeValidator
     {
         foreach ($extra as $extraKey => $extraVal) {
             $keyStr = (string) $extraKey;
+            $this->assertValidUtf8($keyStr, 'extra key', $nodeId);
             if (preg_match('/[\x00-\x1F\x7F]/', $keyStr) === 1) {
                 throw new InvalidMenuTreeException(sprintf('Menu item "%s" extra key contains invalid control characters.', $nodeId));
             }
             if (is_float($extraVal) && !is_finite($extraVal)) {
                 throw new InvalidMenuTreeException(sprintf('Menu item "%s" extra.%s contains a non-finite numeric value.', $nodeId, $keyStr));
             }
-            if (is_string($extraVal) && preg_match('/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/', $extraVal) === 1) {
-                throw new InvalidMenuTreeException(sprintf('Menu item "%s" extra.%s contains invalid control characters.', $nodeId, $keyStr));
+            if (is_string($extraVal)) {
+                $this->assertValidUtf8($extraVal, 'extra.' . $keyStr, $nodeId);
+                if (preg_match('/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/', $extraVal) === 1) {
+                    throw new InvalidMenuTreeException(sprintf('Menu item "%s" extra.%s contains invalid control characters.', $nodeId, $keyStr));
+                }
             }
         }
 
@@ -418,6 +522,8 @@ final class TreeValidator
                 throw new InvalidMenuTreeException(sprintf('Disallowed HTML attribute "%s" on menu item "%s".', $attrName, $nodeId));
             }
 
+            $this->assertValidUtf8($attrVal, 'attribute "' . $attrName . '"', $nodeId);
+
             if (mb_strlen($attrVal) > self::MAX_ATTRIBUTE_VALUE_LENGTH) {
                 throw new InvalidMenuTreeException(sprintf('Attribute "%s" value too long on menu item "%s".', $attrName, $nodeId));
             }
@@ -461,12 +567,19 @@ final class TreeValidator
         }
 
         $trimmed = trim($raw);
-        if (preg_match('/^(\d{4})-(\d{2})-(\d{2})(?:[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d{1,6})?)?(?:Z|[+-]\d{2}:\d{2})?)?\z/', $trimmed, $m) !== 1) {
+        if (preg_match('/^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2})(?::(\d{2})(?:\.\d{1,6})?)?(?:Z|[+-](\d{2}):(\d{2}))?)?\z/', $trimmed, $m) !== 1) {
             throw new InvalidMenuTreeException(sprintf('Invalid %s datetime format on menu item "%s".', $field, $nodeId));
         }
 
         if (!checkdate((int) $m[2], (int) $m[3], (int) $m[1])) {
             throw new InvalidMenuTreeException(sprintf('Invalid calendar date in %s on menu item "%s".', $field, $nodeId));
+        }
+
+        if (
+            (($m[4] ?? '') !== '' && ((int) $m[4] > 23 || (int) ($m[5] ?? 0) > 59 || (($m[6] ?? '') !== '' && (int) $m[6] > 59)))
+            || (($m[7] ?? '') !== '' && ((int) $m[7] > 23 || (int) ($m[8] ?? 0) > 59))
+        ) {
+            throw new InvalidMenuTreeException(sprintf('Invalid time or timezone in %s on menu item "%s".', $field, $nodeId));
         }
 
         $parseInput = ($endOfDayIfDateOnly && preg_match('/^\d{4}-\d{2}-\d{2}\z/', $trimmed) === 1)

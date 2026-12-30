@@ -244,6 +244,9 @@
     .lmb-input:focus, .lmb-select:focus {
       outline: 2px solid transparent; outline-offset: 1px; border-color: var(--lmb-primary-text, var(--lmb-primary)); box-shadow: 0 0 0 3px var(--lmb-primary-ring);
     }
+    .lmb-input.is-invalid, .lmb-input.is-invalid:focus {
+      border-color: var(--lmb-danger); box-shadow: 0 0 0 3px var(--lmb-danger-soft);
+    }
     :focus-visible:not(.lmb-input):not(.lmb-select) {
       outline: 2px solid var(--lmb-primary-text, var(--lmb-primary)); outline-offset: 2px;
     }
@@ -497,11 +500,12 @@
     .lmb-icon-choice.is-selected { background: var(--lmb-primary); border-color: var(--lmb-primary); color: var(--lmb-on-primary, #fff); }
 
     .lmb-drag-ghost {
-      position: fixed; z-index: 9999; pointer-events: none;
+      position: fixed; top: 0; left: 0; z-index: 9999; pointer-events: none;
+      will-change: transform;
       background: var(--lmb-surface); border: 1.5px solid var(--lmb-primary);
       border-radius: var(--lmb-radius); padding: 8px 14px; box-shadow: var(--lmb-shadow-drag);
       display: flex; align-items: center; gap: 8px; font-size: 13px; font-weight: 600;
-      color: var(--lmb-text); transform: rotate(1deg); max-width: 320px;
+      color: var(--lmb-text); max-width: 320px;
     }
     .lmb-empty {
       text-align: center; padding: 56px 24px; color: var(--lmb-text-muted);
@@ -627,6 +631,7 @@
       .lmb-menu-popover { left: 0; right: 0; width: 100%; }
     }
     @media (forced-colors: active) {
+      .lmb-input.is-invalid { outline: 2px dashed Highlight; outline-offset: 1px; }
       .lmb-node-card.drop-inside,
       .lmb-node-card.is-match-highlight { outline: 2px solid Highlight; }
       .lmb-node-card.drop-forbidden { outline: 2px dashed GrayText; }
@@ -748,11 +753,11 @@
             <form id="customLinkForm">
               <div style="margin-bottom:10px;">
                 <label class="lmb-label" for="customLabel">Label</label>
-                <input id="customLabel" class="lmb-input" type="text" placeholder="e.g. Summer Deals" required />
+                <input id="customLabel" class="lmb-input" type="text" maxlength="255" placeholder="e.g. Summer Deals" required />
               </div>
               <div style="margin-bottom:10px;">
                 <label class="lmb-label" for="customUrl">URL or Symfony Route</label>
-                <input id="customUrl" class="lmb-input" type="text" placeholder="/deals or https://..." value="/" required />
+                <input id="customUrl" class="lmb-input" type="text" maxlength="2048" placeholder="/deals or https://..." value="/" required />
               </div>
               <div style="margin-bottom:12px;">
                 <label class="lmb-label" for="customTarget">Target</label>
@@ -1086,7 +1091,7 @@
     };
 
     /* -------------------- Tree Helpers -------------------- */
-    const cloneTree = (t) => JSON.parse(JSON.stringify(t));
+    const cloneTree = (t) => (typeof structuredClone === 'function' ? structuredClone(t) : JSON.parse(JSON.stringify(t)));
 
     function pushHistory() {
       state.history.push(cloneTree(state.items));
@@ -1101,8 +1106,13 @@
     }
 
     function getSubtreeDepth(node) {
-      if (!node.children || node.children.length === 0) return 1;
-      return 1 + Math.max(...node.children.map(getSubtreeDepth));
+      if (!node || !Array.isArray(node.children) || node.children.length === 0) return 1;
+      let maxChild = 0;
+      for (let i = 0; i < node.children.length; i++) {
+        const d = getSubtreeDepth(node.children[i]);
+        if (d > maxChild) maxChild = d;
+      }
+      return 1 + maxChild;
     }
 
     function findNodeContext(id, list = state.items, parent = null, depth = 1) {
@@ -1259,16 +1269,17 @@
 
       listEl.innerHTML = st.items.map(it => {
         const checked = st.selected.has(it.entityId);
+        const safeEntityId = escapeAttr(it.entityId);
         return `
           <div class="lmb-entity-row ${checked ? 'is-selected' : ''}">
             <label>
-              <input type="checkbox" data-entity-id="${it.entityId}" ${checked ? 'checked' : ''} />
+              <input type="checkbox" data-entity-id="${safeEntityId}" ${checked ? 'checked' : ''} />
               <span class="lmb-entity-text">
                 <span class="lmb-entity-name" title="${escapeAttr(it.label)}">${escapeHtml(it.label)}</span>
                 <span class="lmb-entity-sub">${escapeHtml(it.subtitle)}</span>
               </span>
             </label>
-            <button class="lmb-btn lmb-btn-sm lmb-btn-ghost quick-add-entity" type="button" data-entity-id="${it.entityId}" title="Quick Add" aria-label="Quick Add ${escapeAttr(it.label)}">+</button>
+            <button class="lmb-btn lmb-btn-sm lmb-btn-ghost quick-add-entity" type="button" data-entity-id="${safeEntityId}" title="Quick Add" aria-label="Quick Add ${escapeAttr(it.label)}">+</button>
           </div>
         `;
       }).join('') + (st.hasMore ? `<button class="lmb-load-more" type="button">Load more (${(st.total - st.items.length).toLocaleString('en-US')} remaining)</button>` : '');
@@ -1335,30 +1346,31 @@
       const hasChildren = item.children && item.children.length > 0;
       const isCollapsed = state.collapsedIds.has(item.id);
       const isEditing = state.openEditorId === item.id;
-      const meta = TYPE_META[item.type] || TYPE_META.custom;
+      const meta = Object.hasOwn(TYPE_META, item.type) ? TYPE_META[item.type] : TYPE_META.custom;
       const q = state.searchQuery.trim().toLowerCase();
-      const isMatch = q && (item.label.toLowerCase().includes(q) || item.url.toLowerCase().includes(q));
+      const isMatch = q && (String(item.label ?? '').toLowerCase().includes(q) || String(item.url ?? '').toLowerCase().includes(q));
       const canOutdent = depth > 1;
       const canIndent = index > 0 && (depth + getSubtreeDepth(item)) <= state.maxDepth;
+      const safeId = escapeAttr(item.id);
 
       return `
-        <li class="lmb-tree-node" data-id="${item.id}" data-depth="${depth}">
-          <div class="lmb-node-card ${!item.visible ? 'is-hidden-item' : ''} ${isMatch ? 'is-match-highlight' : ''}" data-card-id="${item.id}">
+        <li class="lmb-tree-node" data-id="${safeId}" data-depth="${depth}">
+          <div class="lmb-node-card ${!item.visible ? 'is-hidden-item' : ''} ${isMatch ? 'is-match-highlight' : ''}" data-card-id="${safeId}">
             <div class="lmb-node-row">
-              <div class="lmb-drag-handle" data-drag-handle="${item.id}" title="Drag (pull right to nest)">
+              <div class="lmb-drag-handle" data-drag-handle="${safeId}" title="Drag (pull right to nest)">
                 <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><circle cx="9" cy="5" r="1.7"/><circle cx="15" cy="5" r="1.7"/><circle cx="9" cy="12" r="1.7"/><circle cx="15" cy="12" r="1.7"/><circle cx="9" cy="19" r="1.7"/><circle cx="15" cy="19" r="1.7"/></svg>
               </div>
 
               ${hasChildren
-                ? `<button class="lmb-collapse-btn ${isCollapsed ? 'is-collapsed' : ''}" data-action="collapse" data-id="${item.id}" type="button" aria-expanded="${isCollapsed ? 'false' : 'true'}" aria-label="Expand or collapse children" title="Expand / collapse children">
+                ? `<button class="lmb-collapse-btn ${isCollapsed ? 'is-collapsed' : ''}" data-action="collapse" data-id="${safeId}" type="button" aria-expanded="${isCollapsed ? 'false' : 'true'}" aria-label="Expand or collapse children" title="Expand / collapse children">
                      <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="m6 9 6 6 6-6"/></svg>
                    </button>`
                 : `<span class="lmb-collapse-placeholder"></span>`
               }
 
-              ${item.icon && ICONS[item.icon] ? `<span class="lmb-node-icon">${ICONS[item.icon]}</span>` : ''}
+              ${item.icon && Object.hasOwn(ICONS, item.icon) && ICONS[item.icon] ? `<span class="lmb-node-icon">${ICONS[item.icon]}</span>` : ''}
 
-              <div class="lmb-node-main" data-action="toggle-edit" data-id="${item.id}">
+              <div class="lmb-node-main" data-action="toggle-edit" data-id="${safeId}">
                 <span class="lmb-node-title">${escapeHtml(item.label)}</span>
                 ${item.badge ? `<span class="lmb-badge ${item.badgeVariant === 'promo' ? 'lmb-badge-promo' : 'lmb-badge-new'}">${escapeHtml(item.badge)}</span>` : ''}
                 ${!item.visible ? `<span class="lmb-badge-count">Hidden</span>` : ''}
@@ -1369,12 +1381,12 @@
               <span class="lmb-badge ${meta.badge}">${meta.label}</span>
 
               <div class="lmb-node-actions">
-                <button class="lmb-btn lmb-btn-icon lmb-btn-ghost lmb-quick-indent" data-action="outdent" data-id="${item.id}" type="button" aria-label="Outdent" title="Outdent (←)" ${!canOutdent ? 'disabled' : ''}>←</button>
-                <button class="lmb-btn lmb-btn-icon lmb-btn-ghost lmb-quick-indent" data-action="indent" data-id="${item.id}" type="button" aria-label="Indent as child" title="Indent as child (→)" ${!canIndent ? 'disabled' : ''}>→</button>
-                <button class="lmb-btn lmb-btn-icon lmb-btn-ghost" data-action="toggle-edit" data-id="${item.id}" type="button" aria-label="Edit item" aria-expanded="${isEditing ? 'true' : 'false'}" title="Edit">
+                <button class="lmb-btn lmb-btn-icon lmb-btn-ghost lmb-quick-indent" data-action="outdent" data-id="${safeId}" type="button" aria-label="Outdent" title="Outdent (←)" ${!canOutdent ? 'disabled' : ''}>←</button>
+                <button class="lmb-btn lmb-btn-icon lmb-btn-ghost lmb-quick-indent" data-action="indent" data-id="${safeId}" type="button" aria-label="Indent as child" title="Indent as child (→)" ${!canIndent ? 'disabled' : ''}>→</button>
+                <button class="lmb-btn lmb-btn-icon lmb-btn-ghost" data-action="toggle-edit" data-id="${safeId}" type="button" aria-label="Edit item" aria-expanded="${isEditing ? 'true' : 'false'}" title="Edit">
                   <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M17 3a2.85 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z"/></svg>
                 </button>
-                <button class="lmb-btn lmb-btn-icon lmb-btn-danger-ghost" data-action="delete" data-id="${item.id}" type="button" aria-label="Delete item" title="Delete">
+                <button class="lmb-btn lmb-btn-icon lmb-btn-danger-ghost" data-action="delete" data-id="${safeId}" type="button" aria-label="Delete item" title="Delete">
                   <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/></svg>
                 </button>
               </div>
@@ -1399,11 +1411,11 @@
           <div class="lmb-editor-grid">
             <div>
               <label class="lmb-label" for="ed-label-${eid}">Navigation Label</label>
-              <input id="ed-label-${eid}" class="lmb-input" data-field="label" value="${escapeAttr(item.label)}" />
+              <input id="ed-label-${eid}" class="lmb-input" maxlength="255" data-field="label" value="${escapeAttr(item.label)}" />
             </div>
             <div>
               <label class="lmb-label" for="ed-url-${eid}">URL / Route</label>
-              <input id="ed-url-${eid}" class="lmb-input" data-field="url" value="${escapeAttr(item.url)}" />
+              <input id="ed-url-${eid}" class="lmb-input" maxlength="2048" data-field="url" value="${escapeAttr(item.url)}" />
             </div>
             <div>
               <label class="lmb-label" for="ed-target-${eid}">Target</label>
@@ -1415,7 +1427,7 @@
             <div>
               <label class="lmb-label" for="ed-badge-${eid}">Badge (Optional) &amp; Style</label>
               <div style="display:flex; gap:6px;">
-                <input id="ed-badge-${eid}" class="lmb-input" data-field="badge" placeholder="e.g. New, 20% Off" value="${escapeAttr(item.badge || '')}" />
+                <input id="ed-badge-${eid}" class="lmb-input" maxlength="64" data-field="badge" placeholder="e.g. New, 20% Off" value="${escapeAttr(item.badge || '')}" />
                 <select class="lmb-select" style="width:110px;" aria-label="Badge Style" data-field="badgeVariant">
                   <option value="new" ${item.badgeVariant === 'new' ? 'selected' : ''}>Green</option>
                   <option value="promo" ${item.badgeVariant === 'promo' ? 'selected' : ''}>Red</option>
@@ -1436,7 +1448,7 @@
               <label class="lmb-label" for="ed-banner-${eid}">Mega Menu Promo Image (FileManager Bridge)</label>
               <div class="lmb-media-field">
                 <span class="lmb-media-thumb">${safeBanner ? `<img src="${escapeAttr(safeBanner)}" alt="" />` : '🖼'}</span>
-                <input id="ed-banner-${eid}" class="lmb-input" data-field="bannerImage" placeholder="https://... or Browse Media" value="${escapeAttr(safeBanner)}" />
+                <input id="ed-banner-${eid}" class="lmb-input" maxlength="2048" data-field="bannerImage" placeholder="https://... or Browse Media" value="${escapeAttr(safeBanner)}" />
                 <button class="lmb-btn lmb-btn-sm" type="button" data-open-fm="${eid}">Browse Media</button>
               </div>
             </div>
@@ -1447,7 +1459,7 @@
               Visible on storefront (Active)
             </label>
             <div style="display:flex; gap:6px;">
-              <button class="lmb-btn lmb-btn-sm" data-action="duplicate" data-id="${item.id}" type="button">Duplicate</button>
+              <button class="lmb-btn lmb-btn-sm" data-action="duplicate" data-id="${eid}" type="button">Duplicate</button>
               <button class="lmb-btn lmb-btn-sm lmb-btn-primary" data-action="close-edit" type="button">Done</button>
             </div>
           </div>
@@ -1465,9 +1477,25 @@
           const id = el.dataset.id;
 
           if (action === 'toggle-edit') {
+            if (state.openEditorId !== null) {
+              const invalidInEditor = root.querySelector('.lmb-node-editor .is-invalid');
+              if (invalidInEditor) {
+                invalidInEditor.focus();
+                const f = invalidInEditor.dataset?.field || '';
+                showToast(f === 'url' || f === 'bannerImage' ? 'Unsafe URL blocked' : 'Please fix invalid fields before closing');
+                return;
+              }
+            }
             state.openEditorId = state.openEditorId === id ? null : id;
             renderTree();
           } else if (action === 'close-edit') {
+            const invalidInEditor = root.querySelector('.lmb-node-editor .is-invalid');
+            if (invalidInEditor) {
+              invalidInEditor.focus();
+              const f = invalidInEditor.dataset?.field || '';
+              showToast(f === 'url' || f === 'bannerImage' ? 'Unsafe URL blocked' : 'Please fix invalid fields before closing');
+              return;
+            }
             state.openEditorId = null;
             renderTree();
           } else if (action === 'collapse') {
@@ -1489,7 +1517,7 @@
             const copy = cloneTree(ctx.node);
             const reassignIds = (n) => { n.id = uid(); (n.children || []).forEach(reassignIds); };
             reassignIds(copy);
-            copy.label += ' (Copy)';
+            copy.label = `${String(copy.label ?? '').slice(0, 248)} (Copy)`;
             ctx.list.splice(ctx.index + 1, 0, copy);
             renderTree();
             showToast('Item duplicated');
@@ -1511,7 +1539,12 @@
             const eventName = input.type === 'checkbox' || input.tagName === 'SELECT' ? 'change' : 'input';
             input.addEventListener(eventName, () => {
               const field = input.dataset.field;
-              if (field === 'label' && String(input.value || '').trim() === '') {
+              if (field === 'label' && (String(input.value ?? '').trim() === '' || /[\x00-\x1F\x7F]/.test(String(input.value ?? '')))) {
+                input.classList.add('is-invalid');
+                input.setAttribute('aria-invalid', 'true');
+                return;
+              }
+              if (field === 'badge' && /[\x00-\x1F\x7F]/.test(String(input.value ?? ''))) {
                 input.classList.add('is-invalid');
                 input.setAttribute('aria-invalid', 'true');
                 return;
@@ -1595,11 +1628,6 @@
             });
             if (eventName === 'input') {
               input.addEventListener('blur', () => {
-                if (input.classList.contains('is-invalid')) {
-                  input.value = String(ctx.node[input.dataset.field] ?? '');
-                  input.classList.remove('is-invalid');
-                  input.removeAttribute('aria-invalid');
-                }
                 lastHistoryField = null;
               });
             }
@@ -1663,11 +1691,19 @@
     function onPointerDown(e) {
       if (e.isPrimary === false || e.button !== 0 || dragState) return;
       e.preventDefault();
-      const id = e.currentTarget.dataset.dragHandle;
+      const handle = e.currentTarget;
+      const id = handle.dataset.dragHandle;
       const ctx = findNodeContext(id);
       if (!ctx) return;
 
       if (state.openEditorId !== null) {
+        const invalidInEditor = document.querySelector('.lmb-node-editor .is-invalid');
+        if (invalidInEditor) {
+          invalidInEditor.focus();
+          const f = invalidInEditor.dataset?.field || '';
+          showToast(f === 'url' || f === 'bannerImage' ? 'Unsafe URL blocked' : 'Please fix invalid fields before closing');
+          return;
+        }
         const prevOpenId = state.openEditorId;
         state.openEditorId = null;
         document.querySelector(`.lmb-node-editor`)?.remove();
@@ -1679,12 +1715,16 @@
       ghost.className = 'lmb-drag-ghost';
       ghost.innerHTML = `<span>⋮⋮</span> <span>${escapeHtml(ctx.node.label)}</span>`;
       document.body.appendChild(ghost);
+      const ghostOrigin = typeof ghost.getBoundingClientRect === 'function' ? ghost.getBoundingClientRect() : { left: 0, top: 0 };
 
       if (cardEl) cardEl.classList.add('is-dragging-source');
+      try { handle.setPointerCapture?.(e.pointerId); } catch {}
 
       dragState = {
-        id, pointerId: e.pointerId, node: ctx.node, subtreeDepth: getSubtreeDepth(ctx.node),
-        ghost, targetId: null, position: null, valid: false
+        id, pointerId: e.pointerId, handle, node: ctx.node, subtreeDepth: getSubtreeDepth(ctx.node),
+        ghost, ghostOriginX: ghostOrigin.left || 0, ghostOriginY: ghostOrigin.top || 0,
+        cards: Array.from(document.querySelectorAll('.lmb-node-card')),
+        hoveredCard: null, targetId: null, position: null, valid: false
       };
 
       moveGhost(e.clientX, e.clientY);
@@ -1698,11 +1738,17 @@
       if (!dragState) return;
       const maxX = Math.max(8, window.innerWidth - 220);
       const maxY = Math.max(8, window.innerHeight - 44);
-      dragState.ghost.style.left = Math.min(maxX, Math.max(8, x + 14)) + 'px';
-      dragState.ghost.style.top = Math.min(maxY, Math.max(8, y - 18)) + 'px';
+      const tx = Math.min(maxX, Math.max(8, x + 14)) - (dragState.ghostOriginX || 0);
+      const ty = Math.min(maxY, Math.max(8, y - 18)) - (dragState.ghostOriginY || 0);
+      dragState.ghost.style.transform = `translate3d(${tx}px, ${ty}px, 0) rotate(1deg)`;
     }
 
     function clearDropClasses() {
+      if (dragState?.hoveredCard) {
+        dragState.hoveredCard.classList.remove('drop-before', 'drop-after', 'drop-inside', 'drop-forbidden');
+        dragState.hoveredCard = null;
+        return;
+      }
       document.querySelectorAll('.lmb-node-card').forEach(c => {
         c.classList.remove('drop-before', 'drop-after', 'drop-inside', 'drop-forbidden');
       });
@@ -1713,15 +1759,25 @@
 
     function evaluateDropTarget(clientX, clientY) {
       if (!dragState) return;
-      const cards = Array.from(document.querySelectorAll('.lmb-node-card'));
+      const cards = dragState.cards || (dragState.cards = Array.from(document.querySelectorAll('.lmb-node-card')));
       let hoveredCard = null;
       let hoveredRect = null;
-      for (const card of cards) {
-        const rect = card.getBoundingClientRect();
-        if (clientY >= rect.top - 4 && clientY <= rect.bottom + 4 && clientX >= rect.left - 40 && clientX <= rect.right + 40) {
-          hoveredCard = card;
-          hoveredRect = rect;
-          break;
+      const treeRoot = document.getElementById('treeRoot');
+      if (typeof document.elementFromPoint === 'function') {
+        const directCard = document.elementFromPoint(clientX, clientY)?.closest?.('.lmb-node-card');
+        if (directCard && (!treeRoot || treeRoot.contains(directCard))) {
+          hoveredCard = directCard;
+          hoveredRect = directCard.getBoundingClientRect();
+        }
+      }
+      if (!hoveredCard) {
+        for (const card of cards) {
+          const rect = card.getBoundingClientRect();
+          if (clientY >= rect.top - 4 && clientY <= rect.bottom + 4 && clientX >= rect.left - 40 && clientX <= rect.right + 40) {
+            hoveredCard = card;
+            hoveredRect = rect;
+            break;
+          }
         }
       }
       clearDropClasses();
@@ -1736,7 +1792,7 @@
       const targetCtx = findNodeContext(targetId);
       if (!targetCtx) return;
 
-      const relY = (clientY - hoveredRect.top) / hoveredRect.height;
+      const relY = (clientY - hoveredRect.top) / Math.max(1, hoveredRect.height);
       const draggedRight = (clientX - hoveredRect.left) > 95;
 
       let pos = 'inside';
@@ -1750,6 +1806,7 @@
       dragState.targetId = targetId;
       dragState.position = pos;
       dragState.valid = allowed;
+      dragState.hoveredCard = hoveredCard;
 
       hoveredCard.classList.add(allowed ? ('drop-' + pos) : 'drop-forbidden');
     }
@@ -1760,12 +1817,12 @@
         onPointerCancel();
         return;
       }
-      moveGhost(e.clientX, e.clientY);
-      lastDragEvent = e;
+      lastDragEvent = { clientX: e.clientX, clientY: e.clientY };
       if (dragRafId !== null) return;
       dragRafId = requestAnimationFrame(() => {
         dragRafId = null;
         if (!dragState || !lastDragEvent) return;
+        moveGhost(lastDragEvent.clientX, lastDragEvent.clientY);
         evaluateDropTarget(lastDragEvent.clientX, lastDragEvent.clientY);
       });
     }
@@ -1788,6 +1845,7 @@
       window.removeEventListener('pointerup', onPointerUp);
       window.removeEventListener('pointercancel', onPointerCancelEvent);
       window.removeEventListener('blur', onPointerCancel);
+      try { dragState.handle?.releasePointerCapture?.(dragState.pointerId); } catch {}
       dragState.ghost.remove();
       clearDropClasses();
       document.querySelectorAll('.is-dragging-source').forEach(el => el.classList.remove('is-dragging-source'));
@@ -1808,6 +1866,7 @@
       window.removeEventListener('pointerup', onPointerUp);
       window.removeEventListener('pointercancel', onPointerCancelEvent);
       window.removeEventListener('blur', onPointerCancel);
+      try { dragState.handle?.releasePointerCapture?.(dragState.pointerId); } catch {}
 
       dragState.ghost.remove();
       clearDropClasses();
@@ -1920,6 +1979,7 @@
         .filter(el => el.offsetParent !== null);
     }
     function openDemoModal(modalId) {
+      onPointerCancel();
       const existingOpen = document.querySelector('.lmb-modal-backdrop.is-open');
       if (existingOpen) {
         if (existingOpen.id === modalId) return;
@@ -2015,28 +2075,70 @@
     }
 
     function escapeHtml(s) {
-      return String(s).replace(/[&<>"']/g, m => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[m]));
+      return String(s ?? '').replace(/[&<>"']/g, m => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[m]));
     }
     const escapeAttr = escapeHtml;
 
-    function isSafeUrl(raw, { allowMailtoTel = true, allowFragmentOnly = true } = {}) {
-      const trimmed = String(raw || '').trim();
-      if (trimmed === '') return true;
-      if (/[\x00-\x1F\x7F]/.test(trimmed)) return false;
-      const cleaned = trimmed.replace(/[\x00-\x20\x7F]+/g, '');
-      if (cleaned.startsWith('#')) return allowFragmentOnly;
-      if (cleaned.startsWith('?')) return allowFragmentOnly;
-      if (cleaned.startsWith('//') || cleaned.startsWith('\\') || cleaned.startsWith('/\\') || cleaned.startsWith('\\/')) return false;
-      if (cleaned.startsWith('/')) return true;
-      const firstDelim = cleaned.search(/[:/?#\\]/);
-      if (firstDelim !== -1 && cleaned[firstDelim] === ':') {
-        const scheme = cleaned.slice(0, firstDelim).toLowerCase();
-        if (scheme === 'http' || scheme === 'https') {
-          return /^https?:\/\/[^\\]/i.test(trimmed) && cleaned.toLowerCase().startsWith(scheme + '://');
+    function decodeHtmlEntitiesForUrl(str) {
+      return String(str).replace(/&(?:#0*(\d+)|#x0*([0-9a-f]+)|(colon|tab|newline|sol|bsol|num|quest|commat|period|plus|percnt|lsqb|lbrack|rsqb|rbrack|amp|quot|apos|lt|gt|grave|lcub|lbrace|rcub|rbrace|verbar|vert|hat));?/gi, (m, dec, hex, named) => {
+        if (named) {
+          if (!m.endsWith(';')) return m;
+          const map = { colon: ':', tab: '\t', newline: '\n', sol: '/', bsol: '\\', num: '#', quest: '?', commat: '@', period: '.', plus: '+', percnt: '%', lsqb: '[', lbrack: '[', rsqb: ']', rbrack: ']', amp: '&', quot: '"', apos: "'", lt: '<', gt: '>', grave: '`', lcub: '{', lbrace: '{', rcub: '}', rbrace: '}', verbar: '|', vert: '|', hat: '^' };
+          return map[named.toLowerCase()] || m;
         }
-        return allowMailtoTel && (scheme === 'mailto' || scheme === 'tel');
+        const digits = dec !== undefined ? dec : hex;
+        if ((dec !== undefined && digits.length > 7) || (hex !== undefined && digits.length > 6)) return '\uFFFD';
+        const cp = dec !== undefined ? parseInt(digits, 10) : parseInt(digits, 16);
+        if (!Number.isFinite(cp) || cp <= 0 || cp > 0x10FFFF || (cp >= 0xD800 && cp <= 0xDFFF)) return '\uFFFD';
+        return String.fromCodePoint(cp);
+      });
+    }
+
+    function isSafeUrl(raw, { allowMailtoTel = true, allowFragmentOnly = true } = {}) {
+      const rawStr = String(raw ?? '');
+      if (/[\x00-\x1F\x7F]/.test(rawStr)) return false;
+      const trimmed = rawStr.trim();
+      if (trimmed === '') return true;
+      if (trimmed.startsWith('#') || trimmed.startsWith('?')) return allowFragmentOnly;
+      const decoded = decodeHtmlEntitiesForUrl(trimmed);
+      const cleaned = decoded.replace(/[\x00-\x20\x7F]+/g, '');
+      if (cleaned.startsWith('#') || cleaned.startsWith('?')) {
+        return allowFragmentOnly && (trimmed.startsWith('#') || trimmed.startsWith('?'));
       }
-      return !cleaned.includes('\\');
+      if (cleaned.startsWith('//') || cleaned.startsWith('\\') || cleaned.startsWith('/\\') || cleaned.startsWith('\\/')) return false;
+      if (cleaned.startsWith('/')) return trimmed.startsWith('/');
+      const firstDelim = cleaned.search(/[/?#]/);
+      const prefix = firstDelim === -1 ? cleaned : cleaned.slice(0, firstDelim);
+      if (!prefix.includes(':')) {
+        const rawDelim = trimmed.search(/[/?#]/);
+        const rawPrefix = rawDelim === -1 ? trimmed : trimmed.slice(0, rawDelim);
+        return !prefix.includes('\\') && !rawPrefix.includes(':') && !rawPrefix.includes('\\');
+      }
+      const schemeMatch = prefix.match(/^([a-z][a-z0-9+.-]*):/i);
+      if (!schemeMatch) return false;
+      const scheme = schemeMatch[1].toLowerCase();
+      if (scheme === 'http' || scheme === 'https') {
+        if (!/^https?:\/\/([^/?#\\\x00-\x20\x7F<>"'`{}|^]+)(?:[/?#]|$)/i.test(trimmed) || !/^https?:\/\/[^/?#\\]+(?:[/?#]|$)/i.test(cleaned) || !cleaned.toLowerCase().startsWith(scheme + '://')) {
+          return false;
+        }
+        const decAuth = decoded.match(/^https?:\/\/([^/?#\\\x00-\x20\x7F<>"'`{}|^]+)(?:[/?#]|$)/i);
+        if (!decAuth) return false;
+        const atIdx = decAuth[1].lastIndexOf('@');
+        const hostPort = atIdx !== -1 ? decAuth[1].slice(atIdx + 1) : decAuth[1];
+        if (!hostPort || hostPort.startsWith(':')) return false;
+        if (hostPort.startsWith('[')) {
+          const v6 = hostPort.match(/^\[([0-9a-fA-F:]{2,45})\](?::(\d{1,5}))?$/);
+          if (!v6 || !v6[1].includes(':')) return false;
+          return v6[2] === undefined || (Number(v6[2]) >= 1 && Number(v6[2]) <= 65535);
+        }
+        const hm = hostPort.match(/^([^:[\]]+)(?::(\d{1,5}))?$/);
+        if (!hm || hm[1] === '.' || hm[1] === '..') return false;
+        return hm[2] === undefined || (Number(hm[2]) >= 1 && Number(hm[2]) <= 65535);
+      }
+      if (allowMailtoTel && (scheme === 'mailto' || scheme === 'tel')) {
+        return /^(?:mailto|tel):/i.test(trimmed);
+      }
+      return false;
     }
 
     function isSafeImageUrl(raw) {
@@ -2049,6 +2151,7 @@
     /* -------------------- Init Listeners -------------------- */
     document.getElementById('menuSwitcherBtn').addEventListener('click', (e) => {
       e.stopPropagation();
+      onPointerCancel();
       state.menuSwitcherOpen = !state.menuSwitcherOpen;
       const pop = document.getElementById('menuPopover');
       pop.hidden = !state.menuSwitcherOpen;
@@ -2112,6 +2215,7 @@
     });
 
     document.getElementById('newMenuBtn').addEventListener('click', () => {
+      onPointerCancel();
       closeMenuSwitcher();
       const nextNum = MENUS_STORE.size + 1;
       const code = `custom_menu_${nextNum}`;
@@ -2137,9 +2241,10 @@
 
     document.getElementById('customLinkForm').addEventListener('submit', (e) => {
       e.preventDefault();
-      const label = document.getElementById('customLabel').value.trim();
-      const url = document.getElementById('customUrl').value.trim();
-      const target = document.getElementById('customTarget').value;
+      const label = String(document.getElementById('customLabel').value || '').replace(/[\x00-\x1F\x7F]+/g, '').trim().slice(0, 255);
+      const url = String(document.getElementById('customUrl').value || '').trim().slice(0, 2048);
+      const rawTarget = document.getElementById('customTarget').value;
+      const target = ['_self', '_blank'].includes(rawTarget) ? rawTarget : '_self';
       if (!label) return;
       if (!isSafeUrl(url)) {
         showToast('Unsafe URL blocked');
@@ -2188,6 +2293,19 @@
           e.preventDefault();
           closeDemoModal(openModal);
           return;
+        }
+        const activeInvalid = document.activeElement;
+        if (activeInvalid?.classList?.contains?.('is-invalid') && activeInvalid.closest?.('.lmb-node-editor')) {
+          const ed = activeInvalid.closest('.lmb-node-editor');
+          const ctx = ed?.dataset?.editorFor ? findNodeContext(ed.dataset.editorFor) : null;
+          const f = activeInvalid.dataset?.field;
+          if (ctx && f) {
+            e.preventDefault();
+            activeInvalid.value = String(ctx.node[f] ?? '');
+            activeInvalid.classList.remove('is-invalid');
+            activeInvalid.removeAttribute('aria-invalid');
+            return;
+          }
         }
       }
       const activeOpenModal = document.querySelector('.lmb-modal-backdrop.is-open');
@@ -2241,6 +2359,13 @@
     });
 
     document.getElementById('saveBtn').addEventListener('click', () => {
+      const invalidInput = document.querySelector('.lmb-node-editor .is-invalid');
+      if (invalidInput) {
+        invalidInput.focus();
+        const field = invalidInput.dataset?.field || '';
+        showToast(field === 'url' || field === 'bannerImage' ? 'Unsafe URL blocked' : 'Please fix invalid fields before saving');
+        return;
+      }
       state.cleanSnapshotJson = JSON.stringify(state.items);
       state.dirty = false;
       updateMetaUI();

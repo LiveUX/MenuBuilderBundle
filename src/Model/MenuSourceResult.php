@@ -4,7 +4,7 @@ declare(strict_types=1);
 
 namespace LiveUX\MenuBuilderBundle\Model;
 
-final readonly class MenuSourceResult
+final readonly class MenuSourceResult implements \JsonSerializable
 {
     /**
      * @param list<MenuSourceItem> $items
@@ -25,6 +25,20 @@ final readonly class MenuSourceResult
     {
         return [
             'items' => array_map(static fn (MenuSourceItem $item): array => $item->toArray(), $this->items),
+            'page' => $this->page,
+            'limit' => $this->limit,
+            'hasMore' => $this->hasMore,
+            'total' => $this->total,
+        ];
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    public function jsonSerialize(): array
+    {
+        return [
+            'items' => $this->items,
             'page' => $this->page,
             'limit' => $this->limit,
             'hasMore' => $this->hasMore,

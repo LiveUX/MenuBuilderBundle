@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace LiveUX\MenuBuilderBundle\Source;
 
+use LiveUX\MenuBuilderBundle\Contract\CacheContextAwareMenuSourceInterface;
 use LiveUX\MenuBuilderBundle\Contract\DynamicMenuSourceInterface;
 use LiveUX\MenuBuilderBundle\Contract\HierarchicalMenuSourceInterface;
 use LiveUX\MenuBuilderBundle\Contract\MenuSourceInterface;
@@ -65,5 +66,50 @@ final class MenuSourceRegistry
             'hierarchical' => $source instanceof HierarchicalMenuSourceInterface,
             'dynamic' => $source instanceof DynamicMenuSourceInterface,
         ], $this->all());
+    }
+
+    /**
+     * Aggregates shared-cache eligibility and deterministic context keys across any registered
+     * context-sensitive menu sources (e.g. multi-tenant or permission-scoped providers).
+     *
+     * @return array{key: string, cacheable: bool}
+     */
+    public function getCacheContextState(): array
+    {
+        $parts = [];
+        $cacheable = true;
+
+        foreach ($this->sources as $sourceKey => $source) {
+            if (!$source instanceof CacheContextAwareMenuSourceInterface) {
+                continue;
+            }
+
+            try {
+                $isSourceCacheable = $source->isSharedCacheable();
+                $rawCtx = $source->getCacheContextKey();
+            } catch (\Throwable) {
+                $isSourceCacheable = false;
+                $rawCtx = '';
+            }
+
+            if (
+                !$isSourceCacheable
+                || \strlen($rawCtx) > 256
+                || preg_match('//u', $rawCtx) !== 1
+                || preg_match('/[\x00-\x1F\x7F]/', $rawCtx) === 1
+            ) {
+                $cacheable = false;
+            }
+
+            $keyStr = (string) $sourceKey;
+            $parts[] = sprintf('%d:%s=%d:%s', \strlen($keyStr), $keyStr, \strlen($rawCtx), $rawCtx);
+        }
+
+        sort($parts);
+
+        return [
+            'key' => implode(';', $parts),
+            'cacheable' => $cacheable,
+        ];
     }
 }

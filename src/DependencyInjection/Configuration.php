@@ -71,11 +71,32 @@ final class Configuration implements ConfigurationInterface
                 ->end()
             ->end();
         $iconifyPrefixesNode->defaultValue(['lucide', 'tabler', 'heroicons', 'bi']);
-        $extraChildren = $children->arrayNode('extra_fields')
-            ->normalizeKeys(false)
-            ->useAttributeAsKey('name')
-            ->arrayPrototype()
-                ->children();
+        $extraFieldsNode = $children->arrayNode('extra_fields');
+        $extraFieldsNode->normalizeKeys(false);
+        $extraFieldsNode->useAttributeAsKey('name');
+        $extraFieldsNode
+            ->validate()
+                ->ifTrue(static function (mixed $v): bool {
+                    if (!is_array($v)) {
+                        return true;
+                    }
+                    foreach (array_keys($v) as $key) {
+                        $keyStr = (string) $key;
+                        if (
+                            $keyStr === ''
+                            || mb_strlen($keyStr, 'UTF-8') > 64
+                            || in_array(strtolower($keyStr), ['__proto__', 'constructor', 'prototype'], true)
+                            || preg_match('/[\x00-\x1F\x7F]/', $keyStr) === 1
+                        ) {
+                            return true;
+                        }
+                    }
+
+                    return false;
+                })
+                ->thenInvalid('extra_fields keys must be 1..64 non-control characters and cannot use reserved prototype keys (__proto__, constructor, prototype).')
+            ->end();
+        $extraChildren = $extraFieldsNode->arrayPrototype()->children();
         $extraChildren->scalarNode('label')->isRequired()->cannotBeEmpty()->end();
         $extraChildren->enumNode('type')
             ->values(['text', 'select', 'checkbox', 'color', 'url', 'image'])
@@ -128,6 +149,53 @@ final class Configuration implements ConfigurationInterface
         $cacheEntitiesNode = $children->arrayNode('cache_invalidation_entities');
         $cacheEntitiesNode->useAttributeAsKey('entity');
         $cacheEntitiesNode->arrayPrototype()->scalarPrototype()->end();
+
+        $isInvalidTwigTemplateName = static fn (mixed $v): bool => !is_string($v)
+            || trim($v) === ''
+            || mb_strlen(trim($v), 'UTF-8') > 180
+            || !str_ends_with(strtolower(trim($v)), '.twig')
+            || str_contains($v, '..')
+            || str_contains($v, '\\')
+            || preg_match('//u', $v) !== 1
+            || preg_match('/[\x00-\x1F\x7F]/', $v) === 1;
+
+        $templatesNode = $children->arrayNode('templates');
+        $templatesNode->normalizeKeys(false);
+        $templatesNode->useAttributeAsKey('preset');
+        $templatesNode
+            ->validate()
+                ->ifTrue(static function (mixed $v): bool {
+                    if (!is_array($v)) {
+                        return true;
+                    }
+                    foreach (array_keys($v) as $presetKey) {
+                        if (preg_match('/^[a-zA-Z0-9_-]{1,64}\z/', (string) $presetKey) !== 1) {
+                            return true;
+                        }
+                    }
+
+                    return false;
+                })
+                ->thenInvalid('templates preset keys must be 1 to 64 alphanumeric, underscore, or hyphen characters.')
+            ->end();
+        $templatesNode
+            ->scalarPrototype()
+                ->validate()
+                    ->ifTrue($isInvalidTwigTemplateName)
+                    ->thenInvalid('Each templates entry must be a safe Twig template name ending with ".twig" (without "..", backslashes, or control characters).')
+                ->end()
+            ->end();
+        $templatesNode->defaultValue([]);
+
+        $allowedTemplatesNode = $children->arrayNode('allowed_templates');
+        $allowedTemplatesNode
+            ->scalarPrototype()
+                ->validate()
+                    ->ifTrue($isInvalidTwigTemplateName)
+                    ->thenInvalid('Each allowed_templates entry must be a safe Twig template name ending with ".twig" (without "..", backslashes, or control characters).')
+                ->end()
+            ->end();
+        $allowedTemplatesNode->defaultValue([]);
 
         return $treeBuilder;
     }

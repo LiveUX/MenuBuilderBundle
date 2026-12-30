@@ -90,6 +90,50 @@ final class DoctrineDbalMenuStorage implements MenuStorageInterface, ResetInterf
     }
 
     /**
+     * Loads all stored menus while omitting historical revision snapshots (`metadata['revisions']`)
+     * from SQL transfer and hydration so bulk link, icon, and media-usage scans use minimal memory.
+     *
+     * @return list<MenuDefinition>
+     */
+    public function findAllForInspection(bool $includeDraftMetadata = false): array
+    {
+        $rows = $this->runWithSchemaRetry(function () use ($includeDraftMetadata): array {
+            if (!$includeDraftMetadata) {
+                return $this->connection->fetchAllAssociative(
+                    sprintf(
+                        'SELECT id, code, locale, name, max_depth, items_json, NULL AS metadata_json, updated_at FROM %s ORDER BY name ASC',
+                        $this->tableName(),
+                    ),
+                );
+            }
+
+            return $this->connection->fetchAllAssociative(
+                sprintf(
+                    'SELECT id, code, locale, name, max_depth, items_json, CASE WHEN metadata_json LIKE :has_draft_summary OR ((metadata_json IS NULL OR metadata_json NOT LIKE :summary_prefix) AND metadata_json LIKE :draft_needle) THEN metadata_json ELSE NULL END AS metadata_json, updated_at FROM %s ORDER BY name ASC',
+                    $this->tableName(),
+                ),
+                [
+                    'has_draft_summary' => '{"_summary":%"hasDraft":true%',
+                    'summary_prefix' => '{"_summary":%',
+                    'draft_needle' => '%"draft"%',
+                ],
+            );
+        });
+
+        return array_map(function (array $row) use ($includeDraftMetadata): MenuDefinition {
+            $definition = $this->hydrateRow($row);
+            if ($includeDraftMetadata && isset($definition->metadata['revisions'])) {
+                $trimmedMeta = $definition->metadata;
+                unset($trimmedMeta['revisions']);
+
+                return $definition->withMetadata($trimmedMeta);
+            }
+
+            return $definition;
+        }, $rows);
+    }
+
+    /**
      * Fetches menus for a single code across multiple locales in one SQL query.
      *
      * @param list<string> $locales
@@ -141,12 +185,12 @@ final class DoctrineDbalMenuStorage implements MenuStorageInterface, ResetInterf
         $now = ($menu->updatedAt ?? new \DateTimeImmutable())->format(\DateTimeInterface::ATOM);
         $localeKey = $menu->locale ?? '';
         $jsonFlags = $this->jsonEncodeFlags();
-        $itemsJson = json_encode($this->serializer->normalizeItems($menu->items), $jsonFlags);
-        $metaJson = json_encode($menu->metadata, $jsonFlags);
+        $itemsJson = json_encode($menu->items, $jsonFlags);
+        $metaJson = $this->encodeMetadataJson($menu, $jsonFlags);
 
         $rowPayload = [
-            'name' => mb_substr($menu->name, 0, 180, 'UTF-8'),
-            'max_depth' => $menu->maxDepth,
+            'name' => $this->sanitizeStoredName($menu->name),
+            'max_depth' => min(10, max(1, $menu->maxDepth)),
             'items_json' => $itemsJson,
             'metadata_json' => $metaJson,
             'updated_at' => $now,
@@ -165,12 +209,12 @@ final class DoctrineDbalMenuStorage implements MenuStorageInterface, ResetInterf
         $now = ($menu->updatedAt ?? new \DateTimeImmutable())->format(\DateTimeInterface::ATOM);
         $localeKey = $menu->locale ?? '';
         $jsonFlags = $this->jsonEncodeFlags();
-        $itemsJson = json_encode($this->serializer->normalizeItems($menu->items), $jsonFlags);
-        $metaJson = json_encode($menu->metadata, $jsonFlags);
+        $itemsJson = json_encode($menu->items, $jsonFlags);
+        $metaJson = $this->encodeMetadataJson($menu, $jsonFlags);
 
         $rowPayload = [
-            'name' => mb_substr($menu->name, 0, 180, 'UTF-8'),
-            'max_depth' => $menu->maxDepth,
+            'name' => $this->sanitizeStoredName($menu->name),
+            'max_depth' => min(10, max(1, $menu->maxDepth)),
             'items_json' => $itemsJson,
             'metadata_json' => $metaJson,
             'updated_at' => $now,
@@ -220,11 +264,13 @@ final class DoctrineDbalMenuStorage implements MenuStorageInterface, ResetInterf
                 sprintf('SELECT id, code, locale FROM %s WHERE code = :code AND locale = :locale', $this->tableName()),
                 ['code' => $code, 'locale' => $expectedLocale],
             );
+            $ids = [];
             foreach ($rows as $row) {
                 if (($row['code'] ?? null) === $code && $this->normalizeRowLocale($row) === $expectedLocale && (is_int($row['id'] ?? null) || is_string($row['id'] ?? null))) {
-                    $this->connection->delete($this->tableName(), ['id' => $row['id']]);
+                    $ids[] = $row['id'];
                 }
             }
+            $this->deleteRowsByIds($ids);
         });
     }
 
@@ -237,28 +283,43 @@ final class DoctrineDbalMenuStorage implements MenuStorageInterface, ResetInterf
     }
 
     /**
-     * Lightweight published-menu check (checking localized + global fallback without fetching items_json).
+     * Lightweight published-menu check (checking localized + global fallback without fetching items_json
+     * or transferring historical revision/draft metadata payloads).
      */
     public function hasPublishedMenu(string $code, ?string $locale = null): bool
     {
         $locales = $locale !== null && $locale !== '' ? [$locale, ''] : [''];
         $rows = $this->runWithSchemaRetry(function () use ($code, $locales): array {
+            $subExpr = $this->connection->getDatabasePlatform()->getSubstringExpression('metadata_json', '1', '200');
             if (count($locales) === 1) {
                 return $this->connection->fetchAllAssociative(
                     sprintf(
-                        'SELECT code, locale, CASE WHEN metadata_json LIKE :never_published THEN metadata_json ELSE NULL END AS metadata_json FROM %s WHERE code = :code AND locale = :locale',
+                        'SELECT code, locale, %s AS meta_head, CASE WHEN (metadata_json IS NULL OR metadata_json NOT LIKE :summary_prefix) AND metadata_json LIKE :never_published THEN metadata_json ELSE NULL END AS metadata_json FROM %s WHERE code = :code AND locale = :locale',
+                        $subExpr,
                         $this->tableName(),
                     ),
-                    ['code' => $code, 'locale' => $locales[0], 'never_published' => '%"neverPublished"%'],
+                    [
+                        'code' => $code,
+                        'locale' => $locales[0],
+                        'summary_prefix' => '{"_summary":%',
+                        'never_published' => '%"neverPublished"%',
+                    ],
                 );
             }
 
             return $this->connection->fetchAllAssociative(
                 sprintf(
-                    'SELECT code, locale, CASE WHEN metadata_json LIKE :never_published THEN metadata_json ELSE NULL END AS metadata_json FROM %s WHERE code = :code AND locale IN (:loc_0, :loc_1)',
+                    'SELECT code, locale, %s AS meta_head, CASE WHEN (metadata_json IS NULL OR metadata_json NOT LIKE :summary_prefix) AND metadata_json LIKE :never_published THEN metadata_json ELSE NULL END AS metadata_json FROM %s WHERE code = :code AND locale IN (:loc_0, :loc_1)',
+                    $subExpr,
                     $this->tableName(),
                 ),
-                ['code' => $code, 'loc_0' => $locales[0], 'loc_1' => $locales[1], 'never_published' => '%"neverPublished"%'],
+                [
+                    'code' => $code,
+                    'loc_0' => $locales[0],
+                    'loc_1' => $locales[1],
+                    'summary_prefix' => '{"_summary":%',
+                    'never_published' => '%"neverPublished"%',
+                ],
             );
         });
 
@@ -266,17 +327,131 @@ final class DoctrineDbalMenuStorage implements MenuStorageInterface, ResetInterf
             if (($row['code'] ?? null) !== $code || !in_array($this->normalizeRowLocale($row), $locales, true)) {
                 continue;
             }
-            $metaRaw = $row['metadata_json'] ?? null;
-            if (!is_string($metaRaw) || !str_contains($metaRaw, '"neverPublished"')) {
-                return true;
-            }
-            $decoded = json_decode($metaRaw, true, 32);
-            if (!is_array($decoded) || ($decoded['neverPublished'] ?? false) !== true) {
+            if (!$this->isRowNeverPublished($row)) {
                 return true;
             }
         }
 
         return false;
+    }
+
+    /**
+     * Resolves the published menu record for storefront rendering in a single SQL query (including
+     * localized-to-global fallback) while omitting historical revision/draft metadata payloads.
+     */
+    public function findPublishedForRender(string $code, ?string $locale = null): ?MenuDefinition
+    {
+        $locales = $locale !== null && $locale !== '' ? [$locale, ''] : [''];
+        $rows = $this->runWithSchemaRetry(function () use ($code, $locales): array {
+            $subExpr = $this->connection->getDatabasePlatform()->getSubstringExpression('metadata_json', '1', '200');
+            if (count($locales) === 1) {
+                return $this->connection->fetchAllAssociative(
+                    sprintf(
+                        'SELECT id, code, locale, name, max_depth, items_json, %s AS meta_head, CASE WHEN (metadata_json IS NULL OR metadata_json NOT LIKE :summary_prefix) AND metadata_json LIKE :never_published THEN metadata_json ELSE NULL END AS metadata_json, updated_at FROM %s WHERE code = :code AND locale = :locale',
+                        $subExpr,
+                        $this->tableName(),
+                    ),
+                    [
+                        'code' => $code,
+                        'locale' => $locales[0],
+                        'summary_prefix' => '{"_summary":%',
+                        'never_published' => '%"neverPublished"%',
+                    ],
+                );
+            }
+
+            return $this->connection->fetchAllAssociative(
+                sprintf(
+                    'SELECT id, code, locale, name, max_depth, items_json, %s AS meta_head, CASE WHEN (metadata_json IS NULL OR metadata_json NOT LIKE :summary_prefix) AND metadata_json LIKE :never_published THEN metadata_json ELSE NULL END AS metadata_json, updated_at FROM %s WHERE code = :code AND locale IN (:loc_0, :loc_1)',
+                    $subExpr,
+                    $this->tableName(),
+                ),
+                [
+                    'code' => $code,
+                    'loc_0' => $locales[0],
+                    'loc_1' => $locales[1],
+                    'summary_prefix' => '{"_summary":%',
+                    'never_published' => '%"neverPublished"%',
+                ],
+            );
+        });
+
+        $matchedByLocale = [];
+        foreach ($rows as $row) {
+            $rowLocale = $this->normalizeRowLocale($row);
+            if (($row['code'] ?? null) !== $code || !in_array($rowLocale, $locales, true)) {
+                continue;
+            }
+            if ($this->isRowNeverPublished($row)) {
+                continue;
+            }
+            $row['metadata_json'] = null;
+            $matchedByLocale[$rowLocale] = $row;
+        }
+
+        foreach ($locales as $candidateLocale) {
+            if (isset($matchedByLocale[$candidateLocale])) {
+                return $this->hydrateRow($matchedByLocale[$candidateLocale]);
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * Evaluates whether a projected row is an unpublished draft (`neverPublished === true`)
+     * using the 200-char `_summary` header fast path with legacy `metadata_json` fallback.
+     *
+     * @param array<string, mixed> $row
+     */
+    private function isRowNeverPublished(array $row): bool
+    {
+        $fastSummary = self::extractSummaryFromMetaHead(is_string($row['meta_head'] ?? null) ? $row['meta_head'] : null);
+        if ($fastSummary !== null) {
+            return $fastSummary['neverPublished'];
+        }
+
+        $metaRaw = $row['metadata_json'] ?? null;
+        if (!is_string($metaRaw) || !str_contains($metaRaw, '"neverPublished"')) {
+            return false;
+        }
+
+        $decoded = json_decode($metaRaw, true, 32);
+
+        return is_array($decoded) && ($decoded['neverPublished'] ?? false) === true;
+    }
+
+    /**
+     * Fetches display name and maxDepth of the first persisted variant of a menu code
+     * (preferring the global variant across all SQL dialects, including Oracle where '' is NULL)
+     * without transferring or decoding items_json or metadata_json across the catalog.
+     *
+     * @return array{name: string, maxDepth: int}|null
+     */
+    public function findFirstSiblingDefaults(string $code): ?array
+    {
+        $rows = $this->runWithSchemaRetry(
+            fn (): array => $this->connection->fetchAllAssociative(
+                sprintf(
+                    "SELECT code, name, max_depth FROM %s WHERE code = :code ORDER BY CASE WHEN locale IS NULL OR locale = '' THEN 0 ELSE 1 END ASC, locale ASC",
+                    $this->tableName(),
+                ),
+                ['code' => $code],
+            ),
+        );
+
+        foreach ($rows as $row) {
+            if (($row['code'] ?? null) !== $code) {
+                continue;
+            }
+            $name = is_string($row['name'] ?? null) && $row['name'] !== '' ? $row['name'] : $code;
+            $rawDepth = $row['max_depth'] ?? 4;
+            $maxDepth = is_numeric($rawDepth) ? min(10, max(1, (int) $rawDepth)) : 4;
+
+            return ['name' => $name, 'maxDepth' => $maxDepth];
+        }
+
+        return null;
     }
 
     /**
@@ -295,7 +470,7 @@ final class DoctrineDbalMenuStorage implements MenuStorageInterface, ResetInterf
     }
 
     /**
-     * Deletes all locale variants for a menu code in a single indexed SQL query.
+     * Deletes all locale variants for a menu code using chunked bulk SQL deletes while preserving case sensitivity.
      */
     public function deleteByCode(string $code): int
     {
@@ -304,35 +479,61 @@ final class DoctrineDbalMenuStorage implements MenuStorageInterface, ResetInterf
                 sprintf('SELECT id, code FROM %s WHERE code = :code', $this->tableName()),
                 ['code' => $code],
             );
-            $deleted = 0;
+            $ids = [];
             foreach ($rows as $row) {
-                if (($row['code'] ?? null) !== $code || !isset($row['id'])) {
-                    continue;
+                if (($row['code'] ?? null) === $code && (is_int($row['id'] ?? null) || is_string($row['id'] ?? null))) {
+                    $ids[] = $row['id'];
                 }
-                $deleted += (int) $this->connection->delete($this->tableName(), ['id' => $row['id']]);
             }
 
-            return $deleted;
+            return $this->deleteRowsByIds($ids);
         });
     }
 
     /**
-     * Lightweight menu summary list avoiding MenuItemNode object hydration and skipping
-     * metadata_json decoding when no server draft is present.
+     * @param list<int|string> $ids
+     */
+    private function deleteRowsByIds(array $ids): int
+    {
+        if ($ids === []) {
+            return 0;
+        }
+
+        $deleted = 0;
+        foreach (array_chunk($ids, 200) as $chunk) {
+            $placeholders = implode(', ', array_fill(0, count($chunk), '?'));
+            $deleted += (int) $this->connection->executeStatement(
+                sprintf('DELETE FROM %s WHERE id IN (%s)', $this->tableName(), $placeholders),
+                $chunk,
+            );
+        }
+
+        return $deleted;
+    }
+
+    /**
+     * Lightweight menu summary list transferring only the 200-char `_summary` header for modern rows
+     * (zero `items_json` and zero `revisions` payload transfer), with transparent fallback for legacy rows.
      *
      * @return list<array{code: string, name: string, locale: ?string, maxDepth: int, itemCount: int, hasDraft: bool}>
      */
     public function listSummaries(): array
     {
-        $rows = $this->runWithSchemaRetry(
-            fn (): array => $this->connection->fetchAllAssociative(
+        $rows = $this->runWithSchemaRetry(function (): array {
+            $subExpr = $this->connection->getDatabasePlatform()->getSubstringExpression('metadata_json', '1', '200');
+
+            return $this->connection->fetchAllAssociative(
                 sprintf(
-                    'SELECT code, locale, name, max_depth, items_json, CASE WHEN metadata_json LIKE :draft_needle THEN metadata_json ELSE NULL END AS metadata_json FROM %s ORDER BY code ASC, locale ASC',
+                    'SELECT code, locale, name, max_depth, %s AS meta_head, CASE WHEN metadata_json IS NULL OR metadata_json NOT LIKE :summary_prefix THEN items_json ELSE NULL END AS items_json, CASE WHEN (metadata_json IS NULL OR metadata_json NOT LIKE :summary_prefix) AND metadata_json LIKE :draft_needle THEN metadata_json ELSE NULL END AS metadata_json FROM %s ORDER BY code ASC, locale ASC',
+                    $subExpr,
                     $this->tableName(),
                 ),
-                ['draft_needle' => '%"draft"%'],
-            ),
-        );
+                [
+                    'summary_prefix' => '{"_summary":%',
+                    'draft_needle' => '%"draft"%',
+                ],
+            );
+        });
 
         $list = [];
         foreach ($rows as $row) {
@@ -343,7 +544,20 @@ final class DoctrineDbalMenuStorage implements MenuStorageInterface, ResetInterf
             $name = is_string($row['name'] ?? null) ? $row['name'] : $code;
             $locale = is_string($row['locale'] ?? null) && $row['locale'] !== '' ? $row['locale'] : null;
             $rawDepth = $row['max_depth'] ?? 4;
-            $maxDepth = is_numeric($rawDepth) ? (int) $rawDepth : 4;
+            $maxDepth = is_numeric($rawDepth) ? min(10, max(1, (int) $rawDepth)) : 4;
+
+            $fastSummary = self::extractSummaryFromMetaHead(is_string($row['meta_head'] ?? null) ? $row['meta_head'] : null);
+            if ($fastSummary !== null) {
+                $list[] = [
+                    'code' => $code,
+                    'name' => $name,
+                    'locale' => $locale,
+                    'maxDepth' => $maxDepth,
+                    'itemCount' => $fastSummary['hasDraft'] ? $fastSummary['draftItemCount'] : $fastSummary['itemCount'],
+                    'hasDraft' => $fastSummary['hasDraft'],
+                ];
+                continue;
+            }
 
             $metaRaw = $row['metadata_json'] ?? null;
             $draftMeta = null;
@@ -359,8 +573,13 @@ final class DoctrineDbalMenuStorage implements MenuStorageInterface, ResetInterf
             } elseif ($draftMeta !== null && isset($draftMeta['items']) && is_array($draftMeta['items'])) {
                 $itemCount = self::countRawArrayNodes($draftMeta['items']);
             } else {
-                $decodedItems = is_string($row['items_json'] ?? null) ? json_decode($row['items_json'], true, 32) : [];
-                $itemCount = is_array($decodedItems) ? self::countRawArrayNodes($decodedItems) : 0;
+                $rawItemsJson = $row['items_json'] ?? null;
+                if (!is_string($rawItemsJson) || $rawItemsJson === '' || $rawItemsJson === '[]') {
+                    $itemCount = 0;
+                } else {
+                    $decodedItems = json_decode($rawItemsJson, true, 32);
+                    $itemCount = is_array($decodedItems) ? self::countRawArrayNodes($decodedItems) : 0;
+                }
             }
 
             $list[] = [
@@ -374,6 +593,97 @@ final class DoctrineDbalMenuStorage implements MenuStorageInterface, ResetInterf
         }
 
         return $list;
+    }
+
+    /**
+     * Prepends a fixed pure-ASCII `_summary` header and places historical `revisions` last
+     * so `listSummaries()` can project `SUBSTR(metadata_json, 1, 200)` with zero `items_json`
+     * or `revisions` payload transfer.
+     */
+    private function encodeMetadataJson(MenuDefinition $menu, int $jsonFlags): string
+    {
+        $publishedCount = self::countMenuNodes($menu->items);
+        $draftMeta = isset($menu->metadata['draft']) && is_array($menu->metadata['draft']) ? $menu->metadata['draft'] : null;
+        $draftCount = 0;
+        if ($draftMeta !== null) {
+            if (isset($draftMeta['itemCount']) && is_int($draftMeta['itemCount'])) {
+                $draftCount = max(0, $draftMeta['itemCount']);
+            } elseif (isset($draftMeta['items']) && is_array($draftMeta['items'])) {
+                $draftCount = self::countRawArrayNodes($draftMeta['items']);
+            }
+        }
+
+        $orderedMeta = [
+            '_summary' => [
+                'itemCount' => $publishedCount,
+                'hasDraft' => $draftMeta !== null,
+                'draftItemCount' => $draftCount,
+                'neverPublished' => ($menu->metadata['neverPublished'] ?? false) === true,
+            ],
+        ];
+        foreach ($menu->metadata as $metaKey => $metaVal) {
+            if ($metaKey === '_summary' || $metaKey === 'revisions') {
+                continue;
+            }
+            $orderedMeta[$metaKey] = $metaVal;
+        }
+        if (array_key_exists('revisions', $menu->metadata)) {
+            $orderedMeta['revisions'] = $menu->metadata['revisions'];
+        }
+
+        return json_encode($orderedMeta, $jsonFlags | \JSON_THROW_ON_ERROR);
+    }
+
+    /**
+     * Parses the leading pure-ASCII `_summary` object from a 200-char `SUBSTR(metadata_json, 1, 200)` projection.
+     *
+     * @return array{itemCount: int, hasDraft: bool, draftItemCount: int, neverPublished: bool}|null
+     */
+    private static function extractSummaryFromMetaHead(?string $metaHead): ?array
+    {
+        if ($metaHead === null || !str_starts_with($metaHead, '{"_summary":{')) {
+            return null;
+        }
+
+        $closePos = strpos($metaHead, '}', 13);
+        if ($closePos === false) {
+            return null;
+        }
+
+        $summaryJson = substr($metaHead, 12, $closePos - 11);
+        $decoded = json_decode($summaryJson, true, 4);
+        if (
+            !is_array($decoded)
+            || !isset($decoded['itemCount'], $decoded['hasDraft'], $decoded['draftItemCount'])
+            || !is_int($decoded['itemCount'])
+            || !is_bool($decoded['hasDraft'])
+            || !is_int($decoded['draftItemCount'])
+        ) {
+            return null;
+        }
+
+        return [
+            'itemCount' => max(0, $decoded['itemCount']),
+            'hasDraft' => $decoded['hasDraft'],
+            'draftItemCount' => max(0, $decoded['draftItemCount']),
+            'neverPublished' => ($decoded['neverPublished'] ?? false) === true,
+        ];
+    }
+
+    /**
+     * @param list<\LiveUX\MenuBuilderBundle\Model\MenuItemNode> $nodes
+     */
+    private static function countMenuNodes(array $nodes): int
+    {
+        $count = 0;
+        foreach ($nodes as $node) {
+            ++$count;
+            if ($node->children !== []) {
+                $count += self::countMenuNodes($node->children);
+            }
+        }
+
+        return $count;
     }
 
     /**
@@ -527,6 +837,7 @@ final class DoctrineDbalMenuStorage implements MenuStorageInterface, ResetInterf
     {
         $tableName = $this->tableName();
         $uniqueName = 'uniq_' . $tableName . '_code_locale';
+        $localeNameIdx = 'idx_' . $tableName . '_locale_name';
 
         if (
             class_exists(TableEditor::class)
@@ -560,6 +871,13 @@ final class DoctrineDbalMenuStorage implements MenuStorageInterface, ResetInterf
                         ->setType(IndexType::UNIQUE)
                         ->create(),
                 )
+                ->addIndex(
+                    Index::editor()
+                        ->setUnquotedName($localeNameIdx)
+                        ->setUnquotedColumnNames('locale', 'name')
+                        ->setType(IndexType::REGULAR)
+                        ->create(),
+                )
                 ->create();
 
             return $platform->getCreateTableSQL($table);
@@ -577,6 +895,7 @@ final class DoctrineDbalMenuStorage implements MenuStorageInterface, ResetInterf
         $table->addColumn('updated_at', 'string', ['length' => 32]);
         $table->setPrimaryKey(['id']);
         $table->addUniqueIndex(['code', 'locale'], $uniqueName);
+        $table->addIndex(['locale', 'name'], $localeNameIdx);
 
         return $schema->toSql($platform);
     }
@@ -729,14 +1048,22 @@ final class DoctrineDbalMenuStorage implements MenuStorageInterface, ResetInterf
         return is_string($raw) ? $raw : '';
     }
 
+    private function sanitizeStoredName(string $name): string
+    {
+        $utf8Clean = preg_match('//u', $name) === 1 ? $name : mb_scrub($name, 'UTF-8');
+        $cleaned = trim(preg_replace('/[\x00-\x1F\x7F]+/', ' ', $utf8Clean) ?? $utf8Clean);
+
+        return mb_substr($cleaned, 0, 180, 'UTF-8');
+    }
+
     private function jsonEncodeFlags(): int
     {
         // SQL Server maps Types::TEXT to non-Unicode VARCHAR(MAX); use lossless ASCII \uXXXX escapes there.
         if ($this->connection->getDatabasePlatform() instanceof SQLServerPlatform) {
-            return \JSON_THROW_ON_ERROR;
+            return \JSON_INVALID_UTF8_SUBSTITUTE | \JSON_THROW_ON_ERROR;
         }
 
-        return \JSON_UNESCAPED_UNICODE | \JSON_THROW_ON_ERROR;
+        return \JSON_UNESCAPED_UNICODE | \JSON_INVALID_UTF8_SUBSTITUTE | \JSON_THROW_ON_ERROR;
     }
 
     private function releaseSavepointSafely(string $savepoint): void
@@ -765,12 +1092,18 @@ final class DoctrineDbalMenuStorage implements MenuStorageInterface, ResetInterf
      */
     private function hydrateRow(array $row): MenuDefinition
     {
-        $decodedItems = is_string($row['items_json'] ?? null) ? json_decode($row['items_json'], true, 32) : [];
-        $decodedMeta = is_string($row['metadata_json'] ?? null) ? json_decode($row['metadata_json'], true, 32) : [];
+        $rawItemsJson = $row['items_json'] ?? null;
+        $decodedItems = is_string($rawItemsJson) && $rawItemsJson !== '' && $rawItemsJson !== '[]'
+            ? json_decode($rawItemsJson, true, 32)
+            : [];
+        $rawMetaJson = $row['metadata_json'] ?? null;
+        $decodedMeta = is_string($rawMetaJson) && $rawMetaJson !== '' && $rawMetaJson !== '{}' && $rawMetaJson !== '[]'
+            ? json_decode($rawMetaJson, true, 32)
+            : [];
         $localeVal = is_string($row['locale'] ?? null) && $row['locale'] !== '' ? $row['locale'] : null;
 
         $items = [];
-        if (is_array($decodedItems)) {
+        if ($decodedItems !== [] && is_array($decodedItems)) {
             try {
                 $items = $this->serializer->denormalizeItems(array_values($decodedItems));
             } catch (InvalidMenuTreeException) {
@@ -781,7 +1114,7 @@ final class DoctrineDbalMenuStorage implements MenuStorageInterface, ResetInterf
         $metadata = [];
         if (is_array($decodedMeta)) {
             foreach ($decodedMeta as $metaKey => $metaVal) {
-                if (is_string($metaKey)) {
+                if (is_string($metaKey) && $metaKey !== '_summary') {
                     $metadata[$metaKey] = $metaVal;
                 }
             }
@@ -800,7 +1133,7 @@ final class DoctrineDbalMenuStorage implements MenuStorageInterface, ResetInterf
             code: is_string($row['code'] ?? null) ? $row['code'] : '',
             name: is_string($row['name'] ?? null) ? $row['name'] : '',
             items: $items,
-            maxDepth: is_numeric($row['max_depth'] ?? null) ? (int) $row['max_depth'] : 4,
+            maxDepth: is_numeric($row['max_depth'] ?? null) ? min(10, max(1, (int) $row['max_depth'])) : 4,
             locale: $localeVal,
             metadata: $metadata,
             updatedAt: $updatedAt,

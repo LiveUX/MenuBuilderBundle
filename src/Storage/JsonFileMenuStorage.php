@@ -23,7 +23,7 @@ final class JsonFileMenuStorage implements MenuStorageInterface
     {
         $normalizedLocale = $locale !== null && $locale !== '' ? $locale : null;
         $normalizedDir = $this->normalizedStorageDir();
-        if (!is_dir($normalizedDir) || is_link($normalizedDir)) {
+        if (!is_dir($normalizedDir) || $this->isStorageDirSymlink()) {
             return null;
         }
 
@@ -39,7 +39,7 @@ final class JsonFileMenuStorage implements MenuStorageInterface
     public function findAll(?string $locale = null): array
     {
         $normalizedDir = $this->normalizedStorageDir();
-        if (!is_dir($normalizedDir) || is_link($normalizedDir)) {
+        if (!is_dir($normalizedDir) || $this->isStorageDirSymlink()) {
             return [];
         }
 
@@ -78,6 +78,51 @@ final class JsonFileMenuStorage implements MenuStorageInterface
         return $menus;
     }
 
+    /**
+     * Loads all stored menus while stripping historical revision snapshots (`metadata['revisions']`)
+     * before retention so bulk link, icon, and media-usage scans allocate minimal memory.
+     *
+     * @return list<MenuDefinition>
+     */
+    public function findAllForInspection(bool $includeDraftMetadata = false): array
+    {
+        $normalizedDir = $this->normalizedStorageDir();
+        if (!is_dir($normalizedDir) || $this->isStorageDirSymlink()) {
+            return [];
+        }
+
+        $menus = [];
+        try {
+            $iterator = new \DirectoryIterator($this->storageDir);
+        } catch (\UnexpectedValueException) {
+            return [];
+        }
+
+        foreach ($iterator as $entry) {
+            if ($entry->isDot() || $entry->isLink() || !$entry->isFile() || strtolower($entry->getExtension()) !== 'json') {
+                continue;
+            }
+
+            $decoded = $this->readJsonFile($entry->getPathname());
+            if ($decoded === null || !isset($decoded['code']) || !is_string($decoded['code']) || $decoded['code'] === '') {
+                continue;
+            }
+
+            if (!$includeDraftMetadata) {
+                unset($decoded['metadata']);
+            } elseif (isset($decoded['metadata']) && is_array($decoded['metadata'])) {
+                unset($decoded['metadata']['revisions']);
+            }
+
+            $menuLocale = isset($decoded['locale']) && is_string($decoded['locale']) && $decoded['locale'] !== ''
+                ? $decoded['locale']
+                : null;
+            $menus[] = $this->hydrateDefinition($decoded, $decoded['code'], $menuLocale);
+        }
+
+        return $menus;
+    }
+
     public function save(MenuDefinition $menu): void
     {
         if ($this->isStorageDirSymlink()) {
@@ -90,7 +135,7 @@ final class JsonFileMenuStorage implements MenuStorageInterface
 
         $normalizedDir = $this->normalizedStorageDir();
         clearstatcache(true, $normalizedDir);
-        if (is_link($normalizedDir)) {
+        if ($this->isStorageDirSymlink()) {
             throw new \RuntimeException(sprintf('Refusing to write into symlinked menu storage directory "%s".', $this->storageDir));
         }
 
@@ -115,28 +160,41 @@ final class JsonFileMenuStorage implements MenuStorageInterface
             }
         }
 
-        $json = json_encode($menu->toArray(), \JSON_UNESCAPED_UNICODE | \JSON_THROW_ON_ERROR);
+        $json = json_encode($this->serializeMenuPayload($menu), \JSON_UNESCAPED_UNICODE | \JSON_INVALID_UTF8_SUBSTITUTE | \JSON_THROW_ON_ERROR);
         if (\strlen($json) > self::MAX_FILE_BYTES) {
             throw new \RuntimeException(sprintf('Serialized menu "%s" exceeds the maximum allowed JSON file size (%d bytes).', $menu->code, self::MAX_FILE_BYTES));
         }
 
-        $tmpPath = $path . '.tmp.' . bin2hex(random_bytes(4));
-        $written = @file_put_contents($tmpPath, $json, \LOCK_EX);
-        if ($written === false || $written !== \strlen($json)) {
+        $tmpPath = $path . '.tmp.' . bin2hex(random_bytes(6));
+        if (!$this->writeExclusiveTempFile($tmpPath, $json)) {
             @unlink($tmpPath);
             throw new \RuntimeException(sprintf('Unable to write menu file "%s".', $path));
         }
 
-        $renamed = @rename($tmpPath, $path);
-        if (!$renamed && \DIRECTORY_SEPARATOR === '\\') {
-            for ($attempt = 0; $attempt < 5 && !$renamed; ++$attempt) {
-                usleep(10_000);
-                $renamed = @rename($tmpPath, $path);
+        try {
+            clearstatcache(true, $path);
+            if (is_link($path)) {
+                throw new \RuntimeException(sprintf('Refusing to overwrite symlinked menu file "%s".', $path));
             }
-        }
-        if (!$renamed) {
-            @unlink($tmpPath);
-            throw new \RuntimeException(sprintf('Unable to atomically save menu file "%s".', $path));
+
+            $renamed = @rename($tmpPath, $path);
+            if (!$renamed && \DIRECTORY_SEPARATOR === '\\') {
+                for ($attempt = 0; $attempt < 6 && !$renamed; ++$attempt) {
+                    usleep((1 + $attempt) * 10_000);
+                    clearstatcache(true, $path);
+                    if (is_link($path)) {
+                        throw new \RuntimeException(sprintf('Refusing to overwrite symlinked menu file "%s".', $path));
+                    }
+                    $renamed = @rename($tmpPath, $path);
+                }
+            }
+            if (!$renamed) {
+                throw new \RuntimeException(sprintf('Unable to atomically save menu file "%s".', $path));
+            }
+        } finally {
+            if (is_file($tmpPath)) {
+                @unlink($tmpPath);
+            }
         }
     }
 
@@ -155,7 +213,7 @@ final class JsonFileMenuStorage implements MenuStorageInterface
 
         $normalizedDir = $this->normalizedStorageDir();
         clearstatcache(true, $normalizedDir);
-        if (is_link($normalizedDir)) {
+        if ($this->isStorageDirSymlink()) {
             throw new \RuntimeException(sprintf('Refusing to write into symlinked menu storage directory "%s".', $this->storageDir));
         }
 
@@ -186,16 +244,15 @@ final class JsonFileMenuStorage implements MenuStorageInterface
             }
         }
 
-        $json = json_encode($menu->toArray(), \JSON_UNESCAPED_UNICODE | \JSON_THROW_ON_ERROR);
+        $json = json_encode($this->serializeMenuPayload($menu), \JSON_UNESCAPED_UNICODE | \JSON_INVALID_UTF8_SUBSTITUTE | \JSON_THROW_ON_ERROR);
         if (\strlen($json) > self::MAX_FILE_BYTES) {
             throw new \RuntimeException(sprintf('Serialized menu "%s" exceeds the maximum allowed JSON file size (%d bytes).', $menu->code, self::MAX_FILE_BYTES));
         }
 
-        // Write complete payload to a temp file first, then publish atomically without overwriting existing files
+        // Write complete payload to an O_EXCL temp file first, then publish atomically without overwriting existing files
         // so concurrent readers never see a 0-byte file and short writes never unlink another writer's file.
-        $tmpPath = $path . '.tmp.' . bin2hex(random_bytes(4));
-        $written = @file_put_contents($tmpPath, $json, \LOCK_EX);
-        if ($written === false || $written !== \strlen($json)) {
+        $tmpPath = $path . '.tmp.' . bin2hex(random_bytes(6));
+        if (!$this->writeExclusiveTempFile($tmpPath, $json)) {
             @unlink($tmpPath);
             throw new \RuntimeException(sprintf('Unable to write menu file "%s".', $path));
         }
@@ -336,6 +393,149 @@ final class JsonFileMenuStorage implements MenuStorageInterface
         return false;
     }
 
+    /**
+     * Lightweight published-menu check (including localized-to-global fallback) reading only
+     * the 2 KB `_summary` header when `neverPublished` is recorded, without hydrating `MenuItemNode` trees.
+     */
+    public function hasPublishedMenu(string $code, ?string $locale = null): bool
+    {
+        $normalizedDir = $this->normalizedStorageDir();
+        if (!is_dir($normalizedDir) || $this->isStorageDirSymlink()) {
+            return false;
+        }
+
+        $candidates = ($locale !== null && $locale !== '') ? [$locale, null] : [null];
+        foreach ($candidates as $candidateLocale) {
+            $path = $this->resolveFilePath($code, $candidateLocale);
+            $header = $this->readSummaryHeaderWithFlags($path);
+            if ($header !== null) {
+                if (!$this->matchesIdentity($header, $code, $candidateLocale)) {
+                    continue;
+                }
+                if ($header['neverPublished'] !== null) {
+                    if ($header['neverPublished'] === false) {
+                        return true;
+                    }
+                    continue;
+                }
+            }
+
+            $decoded = $this->readJsonFile($path);
+            if ($decoded === null || !$this->matchesIdentity($decoded, $code, $candidateLocale)) {
+                continue;
+            }
+            $meta = isset($decoded['metadata']) && is_array($decoded['metadata']) ? $decoded['metadata'] : [];
+            if (($meta['neverPublished'] ?? false) === true) {
+                continue;
+            }
+
+            return true;
+        }
+
+        return false;
+    }
+
+    /**
+     * Resolves the published menu record for storefront rendering (with localized-to-global fallback)
+     * while short-circuiting unpublished drafts via the 2 KB `_summary` header and discarding
+     * historical revision/draft metadata arrays before tree hydration.
+     */
+    public function findPublishedForRender(string $code, ?string $locale = null): ?MenuDefinition
+    {
+        $normalizedDir = $this->normalizedStorageDir();
+        if (!is_dir($normalizedDir) || $this->isStorageDirSymlink()) {
+            return null;
+        }
+
+        $candidates = ($locale !== null && $locale !== '') ? [$locale, null] : [null];
+        foreach ($candidates as $candidateLocale) {
+            $path = $this->resolveFilePath($code, $candidateLocale);
+            $header = $this->readSummaryHeaderWithFlags($path);
+            if ($header !== null) {
+                if (!$this->matchesIdentity($header, $code, $candidateLocale)) {
+                    continue;
+                }
+                if ($header['neverPublished'] === true) {
+                    continue;
+                }
+            }
+
+            $decoded = $this->readJsonFile($path);
+            if ($decoded === null || !$this->matchesIdentity($decoded, $code, $candidateLocale)) {
+                continue;
+            }
+            $meta = isset($decoded['metadata']) && is_array($decoded['metadata']) ? $decoded['metadata'] : [];
+            if (($meta['neverPublished'] ?? false) === true) {
+                continue;
+            }
+            unset($decoded['metadata']);
+
+            return $this->hydrateDefinition($decoded, $code, $candidateLocale);
+        }
+
+        return null;
+    }
+
+    /**
+     * Resolves display name and maxDepth of the first persisted variant of a menu code
+     * by inspecting only matching `$code.*` 2 KB `_summary` headers (with full-JSON fallback for legacy files).
+     *
+     * @return array{name: string, maxDepth: int}|null
+     */
+    public function findFirstSiblingDefaults(string $code): ?array
+    {
+        if (
+            preg_match('/^[a-zA-Z0-9_\-]{1,120}\z/', $code) !== 1
+            || preg_match('/^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])\z/i', $code) === 1
+        ) {
+            return null;
+        }
+
+        $normalizedDir = $this->normalizedStorageDir();
+        if (!is_dir($normalizedDir) || $this->isStorageDirSymlink()) {
+            return null;
+        }
+
+        $globalPath = $this->resolveFilePath($code, null);
+        $globalIdentity = $this->readIdentityRecord($globalPath);
+        if ($globalIdentity !== null && $this->matchesIdentity($globalIdentity, $code, null)) {
+            $name = $globalIdentity['name'] !== '' ? $globalIdentity['name'] : $code;
+
+            return ['name' => $name, 'maxDepth' => $globalIdentity['maxDepth']];
+        }
+
+        try {
+            $iterator = new \DirectoryIterator($this->storageDir);
+        } catch (\UnexpectedValueException) {
+            return null;
+        }
+
+        $prefix = $code . '.';
+        $matchedFiles = [];
+        foreach ($iterator as $entry) {
+            if ($entry->isDot() || $entry->isLink() || !$entry->isFile() || strtolower($entry->getExtension()) !== 'json') {
+                continue;
+            }
+            $filename = $entry->getFilename();
+            if (str_starts_with($filename, $prefix)) {
+                $matchedFiles[$filename] = $entry->getPathname();
+            }
+        }
+
+        ksort($matchedFiles);
+        foreach ($matchedFiles as $pathname) {
+            $identity = $this->readIdentityRecord($pathname);
+            if ($identity === null || $identity['code'] !== $code) {
+                continue;
+            }
+            $name = $identity['name'] !== '' ? $identity['name'] : $code;
+
+            return ['name' => $name, 'maxDepth' => $identity['maxDepth']];
+        }
+
+        return null;
+    }
+
     public function hasCode(string $code): bool
     {
         if (
@@ -351,8 +551,8 @@ final class JsonFileMenuStorage implements MenuStorageInterface
 
         $globalPath = $this->resolveFilePath($code, null);
         if (!is_link($globalPath) && is_file($globalPath)) {
-            $globalDecoded = $this->readJsonFile($globalPath);
-            if ($globalDecoded !== null && ($globalDecoded['code'] ?? null) === $code) {
+            $globalIdentity = $this->readIdentityRecord($globalPath);
+            if ($globalIdentity !== null && $globalIdentity['code'] === $code) {
                 return true;
             }
         }
@@ -372,8 +572,8 @@ final class JsonFileMenuStorage implements MenuStorageInterface
             if (!str_starts_with($filename, $prefix) || strtolower($entry->getExtension()) !== 'json') {
                 continue;
             }
-            $decoded = $this->readJsonFile($entry->getPathname());
-            if ($decoded !== null && ($decoded['code'] ?? null) === $code) {
+            $identity = $this->readIdentityRecord($entry->getPathname());
+            if ($identity !== null && $identity['code'] === $code) {
                 return true;
             }
         }
@@ -416,10 +616,10 @@ final class JsonFileMenuStorage implements MenuStorageInterface
                 continue;
             }
             $path = $entry->getPathname();
-            $decoded = $this->readJsonFile($path);
-            $matches = ($filename === $exactGlobal && ($decoded === null || ($decoded['code'] ?? null) === $code))
-                || ($decoded !== null && ($decoded['code'] ?? null) === $code)
-                || ($decoded === null && preg_match($localeFilePattern, $filename) === 1);
+            $identity = $this->readIdentityRecord($path);
+            $matches = ($filename === $exactGlobal && ($identity === null || $identity['code'] === $code))
+                || ($identity !== null && $identity['code'] === $code)
+                || ($identity === null && preg_match($localeFilePattern, $filename) === 1);
             if ($matches && @unlink($path)) {
                 ++$deleted;
             }
@@ -451,7 +651,13 @@ final class JsonFileMenuStorage implements MenuStorageInterface
             if (strtolower($entry->getExtension()) !== 'json') {
                 continue;
             }
-            $decoded = $this->readJsonFile($entry->getPathname());
+            $pathname = $entry->getPathname();
+            $header = $this->readSummaryHeader($pathname);
+            if ($header !== null) {
+                ++$count;
+                continue;
+            }
+            $decoded = $this->readJsonFile($pathname);
             if ($decoded !== null && is_string($decoded['code'] ?? null) && $decoded['code'] !== '') {
                 ++$count;
             }
@@ -461,14 +667,15 @@ final class JsonFileMenuStorage implements MenuStorageInterface
     }
 
     /**
-     * Lightweight menu summary list avoiding MenuItemNode object hydration.
+     * Lightweight menu summary list reading only the 2 KB `_summary` file header when present
+     * (avoiding multi-megabyte disk reads and full tree JSON decoding), with legacy fallback.
      *
      * @return list<array{code: string, name: string, locale: ?string, maxDepth: int, itemCount: int, hasDraft: bool}>
      */
     public function listSummaries(): array
     {
         $normalizedDir = $this->normalizedStorageDir();
-        if (!is_dir($normalizedDir) || is_link($normalizedDir)) {
+        if (!is_dir($normalizedDir) || $this->isStorageDirSymlink()) {
             return [];
         }
 
@@ -486,7 +693,13 @@ final class JsonFileMenuStorage implements MenuStorageInterface
             if (strtolower($entry->getExtension()) !== 'json') {
                 continue;
             }
-            $decoded = $this->readJsonFile($entry->getPathname());
+            $pathname = $entry->getPathname();
+            $fastSummary = $this->readSummaryHeader($pathname);
+            if ($fastSummary !== null) {
+                $list[] = $fastSummary;
+                continue;
+            }
+            $decoded = $this->readJsonFile($pathname);
             if ($decoded === null) {
                 continue;
             }
@@ -515,7 +728,7 @@ final class JsonFileMenuStorage implements MenuStorageInterface
         $locale = isset($decoded['locale']) && is_string($decoded['locale']) && $decoded['locale'] !== ''
             ? $decoded['locale']
             : null;
-        $maxDepth = isset($decoded['maxDepth']) && is_int($decoded['maxDepth']) ? $decoded['maxDepth'] : 4;
+        $maxDepth = isset($decoded['maxDepth']) && is_int($decoded['maxDepth']) ? min(10, max(1, $decoded['maxDepth'])) : 4;
 
         $metadata = isset($decoded['metadata']) && is_array($decoded['metadata']) ? $decoded['metadata'] : [];
         $draftMeta = isset($metadata['draft']) && is_array($metadata['draft']) ? $metadata['draft'] : null;
@@ -649,9 +862,252 @@ final class JsonFileMenuStorage implements MenuStorageInterface
         return $trimmed !== '' ? $trimmed : $this->storageDir;
     }
 
+    /**
+     * @return array<string, mixed>
+     */
+    private function serializeMenuPayload(MenuDefinition $menu): array
+    {
+        $draftMeta = isset($menu->metadata['draft']) && is_array($menu->metadata['draft']) ? $menu->metadata['draft'] : null;
+        if ($draftMeta !== null && isset($draftMeta['itemCount']) && is_int($draftMeta['itemCount'])) {
+            $itemCount = max(0, $draftMeta['itemCount']);
+        } elseif ($draftMeta !== null && isset($draftMeta['items']) && is_array($draftMeta['items'])) {
+            $itemCount = self::countRawArrayNodes($draftMeta['items']);
+        } else {
+            $itemCount = self::countMenuNodes($menu->items);
+        }
+
+        return [
+            '_summary' => [
+                'code' => $menu->code,
+                'name' => $menu->name,
+                'locale' => $menu->locale,
+                'maxDepth' => min(10, max(1, $menu->maxDepth)),
+                'itemCount' => $itemCount,
+                'hasDraft' => $draftMeta !== null,
+                'neverPublished' => ($menu->metadata['neverPublished'] ?? false) === true,
+            ],
+            'code' => $menu->code,
+            'name' => $menu->name,
+            'maxDepth' => $menu->maxDepth,
+            'locale' => $menu->locale,
+            'metadata' => $menu->metadata,
+            'updatedAt' => $menu->updatedAt?->format(\DateTimeInterface::ATOM),
+            'items' => $menu->items,
+        ];
+    }
+
+    /**
+     * @param list<\LiveUX\MenuBuilderBundle\Model\MenuItemNode> $nodes
+     */
+    private static function countMenuNodes(array $nodes): int
+    {
+        $count = 0;
+        foreach ($nodes as $node) {
+            ++$count;
+            if ($node->children !== []) {
+                $count += self::countMenuNodes($node->children);
+            }
+        }
+
+        return $count;
+    }
+
+    /**
+     * Reads at most 2 KB from the head of a menu JSON file and parses its leading `_summary` object
+     * without loading or decoding `items` / `revisions`.
+     *
+     * @return array{code: string, name: string, locale: ?string, maxDepth: int, itemCount: int, hasDraft: bool}|null
+     */
+    private function readSummaryHeader(string $path): ?array
+    {
+        $header = $this->readSummaryHeaderWithFlags($path);
+        if ($header === null) {
+            return null;
+        }
+        unset($header['neverPublished']);
+
+        return $header;
+    }
+
+    /**
+     * @return array{code: string, name: string, locale: ?string, maxDepth: int, itemCount: int, hasDraft: bool, neverPublished: ?bool}|null
+     */
+    private function readSummaryHeaderWithFlags(string $path): ?array
+    {
+        clearstatcache(true, $path);
+        $lstat = @lstat($path);
+        if ($lstat === false || (($lstat['mode'] & 0170000) !== 0100000) || $lstat['size'] > self::MAX_FILE_BYTES) {
+            return null;
+        }
+
+        $handle = @fopen($path, 'rb');
+        if ($handle === false) {
+            return null;
+        }
+
+        try {
+            $fstat = @fstat($handle);
+            if ($fstat === false || (($fstat['mode'] & 0170000) !== 0100000)) {
+                return null;
+            }
+            if (!flock($handle, \LOCK_SH)) {
+                return null;
+            }
+            $head = stream_get_contents($handle, 2048);
+            flock($handle, \LOCK_UN);
+        } finally {
+            fclose($handle);
+        }
+
+        if (!is_string($head) || !str_starts_with($head, '{"_summary":{')) {
+            return null;
+        }
+
+        $objSlice = self::extractBalancedJsonObject($head, 12);
+        if ($objSlice === null) {
+            return null;
+        }
+
+        $decoded = json_decode($objSlice, true, 8);
+        if (!is_array($decoded) || !is_string($decoded['code'] ?? null) || $decoded['code'] === '') {
+            return null;
+        }
+
+        $rawLocale = $decoded['locale'] ?? null;
+
+        return [
+            'code' => $decoded['code'],
+            'name' => is_string($decoded['name'] ?? null) ? $decoded['name'] : $decoded['code'],
+            'locale' => is_string($rawLocale) && $rawLocale !== '' ? $rawLocale : null,
+            'maxDepth' => isset($decoded['maxDepth']) && is_int($decoded['maxDepth']) ? min(10, max(1, $decoded['maxDepth'])) : 4,
+            'itemCount' => isset($decoded['itemCount']) && is_int($decoded['itemCount']) ? max(0, $decoded['itemCount']) : 0,
+            'hasDraft' => ($decoded['hasDraft'] ?? false) === true,
+            'neverPublished' => is_bool($decoded['neverPublished'] ?? null) ? $decoded['neverPublished'] : null,
+        ];
+    }
+
+    /**
+     * Reads exact case-sensitive identity fields (`code`, `locale`, `name`, `maxDepth`) via the 2 KB
+     * `_summary` header fast path, falling back to `readJsonFile()` only for legacy files without `_summary`.
+     *
+     * @return array{code: string, name: string, locale: ?string, maxDepth: int}|null
+     */
+    private function readIdentityRecord(string $path): ?array
+    {
+        $header = $this->readSummaryHeader($path);
+        if ($header !== null) {
+            return [
+                'code' => $header['code'],
+                'name' => $header['name'],
+                'locale' => $header['locale'],
+                'maxDepth' => $header['maxDepth'],
+            ];
+        }
+
+        $decoded = $this->readJsonFile($path);
+        if ($decoded === null || !is_string($decoded['code'] ?? null) || $decoded['code'] === '') {
+            return null;
+        }
+
+        $rawLocale = $decoded['locale'] ?? null;
+
+        return [
+            'code' => $decoded['code'],
+            'name' => is_string($decoded['name'] ?? null) ? $decoded['name'] : $decoded['code'],
+            'locale' => is_string($rawLocale) && $rawLocale !== '' ? $rawLocale : null,
+            'maxDepth' => isset($decoded['maxDepth']) && is_int($decoded['maxDepth']) ? min(10, max(1, $decoded['maxDepth'])) : 4,
+        ];
+    }
+
+    private static function extractBalancedJsonObject(string $buffer, int $startOffset): ?string
+    {
+        $len = \strlen($buffer);
+        if ($startOffset >= $len || $buffer[$startOffset] !== '{') {
+            return null;
+        }
+
+        $depth = 0;
+        $inString = false;
+        $escaped = false;
+        for ($i = $startOffset; $i < $len; ++$i) {
+            $ch = $buffer[$i];
+            if ($inString) {
+                if ($escaped) {
+                    $escaped = false;
+                } elseif ($ch === '\\') {
+                    $escaped = true;
+                } elseif ($ch === '"') {
+                    $inString = false;
+                }
+                continue;
+            }
+            if ($ch === '"') {
+                $inString = true;
+            } elseif ($ch === '{') {
+                ++$depth;
+            } elseif ($ch === '}') {
+                --$depth;
+                if ($depth === 0) {
+                    return substr($buffer, $startOffset, $i - $startOffset + 1);
+                }
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * @phpstan-impure
+     */
     private function isStorageDirSymlink(): bool
     {
-        return is_link($this->normalizedStorageDir());
+        $cursor = $this->normalizedStorageDir();
+        $hops = 0;
+        while ($cursor !== '' && $cursor !== '.' && $hops < 64) {
+            ++$hops;
+            $parent = \dirname($cursor);
+            if ($parent === $cursor) {
+                break;
+            }
+            if (!($hops > 1 && in_array($cursor, ['/var', '/tmp', '/etc', '/private'], true))) {
+                clearstatcache(true, $cursor);
+                if (is_link($cursor)) {
+                    return true;
+                }
+            }
+            $cursor = rtrim($parent, '/\\');
+        }
+
+        return false;
+    }
+
+    private function writeExclusiveTempFile(string $tmpPath, string $content): bool
+    {
+        $handle = @fopen($tmpPath, 'xb');
+        if ($handle === false) {
+            return false;
+        }
+
+        try {
+            if (!flock($handle, \LOCK_EX)) {
+                return false;
+            }
+            $total = \strlen($content);
+            $offset = 0;
+            while ($offset < $total) {
+                $chunk = fwrite($handle, substr($content, $offset));
+                if ($chunk === false || $chunk === 0) {
+                    return false;
+                }
+                $offset += $chunk;
+            }
+            fflush($handle);
+            flock($handle, \LOCK_UN);
+
+            return true;
+        } finally {
+            fclose($handle);
+        }
     }
 
     private function resolveFilePath(string $code, ?string $locale): string
@@ -709,7 +1165,7 @@ final class JsonFileMenuStorage implements MenuStorageInterface
             code: isset($data['code']) && is_string($data['code']) ? $data['code'] : $fallbackCode,
             name: isset($data['name']) && is_string($data['name']) ? $data['name'] : $fallbackCode,
             items: $items,
-            maxDepth: isset($data['maxDepth']) && is_int($data['maxDepth']) ? $data['maxDepth'] : 4,
+            maxDepth: isset($data['maxDepth']) && is_int($data['maxDepth']) ? min(10, max(1, $data['maxDepth'])) : 4,
             locale: ($fallbackLocale !== null && $fallbackLocale !== '') ? $fallbackLocale : null,
             metadata: $metadata,
             updatedAt: $updatedAt,

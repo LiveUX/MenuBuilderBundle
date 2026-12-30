@@ -69,7 +69,7 @@ final class ExportMenuCommand extends Command
             $payload['metadata'] = (object) $payload['metadata'];
         }
 
-        $json = json_encode($payload, \JSON_PRETTY_PRINT | \JSON_UNESCAPED_UNICODE | \JSON_THROW_ON_ERROR);
+        $json = json_encode($payload, \JSON_PRETTY_PRINT | \JSON_UNESCAPED_UNICODE | \JSON_INVALID_UTF8_SUBSTITUTE | \JSON_THROW_ON_ERROR);
 
         if ($outputFile !== null) {
             return $this->writeExportFile($outputFile, $json, $code, $force, $includeMetadata, $output);
@@ -88,14 +88,14 @@ final class ExportMenuCommand extends Command
         bool $restrictPermissions,
         OutputInterface $output,
     ): int {
-        if (str_contains($outputFile, "\0") || str_contains($outputFile, '://')) {
-            $output->writeln('<error>Invalid --output path (stream wrappers and NUL bytes are not allowed).</error>');
+        if (str_contains($outputFile, "\0") || str_contains($outputFile, '://') || self::hasWindowsReservedSegment($outputFile)) {
+            $output->writeln('<error>Invalid --output path (stream wrappers, reserved device names, and NUL bytes are not allowed).</error>');
 
             return Command::FAILURE;
         }
 
         $normalizedOutput = rtrim($outputFile, '/\\');
-        if ($normalizedOutput === '' || is_link($normalizedOutput)) {
+        if ($normalizedOutput === '' || self::hasSymlinkInPathHierarchy($normalizedOutput)) {
             $output->writeln(sprintf('<error>Refusing to write to symlink "%s".</error>', OutputFormatter::escape($outputFile)));
 
             return Command::FAILURE;
@@ -113,26 +113,21 @@ final class ExportMenuCommand extends Command
             return Command::FAILURE;
         }
 
-        $dir = \dirname($outputFile);
-        if (is_link($dir)) {
-            $output->writeln(sprintf('<error>Refusing to write inside symlinked directory "%s".</error>', OutputFormatter::escape($dir)));
-
-            return Command::FAILURE;
-        }
-
+        $dir = \dirname($normalizedOutput);
         if (!is_dir($dir) && !@mkdir($dir, 0755, true) && !is_dir($dir)) {
             $output->writeln(sprintf('<error>Failed to create directory "%s".</error>', OutputFormatter::escape($dir)));
 
             return Command::FAILURE;
         }
 
-        if (realpath($dir) === false) {
+        clearstatcache(true, $dir);
+        if (realpath($dir) === false || self::hasSymlinkInPathHierarchy($dir)) {
             $output->writeln(sprintf('<error>Unable to resolve output directory "%s".</error>', OutputFormatter::escape($dir)));
 
             return Command::FAILURE;
         }
 
-        $tmpPath = $outputFile . '.tmp.' . bin2hex(random_bytes(4));
+        $tmpPath = $normalizedOutput . '.tmp.' . bin2hex(random_bytes(6));
         if (!$this->writeTempFile($tmpPath, $json, $restrictPermissions)) {
             @unlink($tmpPath);
             $output->writeln(sprintf('<error>Failed to write to "%s".</error>', OutputFormatter::escape($outputFile)));
@@ -140,16 +135,8 @@ final class ExportMenuCommand extends Command
             return Command::FAILURE;
         }
 
-        $renamed = @rename($tmpPath, $outputFile);
-        if (!$renamed && \DIRECTORY_SEPARATOR === '\\') {
-            for ($attempt = 0; $attempt < 5 && !$renamed; ++$attempt) {
-                usleep(10_000);
-                $renamed = @rename($tmpPath, $outputFile);
-            }
-        }
-        if (!$renamed) {
+        if (!$this->publishTempFile($tmpPath, $normalizedOutput, $force, $outputFile, $output)) {
             @unlink($tmpPath);
-            $output->writeln(sprintf('<error>Failed to atomically save "%s".</error>', OutputFormatter::escape($outputFile)));
 
             return Command::FAILURE;
         }
@@ -159,19 +146,68 @@ final class ExportMenuCommand extends Command
         return Command::SUCCESS;
     }
 
-    private function writeTempFile(string $tmpPath, string $content, bool $restrictPermissions): bool
-    {
-        if (!$restrictPermissions) {
-            $written = @file_put_contents($tmpPath, $content, \LOCK_EX);
+    private function publishTempFile(
+        string $tmpPath,
+        string $normalizedOutput,
+        bool $force,
+        string $displayOutput,
+        OutputInterface $output,
+    ): bool {
+        clearstatcache(true, $normalizedOutput);
+        if (is_link($normalizedOutput)) {
+            $output->writeln(sprintf('<error>Refusing to write to symlink "%s".</error>', OutputFormatter::escape($displayOutput)));
 
-            return $written !== false && $written === \strlen($content);
+            return false;
+        }
+        if (is_dir($normalizedOutput)) {
+            $output->writeln(sprintf('<error>Output path "%s" is a directory.</error>', OutputFormatter::escape($displayOutput)));
+
+            return false;
         }
 
-        $previousUmask = umask(0077);
+        if (!$force) {
+            if (@link($tmpPath, $normalizedOutput)) {
+                @unlink($tmpPath);
+
+                return true;
+            }
+            clearstatcache(true, $normalizedOutput);
+            if (is_link($normalizedOutput) || file_exists($normalizedOutput)) {
+                $output->writeln(sprintf('<error>File "%s" already exists. Pass --force to overwrite.</error>', OutputFormatter::escape($displayOutput)));
+
+                return false;
+            }
+        }
+
+        $renamed = @rename($tmpPath, $normalizedOutput);
+        if (!$renamed && \DIRECTORY_SEPARATOR === '\\') {
+            for ($attempt = 0; $attempt < 6 && !$renamed; ++$attempt) {
+                usleep((1 + $attempt) * 10_000);
+                clearstatcache(true, $normalizedOutput);
+                if (is_link($normalizedOutput) || (!$force && file_exists($normalizedOutput))) {
+                    break;
+                }
+                $renamed = @rename($tmpPath, $normalizedOutput);
+            }
+        }
+        if (!$renamed) {
+            $output->writeln(sprintf('<error>Failed to atomically save "%s".</error>', OutputFormatter::escape($displayOutput)));
+
+            return false;
+        }
+
+        return true;
+    }
+
+    private function writeTempFile(string $tmpPath, string $content, bool $restrictPermissions): bool
+    {
+        $previousUmask = $restrictPermissions ? umask(0077) : null;
         try {
             $handle = @fopen($tmpPath, 'xb');
         } finally {
-            umask($previousUmask);
+            if ($previousUmask !== null) {
+                umask($previousUmask);
+            }
         }
 
         if ($handle === false) {
@@ -179,7 +215,9 @@ final class ExportMenuCommand extends Command
         }
 
         try {
-            @chmod($tmpPath, 0600);
+            if ($restrictPermissions) {
+                @chmod($tmpPath, 0600);
+            }
             if (!flock($handle, \LOCK_EX)) {
                 return false;
             }
@@ -199,5 +237,43 @@ final class ExportMenuCommand extends Command
         } finally {
             fclose($handle);
         }
+    }
+
+    public static function hasWindowsReservedSegment(string $path): bool
+    {
+        foreach (preg_split('/[\/\\\\]+/', $path) ?: [] as $segment) {
+            if ($segment === '' || $segment === '.' || $segment === '..') {
+                continue;
+            }
+            $stem = explode('.', $segment, 2)[0];
+            if (preg_match('/^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])\z/i', $stem) === 1) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    public static function hasSymlinkInPathHierarchy(string $path): bool
+    {
+        $cursor = rtrim($path, '/\\');
+        $hops = 0;
+        while ($cursor !== '' && $cursor !== '.' && $hops < 64) {
+            ++$hops;
+            $parent = \dirname($cursor);
+            if ($parent === $cursor) {
+                break;
+            }
+            // Skip standard macOS top-level POSIX root directory aliases (/var -> private/var, /tmp -> private/tmp, /etc -> private/etc) when walking ancestor directories.
+            if (!($hops > 1 && in_array($cursor, ['/var', '/tmp', '/etc', '/private'], true))) {
+                clearstatcache(true, $cursor);
+                if (is_link($cursor)) {
+                    return true;
+                }
+            }
+            $cursor = rtrim($parent, '/\\');
+        }
+
+        return false;
     }
 }

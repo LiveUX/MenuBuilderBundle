@@ -125,6 +125,22 @@ final class TreeValidatorTest extends TestCase
         $this->addToAssertionCount(1);
     }
 
+    public function testRejectsOutOfRangeScheduleTimeAndTimezoneComponents(): void
+    {
+        foreach (['2026-06-01T12:00:60', '2026-06-01T24:00', '2026-06-01T12:00+24:00', '2026-06-01T12:00+01:60'] as $index => $date) {
+            $exception = null;
+            try {
+                $this->validator->validate([
+                    new MenuItemNode(id: 'scheduled' . $index, type: 'custom', label: 'Scheduled', url: '/', visibleFrom: $date),
+                ]);
+            } catch (InvalidMenuTreeException $caught) {
+                $exception = $caught;
+            }
+
+            self::assertInstanceOf(InvalidMenuTreeException::class, $exception, sprintf('Expected invalid schedule value "%s" to fail validation.', $date));
+        }
+    }
+
     public function testRejectsExceedingMaxNodeCount(): void
     {
         $strictValidator = new TreeValidator(maxNodes: 2);

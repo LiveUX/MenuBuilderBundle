@@ -13,14 +13,14 @@
   <a href="https://packagist.org/packages/liveux/menu-builder-bundle"><img src="https://img.shields.io/packagist/dt/liveux/menu-builder-bundle?style=for-the-badge&logo=packagist&logoColor=white&label=Installs&color=6366F1" alt="Packagist Installs"></a>
   <a href="https://github.com/LiveUX/MenuBuilderBundle/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/LiveUX/MenuBuilderBundle/ci.yml?style=for-the-badge&logo=githubactions&logoColor=white&label=CI" alt="CI Status"></a>
   <a href="https://github.com/LiveUX/MenuBuilderBundle/blob/main/docs/README.md"><img src="https://img.shields.io/badge/Docs-Beginner_Guide-0EA5E9?style=for-the-badge&logo=readthedocs&logoColor=white" alt="Documentation"></a>
-  <a href="https://symfony.com"><img src="https://img.shields.io/badge/Symfony-6.4%20|%207.2%2B%20|%208.x-000000?style=for-the-badge&logo=symfony" alt="Symfony 6.4 | 7.2+ | 8.x"></a>
+  <a href="https://symfony.com"><img src="https://img.shields.io/badge/Symfony-6.4%20|%207.4%2B%20|%208.x-000000?style=for-the-badge&logo=symfony" alt="Symfony 6.4 | 7.4+ | 8.x"></a>
   <a href="https://www.php.net"><img src="https://img.shields.io/badge/PHP-8.3%2B-777BB4?style=for-the-badge&logo=php&logoColor=white" alt="PHP 8.3+"></a>
   <a href="https://github.com/LiveUX/MenuBuilderBundle/blob/main/LICENSE"><img src="https://img.shields.io/badge/License-MIT-10B981?style=for-the-badge" alt="MIT License"></a>
 </p>
 
 # LiveUX MenuBuilderBundle
 
-A modern, zero-dependency **Visual Drag & Drop Menu Studio** for **Symfony 6.4 LTS, 7.2+ & 8.x** — built with Symfony UX Stimulus, TwigComponent, and AssetMapper.
+A modern, zero-dependency **Visual Drag & Drop Menu Studio** for **Symfony 6.4 LTS, 7.4 LTS & 8.x** — built with Symfony UX Stimulus, TwigComponent, and AssetMapper.
 
 > **Try it in your browser (zero backend):** [Open the Interactive Playground](https://liveux.github.io/MenuBuilderBundle/) · **Watch in Full HD:** [YouTube 1080p Walkthrough](https://youtu.be/X_r9l-xWM7k)
 

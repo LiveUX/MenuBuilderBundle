@@ -86,7 +86,10 @@ final readonly class LiveUXKnpMenuProvider implements MenuProviderInterface
             $code = $name;
         }
 
-        if (preg_match('/^[a-zA-Z0-9_\-]{1,120}\z/', $code) !== 1) {
+        if (
+            preg_match('/^[a-zA-Z0-9_\-]{1,120}\z/', $code) !== 1
+            || preg_match('/^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])\z/i', $code) === 1
+        ) {
             return null;
         }
 

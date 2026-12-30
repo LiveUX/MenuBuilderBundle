@@ -4,7 +4,7 @@ declare(strict_types=1);
 
 namespace LiveUX\MenuBuilderBundle\Model;
 
-final readonly class MenuSourceItem
+final readonly class MenuSourceItem implements \JsonSerializable
 {
     /**
      * @param array<string, mixed> $routeParams
@@ -38,6 +38,26 @@ final readonly class MenuSourceItem
             'icon' => $this->icon,
             'badge' => $this->badge,
             'metadata' => $this->metadata,
+        ];
+    }
+
+    /**
+     * Ensures associative map fields (`routeParams`, `metadata`) always serialize as JSON objects (`{}`).
+     *
+     * @return array<string, mixed>
+     */
+    public function jsonSerialize(): array
+    {
+        return [
+            'entityId' => $this->entityId,
+            'label' => $this->label,
+            'url' => $this->url,
+            'subtitle' => $this->subtitle,
+            'route' => $this->route,
+            'routeParams' => (object) $this->routeParams,
+            'icon' => $this->icon,
+            'badge' => $this->badge,
+            'metadata' => (object) $this->metadata,
         ];
     }
 }

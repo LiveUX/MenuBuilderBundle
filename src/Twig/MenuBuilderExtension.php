@@ -37,6 +37,8 @@ final class MenuBuilderExtension extends AbstractExtension implements ResetInter
 
     /**
      * @var array{
+     *     requestUri: string,
+     *     pathInfo: string,
      *     normPath: string,
      *     decodedPath: string,
      *     host: string,
@@ -48,12 +50,47 @@ final class MenuBuilderExtension extends AbstractExtension implements ResetInter
      */
     private ?array $activeRequestSnapshot = null;
 
+    /** @var array<string, string> */
+    private readonly array $presetTemplates;
+
+    /** @var array<string, true> */
+    private readonly array $allowedTemplateSet;
+
+    /**
+     * @param array<string, string> $customTemplates
+     * @param list<string>          $allowedTemplates
+     */
     public function __construct(
         private readonly MenuManager $menuManager,
         private readonly RequestStack $requestStack,
         private readonly ?IconProviderInterface $iconProvider = null,
+        array $customTemplates = [],
+        array $allowedTemplates = [],
     ) {
         $this->activeCheckCache = new \WeakMap();
+
+        $presets = self::PRESET_TEMPLATES;
+        $allowlist = [];
+        foreach (self::PRESET_TEMPLATES as $builtInTemplate) {
+            $allowlist[$builtInTemplate] = true;
+        }
+        foreach ($customTemplates as $rawPreset => $rawTemplate) {
+            $presetKey = trim((string) $rawPreset);
+            $safeTemplate = self::sanitizeConfiguredTemplateName($rawTemplate);
+            if ($safeTemplate !== null && preg_match('/^[a-zA-Z0-9_-]{1,64}\z/', $presetKey) === 1) {
+                $presets[$presetKey] = $safeTemplate;
+                $allowlist[$safeTemplate] = true;
+            }
+        }
+        foreach ($allowedTemplates as $rawAllowed) {
+            $safeAllowed = self::sanitizeConfiguredTemplateName($rawAllowed);
+            if ($safeAllowed !== null) {
+                $allowlist[$safeAllowed] = true;
+            }
+        }
+
+        $this->presetTemplates = $presets;
+        $this->allowedTemplateSet = $allowlist;
     }
 
     public function reset(): void
@@ -75,7 +112,18 @@ final class MenuBuilderExtension extends AbstractExtension implements ResetInter
             new TwigFunction('liveux_menu_etag', [$this, 'getMenuEtag']),
             new TwigFunction('liveux_menu_icon', [$this, 'renderIcon'], ['is_safe' => ['html']]),
             new TwigFunction('liveux_menu_badge_style', [$this, 'getBadgeStyle']),
+            new TwigFunction('liveux_menu_is_safe_url', [$this, 'isSafeMenuUrl']),
         ];
+    }
+
+    public function isSafeMenuUrl(?string $url, bool $allowMailtoTel = true, bool $allowFragmentOnly = true): bool
+    {
+        if ($url === null) {
+            return false;
+        }
+        $trimmed = trim($url);
+
+        return $trimmed !== '' && TreeValidator::isSafeUrl($url, $allowMailtoTel, $allowFragmentOnly);
     }
 
     public function getBadgeStyle(MenuItemNode $item): string
@@ -218,15 +266,26 @@ final class MenuBuilderExtension extends AbstractExtension implements ResetInter
             return $this->menuManager->getRenderableItems($code, $resolvedLocale);
         }
 
-        if ($request !== $this->activeCacheRequest) {
+        $this->syncActiveRequest($request);
+        if (
+            $this->activeRequestSnapshot !== null
+            && (
+                $this->activeRequestSnapshot['requestUri'] !== $request->getRequestUri()
+                || $this->activeRequestSnapshot['pathInfo'] !== $request->getPathInfo()
+                || $this->activeRequestSnapshot['queryParams'] !== $request->query->all()
+            )
+        ) {
             $this->requestMenuCache = [];
             $this->activeCheckCache = new \WeakMap();
-            $this->activeCacheRequest = $request;
+            $this->activeRequestSnapshot = null;
         }
 
         $cacheKey = $code
             . "\0" . ($resolvedLocale ?? '*')
             . "\0" . $request->getLocale()
+            . "\0" . $this->resolveSafeRequestHost($request)
+            . "\0" . $request->getRequestUri()
+            . "\0" . $request->getPathInfo()
             . "\0" . $this->menuManager->getRuntimeVersion()
             . "\0" . $this->menuManager->getSecurityCacheContextKey()
             . "\0" . $this->menuManager->getUrlCacheContextKey();
@@ -248,9 +307,15 @@ final class MenuBuilderExtension extends AbstractExtension implements ResetInter
         $fallbackToRequestLocale = !$hasExplicitLocale;
 
         $preset = isset($options['preset']) && is_string($options['preset']) ? $options['preset'] : 'navbar';
-        $template = isset($options['template']) && is_string($options['template']) && trim($options['template']) !== ''
-            ? trim($options['template'])
-            : (self::PRESET_TEMPLATES[$preset] ?? self::PRESET_TEMPLATES['navbar']);
+        if (isset($options['template']) && is_string($options['template']) && trim($options['template']) !== '') {
+            $candidateTemplate = trim($options['template']);
+            if (!isset($this->allowedTemplateSet[$candidateTemplate])) {
+                throw new \InvalidArgumentException(sprintf('Template "%s" is not allowlisted for liveux_menu(). Register it under "liveux_menu_builder.templates" or "liveux_menu_builder.allowed_templates".', self::formatSafeTemplateErrorName($candidateTemplate)));
+            }
+            $template = $candidateTemplate;
+        } else {
+            $template = $this->presetTemplates[$preset] ?? self::PRESET_TEMPLATES['navbar'];
+        }
 
         $items = $this->getMenuItems($code, $locale, $fallbackToRequestLocale);
 
@@ -259,6 +324,35 @@ final class MenuBuilderExtension extends AbstractExtension implements ResetInter
             'items' => $items,
             'options' => $options,
         ]);
+    }
+
+    private static function sanitizeConfiguredTemplateName(mixed $raw): ?string
+    {
+        if (!is_string($raw)) {
+            return null;
+        }
+        $trimmed = trim($raw);
+        if (
+            $trimmed === ''
+            || mb_strlen($trimmed, 'UTF-8') > 180
+            || !str_ends_with(strtolower($trimmed), '.twig')
+            || str_contains($trimmed, '..')
+            || str_contains($trimmed, '\\')
+            || preg_match('//u', $trimmed) !== 1
+            || preg_match('/[\x00-\x1F\x7F]/', $trimmed) === 1
+        ) {
+            return null;
+        }
+
+        return $trimmed;
+    }
+
+    private static function formatSafeTemplateErrorName(string $raw): string
+    {
+        $utf8 = preg_match('//u', $raw) === 1 ? $raw : mb_scrub($raw, 'UTF-8');
+        $clean = preg_replace('/[\x00-\x1F\x7F]+/', ' ', $utf8) ?? $utf8;
+
+        return mb_strlen($clean, 'UTF-8') > 80 ? mb_substr($clean, 0, 80, 'UTF-8') . '...' : $clean;
     }
 
     /**
@@ -312,10 +406,39 @@ final class MenuBuilderExtension extends AbstractExtension implements ResetInter
 
         foreach ($nonDividerTrail as $index => $node) {
             $url = trim($node->url);
-            $hasNavigableUrl = $url !== '' && TreeValidator::isSafeUrl($url, allowMailtoTel: false, allowFragmentOnly: false);
+            $isQueryOnly = str_starts_with($url, '?') && strlen($url) > 1 && !str_starts_with($url, '?#');
+            $hasNavigableUrl = $url !== ''
+                && mb_strlen($url, 'UTF-8') <= TreeValidator::MAX_URL_LENGTH
+                && (
+                    $isQueryOnly
+                        ? ($request !== null && TreeValidator::isSafeUrl($url, allowMailtoTel: false, allowFragmentOnly: true))
+                        : TreeValidator::isSafeUrl($url, allowMailtoTel: false, allowFragmentOnly: false)
+                );
+
+            $resolvedItemUrl = null;
+            if ($hasNavigableUrl) {
+                $candidateUrl = $url;
+                if ($isQueryOnly && $request !== null) {
+                    $hashPos = strpos($candidateUrl, '#');
+                    $cleanQuery = $hashPos === false ? $candidateUrl : substr($candidateUrl, 0, $hashPos);
+                    $rawBasePath = $request->getBaseUrl() . $request->getPathInfo();
+                    $safeBasePath = (preg_match('//u', $rawBasePath) === 1 && preg_match('/[\x00-\x1F\x7F]/', $rawBasePath) !== 1)
+                        ? '/' . ltrim(str_replace('\\', '/', $rawBasePath), '/')
+                        : '/';
+                    $candidateUrl = ($origin !== '' ? $origin : '') . $safeBasePath . $cleanQuery;
+                } elseif ($origin !== '' && str_starts_with($candidateUrl, '/')) {
+                    $candidateUrl = $origin . $candidateUrl;
+                } elseif ($origin !== '' && preg_match('/^https?:\/\//i', $candidateUrl) !== 1) {
+                    $candidateUrl = $origin . '/' . ltrim($candidateUrl, '/');
+                }
+
+                if (mb_strlen($candidateUrl, 'UTF-8') <= TreeValidator::MAX_URL_LENGTH) {
+                    $resolvedItemUrl = $candidateUrl;
+                }
+            }
 
             // Schema.org / Google BreadcrumbList requires "item" on every non-final ListItem.
-            if (!$hasNavigableUrl && $index !== $lastIndex) {
+            if ($resolvedItemUrl === null && $index !== $lastIndex) {
                 continue;
             }
 
@@ -326,13 +449,8 @@ final class MenuBuilderExtension extends AbstractExtension implements ResetInter
                 'name' => $node->label,
             ];
 
-            if ($hasNavigableUrl) {
-                if ($origin !== '' && str_starts_with($url, '/')) {
-                    $url = $origin . $url;
-                } elseif ($origin !== '' && !preg_match('/^https?:\/\//i', $url)) {
-                    $url = $origin . '/' . ltrim($url, '/');
-                }
-                $entry['item'] = $url;
+            if ($resolvedItemUrl !== null) {
+                $entry['item'] = $resolvedItemUrl;
             }
             $itemList[] = $entry;
         }
@@ -345,7 +463,7 @@ final class MenuBuilderExtension extends AbstractExtension implements ResetInter
             '@context' => 'https://schema.org',
             '@type' => 'BreadcrumbList',
             'itemListElement' => $itemList,
-        ], \JSON_UNESCAPED_UNICODE | \JSON_UNESCAPED_SLASHES | \JSON_HEX_TAG | \JSON_HEX_AMP);
+        ], \JSON_UNESCAPED_UNICODE | \JSON_UNESCAPED_SLASHES | \JSON_HEX_TAG | \JSON_HEX_AMP | \JSON_INVALID_UTF8_SUBSTITUTE);
 
         if (!is_string($json)) {
             return '';
@@ -361,10 +479,16 @@ final class MenuBuilderExtension extends AbstractExtension implements ResetInter
             return false;
         }
 
-        if ($request !== $this->activeCacheRequest) {
-            $this->requestMenuCache = [];
+        $this->syncActiveRequest($request);
+        if (
+            $this->activeRequestSnapshot !== null
+            && (
+                $this->activeRequestSnapshot['requestUri'] !== $request->getRequestUri()
+                || $this->activeRequestSnapshot['pathInfo'] !== $request->getPathInfo()
+                || $this->activeRequestSnapshot['queryParams'] !== $request->query->all()
+            )
+        ) {
             $this->activeCheckCache = new \WeakMap();
-            $this->activeCacheRequest = $request;
             $this->activeRequestSnapshot = null;
         }
 
@@ -414,6 +538,9 @@ final class MenuBuilderExtension extends AbstractExtension implements ResetInter
     {
         $safe = [];
         foreach ($attributes as $key => $val) {
+            if (count($safe) >= 24) {
+                break;
+            }
             if (!is_string($key)) {
                 continue;
             }
@@ -425,9 +552,23 @@ final class MenuBuilderExtension extends AbstractExtension implements ResetInter
                 continue;
             }
             if (is_bool($val)) {
-                $safe[$lower] = $val;
-            } elseif (is_string($val) || is_int($val) || is_float($val)) {
-                $safe[$lower] = (string) $val;
+                if (str_starts_with($lower, 'aria-') || str_starts_with($lower, 'data-')) {
+                    $safe[$lower] = $val;
+                } elseif ($lower === 'focusable') {
+                    $safe[$lower] = $val ? 'true' : 'false';
+                }
+                continue;
+            }
+            if (is_string($val) || is_int($val) || (is_float($val) && is_finite($val))) {
+                $strVal = (string) $val;
+                if (
+                    preg_match('//u', $strVal) !== 1
+                    || mb_strlen($strVal, 'UTF-8') > 512
+                    || preg_match('/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/', $strVal) === 1
+                ) {
+                    continue;
+                }
+                $safe[$lower] = $strVal;
             }
         }
 
@@ -466,8 +607,29 @@ final class MenuBuilderExtension extends AbstractExtension implements ResetInter
         return false;
     }
 
+    private function syncActiveRequest(Request $request): void
+    {
+        if ($request !== $this->activeCacheRequest) {
+            $this->requestMenuCache = [];
+            $this->activeCheckCache = new \WeakMap();
+            $this->activeCacheRequest = $request;
+            $this->activeRequestSnapshot = null;
+        }
+    }
+
+    private function resolveSafeRequestHost(Request $request): string
+    {
+        try {
+            return strtolower($request->getHost());
+        } catch (SuspiciousOperationException) {
+            return '';
+        }
+    }
+
     /**
      * @return array{
+     *     requestUri: string,
+     *     pathInfo: string,
      *     normPath: string,
      *     decodedPath: string,
      *     host: string,
@@ -479,7 +641,12 @@ final class MenuBuilderExtension extends AbstractExtension implements ResetInter
      */
     private function getRequestSnapshot(Request $request): ?array
     {
-        if ($this->activeRequestSnapshot !== null) {
+        if (
+            $this->activeRequestSnapshot !== null
+            && $this->activeRequestSnapshot['requestUri'] === $request->getRequestUri()
+            && $this->activeRequestSnapshot['pathInfo'] === $request->getPathInfo()
+            && $this->activeRequestSnapshot['queryParams'] === $request->query->all()
+        ) {
             return $this->activeRequestSnapshot;
         }
 
@@ -510,6 +677,8 @@ final class MenuBuilderExtension extends AbstractExtension implements ResetInter
         }
 
         return $this->activeRequestSnapshot = [
+            'requestUri' => $request->getRequestUri(),
+            'pathInfo' => $currentPath,
             'normPath' => rtrim($currentPath, '/'),
             'decodedPath' => rtrim(rawurldecode($currentPath), '/'),
             'host' => $currentHost,
@@ -642,15 +811,31 @@ final class MenuBuilderExtension extends AbstractExtension implements ResetInter
         return false;
     }
 
+    private const int MAX_ACTIVE_QUERY_BYTES = 2048;
+    private const int MAX_ACTIVE_QUERY_SEPARATORS = 64;
+    private const int MAX_ACTIVE_QUERY_DEPTH = 8;
+
     /**
      * @param array<string, mixed> $actualParams
      */
     private function matchesQueryString(string $parsedQuery, array $actualParams): bool
     {
+        if ($parsedQuery === '') {
+            return true;
+        }
+
+        // Guard against PHP max_input_vars / max_input_nesting_level E_WARNING -> 500 ErrorException on storefront pages.
+        if (
+            \strlen($parsedQuery) > self::MAX_ACTIVE_QUERY_BYTES
+            || substr_count($parsedQuery, '&') >= self::MAX_ACTIVE_QUERY_SEPARATORS
+            || substr_count($parsedQuery, '[') > self::MAX_ACTIVE_QUERY_DEPTH
+        ) {
+            return false;
+        }
+
         parse_str($parsedQuery, $expectedParams);
         foreach ($expectedParams as $key => $val) {
-            $actual = $actualParams[$key] ?? null;
-            if ($actual !== $val) {
+            if (!array_key_exists($key, $actualParams) || !$this->matchesQueryValue($val, $actualParams[$key])) {
                 return false;
             }
         }
@@ -658,12 +843,53 @@ final class MenuBuilderExtension extends AbstractExtension implements ResetInter
         return true;
     }
 
+    private function matchesQueryValue(mixed $expected, mixed $actual, int $depth = 0): bool
+    {
+        if ($depth > self::MAX_ACTIVE_QUERY_DEPTH) {
+            return false;
+        }
+
+        if (is_array($expected)) {
+            if (!is_array($actual)) {
+                return false;
+            }
+            foreach ($expected as $k => $v) {
+                if (!array_key_exists($k, $actual) || !$this->matchesQueryValue($v, $actual[$k], $depth + 1)) {
+                    return false;
+                }
+            }
+
+            return true;
+        }
+
+        if (!is_string($expected)) {
+            return false;
+        }
+
+        if (is_string($actual)) {
+            return $actual === $expected;
+        }
+
+        if (is_int($actual) || (is_float($actual) && is_finite($actual))) {
+            return (string) $actual === $expected;
+        }
+
+        if (is_bool($actual)) {
+            return ($actual ? '1' : '0') === $expected;
+        }
+
+        return false;
+    }
+
     private function resolveEffectiveLocale(?string $explicitLocale, ?Request $request): ?string
     {
         if ($explicitLocale !== null) {
             $trimmed = trim($explicitLocale);
+            if ($trimmed === '' || preg_match('/^[a-zA-Z0-9_\-]{1,16}\z/', $trimmed) !== 1) {
+                return null;
+            }
 
-            return $trimmed === '' ? null : $trimmed;
+            return $trimmed;
         }
 
         $raw = $request?->getLocale();

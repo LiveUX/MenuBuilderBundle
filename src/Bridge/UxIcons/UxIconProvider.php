@@ -8,9 +8,10 @@ use LiveUX\MenuBuilderBundle\Contract\IconProviderInterface;
 use Symfony\Contracts\Cache\CacheInterface;
 use Symfony\Contracts\Cache\ItemInterface;
 use Symfony\Contracts\HttpClient\HttpClientInterface;
+use Symfony\Contracts\Service\ResetInterface;
 use Symfony\UX\Icons\IconRendererInterface;
 
-final class UxIconProvider implements IconProviderInterface
+final class UxIconProvider implements IconProviderInterface, ResetInterface
 {
     private const string ICONIFY_ENDPOINT = 'https://api.iconify.design';
     private const string LOCAL_NAME_PATTERN = '/^[a-z0-9][a-z0-9_-]{0,79}\z/i';
@@ -18,6 +19,7 @@ final class UxIconProvider implements IconProviderInterface
     private const string LOCAL_PREFIXED_PATTERN = '/^[a-z0-9][a-z0-9_-]{0,39}(?::[a-z0-9][a-z0-9_-]{0,79})+\z/i';
     private const string CSS_ICON_PREFIX_PATTERN = '/^(?:fa|bi|ri|ti|icon)-/i';
     private const int REMOTE_CACHE_TTL = 3600;
+    private const int NEGATIVE_REMOTE_CACHE_TTL = 300;
     private const int MAX_SINGLE_RESPONSE_BYTES = 262144; // 256 KB
     private const int MAX_BATCH_RESPONSE_BYTES = 1048576; // 1 MB
     private const int MAX_SVG_BODY_BYTES = 65536; // 64 KB
@@ -92,6 +94,11 @@ final class UxIconProvider implements IconProviderInterface
     /** @var list<string> */
     private readonly array $remotePrefixes;
 
+    /** @var array{dir: string, realBase: string}|null */
+    private ?array $resolvedIconDirCache = null;
+
+    private bool $iconDirResolved = false;
+
     /**
      * @param list<string> $remotePrefixes
      */
@@ -127,6 +134,12 @@ final class UxIconProvider implements IconProviderInterface
         return true;
     }
 
+    public function reset(): void
+    {
+        $this->resolvedIconDirCache = null;
+        $this->iconDirResolved = false;
+    }
+
     public function isRemoteSearchAvailable(): bool
     {
         return $this->remoteSearchEnabled && $this->httpClient !== null;
@@ -160,7 +173,7 @@ final class UxIconProvider implements IconProviderInterface
                 }
                 $normalized = $prefix . ':' . $short;
                 if ($this->isIconLocked($trimmed)) {
-                    $trimmed = $this->hasExactLocalSvgFile([$rawPrefix, $rawShort])
+                    $trimmed = (($rawPrefix !== $prefix || $rawShort !== $short) && $this->hasExactLocalSvgFile([$rawPrefix, $rawShort]))
                         ? ($rawPrefix . ':' . $rawShort)
                         : $normalized;
                 } elseif ($this->remoteSearchEnabled && $this->isPrefixAllowed($prefix)) {
@@ -169,8 +182,10 @@ final class UxIconProvider implements IconProviderInterface
                     return '';
                 }
             } elseif (preg_match(self::LOCAL_PREFIXED_PATTERN, $trimmed) === 1 && $this->isIconLocked($trimmed)) {
-                $rawSegments = explode(':', $trimmed);
-                $trimmed = $this->hasExactLocalSvgFile($rawSegments) ? $trimmed : strtolower($trimmed);
+                $lowered = strtolower($trimmed);
+                $trimmed = ($trimmed !== $lowered && $this->hasExactLocalSvgFile(explode(':', $trimmed)))
+                    ? $trimmed
+                    : $lowered;
             } else {
                 return '';
             }
@@ -199,14 +214,51 @@ final class UxIconProvider implements IconProviderInterface
 
     public function isIconLocked(string $name): bool
     {
-        $targetPath = $this->resolveLocalSvgPath($name);
-        if ($targetPath === null || is_link($targetPath) || !is_file($targetPath)) {
+        $resolvedBase = $this->resolveRealIconDir();
+        if ($resolvedBase === null) {
             return false;
+        }
+
+        return $this->isIconLockedWithinBase($name, $resolvedBase['dir'], $resolvedBase['realBase']);
+    }
+
+    /**
+     * Resolves and symlink-checks the configured icon directory once so batch checks avoid redundant realpath() syscalls.
+     *
+     * @return array{dir: string, realBase: string}|null
+     */
+    private function resolveRealIconDir(): ?array
+    {
+        if ($this->iconDirResolved) {
+            return $this->resolvedIconDirCache;
+        }
+        $this->iconDirResolved = true;
+
+        if ($this->iconDir === '') {
+            return $this->resolvedIconDirCache = null;
         }
 
         $normalizedIconDir = rtrim($this->iconDir, '/\\');
         $normalizedIconDir = $normalizedIconDir !== '' ? $normalizedIconDir : $this->iconDir;
-        if (is_link($normalizedIconDir) || !is_dir($normalizedIconDir)) {
+        if (self::hasSymlinkInPathHierarchy($normalizedIconDir) || !is_dir($normalizedIconDir)) {
+            return $this->resolvedIconDirCache = null;
+        }
+
+        $realBase = realpath($normalizedIconDir);
+        if ($realBase === false) {
+            return $this->resolvedIconDirCache = null;
+        }
+
+        return $this->resolvedIconDirCache = [
+            'dir' => $normalizedIconDir,
+            'realBase' => rtrim(str_replace('\\', '/', $realBase), '/'),
+        ];
+    }
+
+    private function isIconLockedWithinBase(string $name, string $normalizedIconDir, string $normalizedBase): bool
+    {
+        $targetPath = $this->resolveLocalSvgPath($name);
+        if ($targetPath === null || is_link($targetPath) || !is_file($targetPath)) {
             return false;
         }
 
@@ -222,21 +274,19 @@ final class UxIconProvider implements IconProviderInterface
             }
         }
 
-        $realBase = realpath($normalizedIconDir);
         $realFile = realpath($targetPath);
-        if ($realBase === false || $realFile === false) {
+        if ($realFile === false) {
             return false;
         }
 
-        $normalizedBase = rtrim(str_replace('\\', '/', $realBase), '/');
-        $normalizedFile = str_replace('\\', '/', $realFile);
-
-        return str_starts_with($normalizedFile, $normalizedBase . '/');
+        return str_starts_with(str_replace('\\', '/', $realFile), $normalizedBase . '/');
     }
 
     public function searchRemote(string $query, ?string $prefix = null, int $limit = 36): array
     {
-        $trimmed = trim($query);
+        $utf8Query = preg_match('//u', $query) === 1 ? $query : mb_scrub($query, 'UTF-8');
+        $cleanQuery = preg_replace('/[\x00-\x1F\x7F]+/', ' ', $utf8Query) ?? $utf8Query;
+        $trimmed = mb_substr(trim($cleanQuery), 0, 120, 'UTF-8');
         if (!$this->isRemoteSearchAvailable() || mb_strlen($trimmed, 'UTF-8') < 2) {
             return ['items' => [], 'total' => 0];
         }
@@ -248,6 +298,7 @@ final class UxIconProvider implements IconProviderInterface
         }
 
         $result = $this->loadCachedSearch($trimmed, $safePrefix, $safeLimit);
+        $resolvedBase = $this->resolveRealIconDir();
 
         // Compute live lock status fresh so recently imported icons show as locked immediately.
         $enriched = [];
@@ -255,7 +306,7 @@ final class UxIconProvider implements IconProviderInterface
             $enriched[] = [
                 'name' => $entry['name'],
                 'svg' => $entry['svg'],
-                'locked' => $this->isIconLocked($entry['name']),
+                'locked' => $resolvedBase !== null && $this->isIconLockedWithinBase($entry['name'], $resolvedBase['dir'], $resolvedBase['realBase']),
             ];
         }
 
@@ -335,7 +386,7 @@ final class UxIconProvider implements IconProviderInterface
             if (!$fetched['ok']) {
                 $save = false;
             } else {
-                $item->expiresAfter(self::REMOTE_CACHE_TTL);
+                $item->expiresAfter($fetched['items'] === [] ? self::NEGATIVE_REMOTE_CACHE_TTL : self::REMOTE_CACHE_TTL);
             }
 
             return ['items' => $fetched['items'], 'total' => $fetched['total']];
@@ -423,17 +474,16 @@ final class UxIconProvider implements IconProviderInterface
      */
     private function hasExactLocalSvgFile(array $segments): bool
     {
-        if ($this->iconDir === '' || $segments === []) {
+        if ($segments === []) {
             return false;
         }
 
-        $normalizedIconDir = rtrim($this->iconDir, '/\\');
-        $normalizedIconDir = $normalizedIconDir !== '' ? $normalizedIconDir : $this->iconDir;
-        if (is_link($normalizedIconDir) || !is_dir($normalizedIconDir)) {
+        $resolvedBase = $this->resolveRealIconDir();
+        if ($resolvedBase === null) {
             return false;
         }
 
-        $cursor = $normalizedIconDir;
+        $cursor = $resolvedBase['dir'];
         $lastIndex = \count($segments) - 1;
         foreach ($segments as $index => $segment) {
             $cursor .= '/' . ($index === $lastIndex ? $segment . '.svg' : $segment);
@@ -446,13 +496,12 @@ final class UxIconProvider implements IconProviderInterface
             return false;
         }
 
-        $realBase = realpath($normalizedIconDir);
         $realFile = realpath($cursor);
-        if ($realBase === false || $realFile === false) {
+        if ($realFile === false) {
             return false;
         }
 
-        $normalizedBase = rtrim(str_replace('\\', '/', $realBase), '/');
+        $normalizedBase = $resolvedBase['realBase'];
         $normalizedFile = str_replace('\\', '/', $realFile);
         $expectedRelative = implode('/', $segments) . '.svg';
 
@@ -473,22 +522,23 @@ final class UxIconProvider implements IconProviderInterface
 
         $normalizedIconDir = rtrim($this->iconDir, '/\\');
         $normalizedIconDir = $normalizedIconDir !== '' ? $normalizedIconDir : $this->iconDir;
-        if (is_link($normalizedIconDir)) {
+        if (self::hasSymlinkInPathHierarchy($normalizedIconDir)) {
             return false;
         }
 
         if (!is_dir($normalizedIconDir) && !@mkdir($normalizedIconDir, 0755, true) && !is_dir($normalizedIconDir)) {
             return false;
         }
+        $this->iconDirResolved = false;
 
         $realBase = realpath($normalizedIconDir);
         clearstatcache(true, $normalizedIconDir);
-        if ($realBase === false || is_link($normalizedIconDir)) {
+        if ($realBase === false || self::hasSymlinkInPathHierarchy($normalizedIconDir)) {
             return false;
         }
 
         $targetDir = \dirname($targetPath);
-        if (is_link($targetDir)) {
+        if (self::hasSymlinkInPathHierarchy($targetDir)) {
             return false;
         }
 
@@ -497,7 +547,7 @@ final class UxIconProvider implements IconProviderInterface
         }
 
         $realTargetDir = realpath($targetDir);
-        if ($realTargetDir === false) {
+        if ($realTargetDir === false || self::hasSymlinkInPathHierarchy($targetDir)) {
             return false;
         }
 
@@ -507,29 +557,98 @@ final class UxIconProvider implements IconProviderInterface
             return false;
         }
 
-        $tmpPath = $targetPath . '.tmp.' . bin2hex(random_bytes(4));
-        $written = @file_put_contents($tmpPath, $svgContent, \LOCK_EX);
-        if ($written === false || $written !== \strlen($svgContent)) {
+        $tmpPath = $targetPath . '.tmp.' . bin2hex(random_bytes(6));
+        if (!$this->writeExclusiveTempFile($tmpPath, $svgContent)) {
             @unlink($tmpPath);
 
             return false;
         }
 
-        $renamed = @rename($tmpPath, $targetPath);
-        if (!$renamed && \DIRECTORY_SEPARATOR === '\\') {
-            for ($attempt = 0; $attempt < 5 && !$renamed; ++$attempt) {
-                usleep(10_000);
-                $renamed = @rename($tmpPath, $targetPath);
+        $renamed = false;
+        try {
+            clearstatcache(true, $targetPath);
+            if (is_link($targetPath)) {
+                return false;
+            }
+
+            $renamed = @rename($tmpPath, $targetPath);
+            if (!$renamed && \DIRECTORY_SEPARATOR === '\\') {
+                for ($attempt = 0; $attempt < 6 && !$renamed; ++$attempt) {
+                    usleep((1 + $attempt) * 10_000);
+                    clearstatcache(true, $targetPath);
+                    if (is_link($targetPath)) {
+                        return false;
+                    }
+                    $renamed = @rename($tmpPath, $targetPath);
+                }
+            }
+            if (!$renamed) {
+                // If another concurrent request won the race and wrote the exact target SVG, treat as success.
+                clearstatcache(true, $targetPath);
+
+                return !is_link($targetPath) && is_file($targetPath);
+            }
+
+            return true;
+        } finally {
+            if (!$renamed && is_file($tmpPath)) {
+                @unlink($tmpPath);
             }
         }
-        if (!$renamed) {
-            @unlink($tmpPath);
+    }
 
-            // If another concurrent request won the race and wrote the exact target SVG, treat as success.
-            return !is_link($targetPath) && is_file($targetPath);
+    private function writeExclusiveTempFile(string $tmpPath, string $content): bool
+    {
+        $handle = @fopen($tmpPath, 'xb');
+        if ($handle === false) {
+            return false;
         }
 
-        return true;
+        try {
+            if (!flock($handle, \LOCK_EX)) {
+                return false;
+            }
+            $total = \strlen($content);
+            $offset = 0;
+            while ($offset < $total) {
+                $chunk = fwrite($handle, substr($content, $offset));
+                if ($chunk === false || $chunk === 0) {
+                    return false;
+                }
+                $offset += $chunk;
+            }
+            fflush($handle);
+            flock($handle, \LOCK_UN);
+
+            return true;
+        } finally {
+            fclose($handle);
+        }
+    }
+
+    /**
+     * @phpstan-impure
+     */
+    private static function hasSymlinkInPathHierarchy(string $path): bool
+    {
+        $cursor = rtrim($path, '/\\');
+        $hops = 0;
+        while ($cursor !== '' && $cursor !== '.' && $hops < 64) {
+            ++$hops;
+            $parent = \dirname($cursor);
+            if ($parent === $cursor) {
+                break;
+            }
+            if (!($hops > 1 && in_array($cursor, ['/var', '/tmp', '/etc', '/private'], true))) {
+                clearstatcache(true, $cursor);
+                if (is_link($cursor)) {
+                    return true;
+                }
+            }
+            $cursor = rtrim($parent, '/\\');
+        }
+
+        return false;
     }
 
     /**
@@ -587,7 +706,8 @@ final class UxIconProvider implements IconProviderInterface
             return ['ok' => true, 'items' => [], 'total' => $total];
         }
 
-        $svgMap = $this->fetchIconifyBatchSvgs($grouped);
+        $batch = $this->fetchIconifyBatchSvgs($grouped);
+        $svgMap = $batch['svgs'];
         $items = [];
         foreach ($orderedNames as $fullName) {
             if (isset($svgMap[$fullName])) {
@@ -599,7 +719,7 @@ final class UxIconProvider implements IconProviderInterface
         }
 
         return [
-            'ok' => $items !== [],
+            'ok' => $items !== [] || $batch['transportOk'],
             'items' => $items,
             'total' => $total,
         ];
@@ -642,18 +762,20 @@ final class UxIconProvider implements IconProviderInterface
      *
      * @param array<string, list<string>> $grouped prefix => short icon names
      *
-     * @return array<string, string> fullName => sanitized preview SVG string
+     * @return array{svgs: array<string, string>, transportOk: bool}
      */
     private function fetchIconifyBatchSvgs(array $grouped): array
     {
         if ($this->httpClient === null) {
-            return [];
+            return ['svgs' => [], 'transportOk' => false];
         }
 
         $pending = [];
+        $expectedChunks = 0;
         foreach ($grouped as $rawSet => $shortNames) {
             $set = (string) $rawSet;
             foreach ($this->chunkIconNamesByUrlLength(array_values(array_unique($shortNames))) as $chunk) {
+                ++$expectedChunks;
                 try {
                     $pending[] = [
                         'set' => $set,
@@ -673,11 +795,13 @@ final class UxIconProvider implements IconProviderInterface
         }
 
         $svgMap = [];
+        $succeededChunks = 0;
         foreach ($pending as $entry) {
             $payload = $this->readBoundedJsonResponse($entry['response'], self::MAX_BATCH_RESPONSE_BYTES);
             if ($payload === null) {
                 continue;
             }
+            ++$succeededChunks;
 
             foreach ($entry['requested'] as $short) {
                 $meta = $this->resolveIconMeta($payload, $short);
@@ -703,7 +827,10 @@ final class UxIconProvider implements IconProviderInterface
             }
         }
 
-        return $svgMap;
+        return [
+            'svgs' => $svgMap,
+            'transportOk' => $expectedChunks > 0 && $succeededChunks === $expectedChunks,
+        ];
     }
 
     /**
@@ -1129,13 +1256,21 @@ final class UxIconProvider implements IconProviderInterface
             || str_contains($compact, 'image-set(')
             || str_contains($compact, 'cross-fade(')
             || str_contains($compact, 'element(')
+            || str_contains($compact, 'src(')
             || str_contains($compact, '@import')
         ) {
             return false;
         }
 
+        if ($attrName === 'clip-path' || $attrName === 'mask') {
+            $trimmedAttr = trim($value);
+
+            return strcasecmp($trimmedAttr, 'none') === 0
+                || preg_match('/^url\(#[-a-z0-9_]{1,64}\)\z/i', $trimmedAttr) === 1;
+        }
+
         if (str_contains($compact, 'url(')) {
-            if (!in_array($attrName, ['clip-path', 'mask', 'fill', 'stroke'], true)) {
+            if ($attrName !== 'fill' && $attrName !== 'stroke') {
                 return false;
             }
 

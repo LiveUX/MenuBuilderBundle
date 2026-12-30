@@ -96,13 +96,14 @@ final class SourceEntityUrlResolver implements UrlResolverInterface, ResetInterf
             return null;
         }
 
+        // Delegate parameterized application routes directly to RouteUrlResolver before attempting parameterless generation.
+        if ($this->isParameterizedAppRoute($node)) {
+            return null;
+        }
+
         $resolved = $this->resolveSourceItem($node);
         if ($resolved === null) {
             return self::UNRESOLVED_SENTINEL;
-        }
-
-        if ($node->type === RouteMenuSource::KEY && $node->routeParams !== [] && $node->route === $node->entityId) {
-            return null;
         }
 
         return $resolved->url;
@@ -120,7 +121,12 @@ final class SourceEntityUrlResolver implements UrlResolverInterface, ResetInterf
 
     public function resolveSourceItem(MenuItemNode $node): ?MenuSourceItem
     {
-        if ($node->entityId === null || $node->entityId === '' || !$this->sourceRegistry->has($node->type)) {
+        if (
+            $node->entityId === null
+            || $node->entityId === ''
+            || $this->isParameterizedAppRoute($node)
+            || !$this->sourceRegistry->has($node->type)
+        ) {
             return null;
         }
 
@@ -134,6 +140,13 @@ final class SourceEntityUrlResolver implements UrlResolverInterface, ResetInterf
         return $resolved;
     }
 
+    private function isParameterizedAppRoute(MenuItemNode $node): bool
+    {
+        return $node->type === RouteMenuSource::KEY
+            && $node->routeParams !== []
+            && $node->route === $node->entityId;
+    }
+
     /**
      * @param list<MenuItemNode>              $nodes
      * @param array<int|string, list<string>> $idsBySource
@@ -141,7 +154,7 @@ final class SourceEntityUrlResolver implements UrlResolverInterface, ResetInterf
     private function collectEntityIds(array $nodes, array &$idsBySource): void
     {
         foreach ($nodes as $node) {
-            if ($node->type !== 'divider' && $node->type !== 'heading' && $node->entityId !== null && $node->entityId !== '') {
+            if (!$this->isParameterizedAppRoute($node) && $node->type !== 'divider' && $node->type !== 'heading' && $node->entityId !== null && $node->entityId !== '') {
                 $idsBySource[$node->type][] = $node->entityId;
             }
 

@@ -786,7 +786,7 @@ test('Round 10 live behavioral execution of Stimulus controller core logic in No
     assert.equal(demoHtml, docsHtml, 'demo/index.html and docs/index.html must remain byte-for-byte identical');
     assert.match(demoHtml, /content:\s*'↳ Drop as child'/);
     assert.match(demoHtml, /content:\s*'Maximum depth reached'/);
-    assert.match(demoHtml, /\^https\?:\\\/\\\/\[\^\\\\\]/);
+    assert.match(demoHtml, /\^https\?:\\\/\\\/\[\^\/\?#\\\\\]\+\(\?:\[\/\?#\]\|\$\)\/i/);
 
     // 22. Round 23: syncCurrentMenuInCatalog ignores stale treeIndex, pointercancel pointerId guard, modal focus body exclusion, disconnect guard after lockServerIcon
     ctrl.codeValue = 'fresh_menu';
@@ -1686,7 +1686,7 @@ test('Round 10 live behavioral execution of Stimulus controller core logic in No
     // 50. Round 47: catch isConnected guards on lockServerIcon/deleteCurrentMenu, direct draft_mode_badge key & guarded demo confirm()
     assert.doesNotMatch(sourceCode, /this\.t\('server_draft_badge'/);
     assert.match(sourceCode, /if \(err\?\.name !== 'AbortError' && this\.element\.isConnected\) \{\s*this\.showToast\(err\.message \|\| this\.t\('icon_lock_error'/);
-    assert.match(sourceCode, /if \(err\?\.name !== 'AbortError' && this\.element\.isConnected\) \{\s*this\.showToast\(err\.message \|\| this\.t\('save_error', 'Kaydedilirken bir hata oluştu'\)\);\s*\}\s*\}\s*finally \{\s*this\.releaseAbortController\(ctrl\);\s*this\.isManagingMenu = false;\s*if \(deleteBtn/);
+    assert.match(sourceCode, /if \(err\?\.name !== 'AbortError' && this\.element\.isConnected\) \{\s*this\.showToast\(err\.message \|\| this\.t\('save_error', 'Kaydedilirken bir hata oluştu'\)\);\s*\}\s*\}\s*finally \{\s*this\.releaseAbortController\(ctrl\);\s*if \(this\.deleteMenuAbortController === ctrl\) \{\s*this\.deleteMenuAbortController = null;\s*this\.isManagingMenu = false;\s*if \(deleteBtn/);
     assert.match(demoHtml44, /typeof window !== 'undefined' && typeof window\.confirm === 'function' && window\.confirm\('Clear all items/);
 
     // 51. Round 48: Twig draft_mode_badge key alignment, in-flight icon lock disabled button & deleteCurrentMenu failed-switch context cleanup
@@ -1747,4 +1747,882 @@ test('Round 10 live behavioral execution of Stimulus controller core logic in No
 
     assert.match(sourceCode, /const \{ clientX, clientY \} = this\.lastPointerEvent;\s*this\.moveGhost\(clientX, clientY\);\s*this\.updateAutoScroll\(clientY\);\s*this\.evaluateDropTarget\(clientX, clientY\);/);
     assert.match(css44, /\.lmb-drag-ghost\s*\{\s*position:\s*fixed;\s*top:\s*0;\s*left:\s*0;[\s\S]{0,120}will-change:\s*transform;/);
+
+    // 54. Round 51: JS isSafeUrl() blocks backslash-authority and empty-authority parser-differential URLs
+    assert.equal(perfCtrl50.isSafeUrl('https://trusted.com\\@evil.com/path'), false);
+    assert.equal(perfCtrl50.isSafeUrl('http://trusted.com\\evil.com'), false);
+    assert.equal(perfCtrl50.isSafeUrl('https:///evil.com'), false);
+    assert.equal(perfCtrl50.isSafeUrl('http:///evil.com'), false);
+    assert.equal(perfCtrl50.isSafeUrl('https://example.com'), true);
+    assert.equal(perfCtrl50.isSafeUrl('https://example.com:8443/path?a=1#b'), true);
+    assert.equal(perfCtrl50.isSafeUrl('https://example.com/a\\b'), true);
+
+    // 55. Round 52: sanitizeImportedTree rejects non-finite numbers & non-primitive entityIds, and demo/docs index.html enforces full URL entity/authority parity
+    perfCtrl50.maxDepthValue = 4;
+    perfCtrl50.extraFieldsValue = {};
+    perfCtrl50.translationsValue = {};
+    const sanitized52 = perfCtrl50.sanitizeImportedTree([
+        {
+            id: 'imp_obj',
+            type: 'product',
+            label: 'Obj Entity',
+            url: '/p',
+            entityId: { bad: 1 },
+            routeParams: { ok: 42, nanVal: Number.NaN, infVal: Number.POSITIVE_INFINITY },
+            extra: { count: 7, negInf: Number.NEGATIVE_INFINITY },
+        },
+        {
+            id: 'imp_bool',
+            type: 'product',
+            label: 'Bool Entity',
+            url: '/p2',
+            entityId: false,
+        },
+        {
+            id: 'imp_nan',
+            type: 'product',
+            label: 'NaN Entity',
+            url: '/p3',
+            entityId: Number.NaN,
+        },
+        {
+            id: 'imp_num',
+            type: 'product',
+            label: 'Numeric Entity',
+            url: '/p4',
+            entityId: 99,
+        },
+    ], 4, 50);
+    assert.equal(sanitized52[0].entityId, null, 'Object entityId must not coerce to "[object Object]"');
+    assert.deepEqual(sanitized52[0].routeParams, { ok: 42 }, 'NaN and Infinity must be stripped from routeParams');
+    assert.deepEqual(sanitized52[0].extra, { count: 7 }, '-Infinity must be stripped from extra');
+    assert.equal(sanitized52[1].entityId, null, 'Boolean entityId must not coerce to "false"');
+    assert.equal(sanitized52[2].entityId, null, 'NaN entityId must not coerce to "NaN"');
+    assert.equal(sanitized52[3].entityId, '99', 'Finite numeric entityId must normalize to string');
+
+    const demoHtml52 = fs.readFileSync(path.resolve(__dirname, '../../demo/index.html'), 'utf8');
+    const docsHtml52 = fs.readFileSync(path.resolve(__dirname, '../../docs/index.html'), 'utf8');
+    assert.equal(demoHtml52, docsHtml52, 'demo/index.html and docs/index.html must stay byte-for-byte identical');
+    assert.match(demoHtml52, /function decodeHtmlEntitiesForUrl\(/);
+    assert.match(demoHtml52, /\^https\?:\\\/\\\/\[\^\/\?#\\\\\]\+\(\?:\[\/\?#\]\|\$\)\/i/);
+
+    // 56. Round 53: computeTreeDiff null/depth resilience, exportJson filename sanitization, invalid schedule rejection & demo prototype/entity parity
+    const ctrl53 = Object.create(MenuBuilderController.prototype);
+    ctrl53.translationsValue = {};
+    let deepOlder53 = [{ id: 'deep_leaf', type: 'custom', label: 'Leaf', url: '/leaf', visible: true, children: [] }];
+    for (let d = 0; d < 16; d += 1) {
+        deepOlder53 = [{ id: `d_${d}`, type: 'custom', label: `Level ${d}`, url: `/l${d}`, visible: true, children: deepOlder53 }];
+    }
+    const diffRes53 = ctrl53.computeTreeDiff(
+        [null, 'bad', ['array'], ...deepOlder53],
+        [{ id: 'd_15', type: 'custom', label: 'Level 15 Updated', url: '/l15', visible: true, children: [] }],
+    );
+    assert.equal(diffRes53.changed, 1);
+    assert.ok(diffRes53.removed > 0);
+
+    const prevUrl53 = globalThis.URL;
+    const prevBlob53 = globalThis.Blob;
+    const prevDoc53 = globalThis.document;
+    let capturedDownload53 = '';
+    try {
+        globalThis.Blob = class {
+            constructor(parts) {
+                this.parts = parts;
+            }
+        };
+        globalThis.URL = Object.assign(function URL(...args) {
+            return new prevUrl53(...args);
+        }, {
+            createObjectURL: () => 'blob:lmb-test',
+            revokeObjectURL: () => {},
+        });
+        const anchor53 = {
+            href: '',
+            download: '',
+            click() {
+                capturedDownload53 = this.download;
+            },
+            remove() {},
+        };
+        globalThis.document = {
+            createElement: () => anchor53,
+            body: { appendChild() {} },
+        };
+        ctrl53.codeValue = '../weird/menu code!';
+        ctrl53.localeValue = 'tr/../../en';
+        ctrl53.menuTitle = 'Export Test';
+        ctrl53.maxDepthValue = 4;
+        ctrl53.items = [];
+        ctrl53.exportJson();
+        assert.equal(capturedDownload53, 'menu-_weird_menu_code_-tr_en.json');
+    } finally {
+        globalThis.URL = prevUrl53;
+        globalThis.Blob = prevBlob53;
+        globalThis.document = prevDoc53;
+    }
+
+    assert.match(sourceCode, /rawCurrentVal !== '' && !this\.parseScheduleDate\(rawCurrentVal, field === 'visibleUntil'\)/);
+    assert.match(sourceCode, /if \(typeof payload\.name === 'string' && payload\.name\.trim\(\) !== ''\)\s*\{\s*this\.menuTitle = payload\.name\.trim\(\);\s*\}/);
+
+    const demoHtml53 = fs.readFileSync(path.resolve(__dirname, '../../demo/index.html'), 'utf8');
+    const docsHtml53 = fs.readFileSync(path.resolve(__dirname, '../../docs/index.html'), 'utf8');
+    assert.equal(demoHtml53, docsHtml53, 'demo/index.html and docs/index.html must remain byte-for-byte identical after Round 53');
+    assert.match(demoHtml53, /Object\.hasOwn\(ICONS,\s*item\.icon\)/);
+    assert.match(demoHtml53, /Object\.hasOwn\(TYPE_META,\s*item\.type\)/);
+    assert.match(demoHtml53, /colon\|tab\|newline\|sol\|bsol\|num\|quest/);
+    assert.match(demoHtml53, /Math\.max\(1,\s*hoveredRect\.height\)/);
+
+    // 57. Round 54: normalizeNodeMaps deduplicates colliding/invalid IDs, strips unsafe URLs & bounds depth; demo/docs GPU translate3d drag engine parity
+    const ctrl54 = Object.create(MenuBuilderController.prototype);
+    const norm54 = ctrl54.normalizeNodeMaps([
+        { id: 'dup_id', type: 'custom', label: 'First', url: '/ok' },
+        { id: 'dup_id', type: 'custom', label: 'Second Duplicate', url: 'javascript:alert(1)' },
+        { id: '<script>bad</script>', type: 'custom', label: 'Bad ID', url: 'https://trusted.com\\@evil.com/p' },
+    ]);
+    assert.equal(norm54.length, 3);
+    assert.equal(norm54[0].id, 'dup_id');
+    assert.equal(norm54[0].url, '/ok');
+    assert.notEqual(norm54[1].id, 'dup_id', 'Colliding duplicate node IDs in normalizeNodeMaps must be regenerated');
+    assert.match(norm54[1].id, /^item_[a-z0-9]+$/i);
+    assert.equal(norm54[1].url, '', 'Unsafe javascript: URL must be stripped in normalizeNodeMaps');
+    assert.match(norm54[2].id, /^item_[a-z0-9]+$/i, 'Invalid XSS node ID must be replaced with a safe generated ID');
+    assert.equal(norm54[2].url, '', 'Backslash authority-confusion URL must be stripped in normalizeNodeMaps');
+
+    let deepNorm54 = [{ id: 'leaf_deep', type: 'custom', label: 'Deep', url: '/d', children: [] }];
+    for (let lvl = 0; lvl < 15; lvl += 1) {
+        deepNorm54 = [{ id: `lvl_${lvl}`, type: 'custom', label: `L${lvl}`, url: '/', children: deepNorm54 }];
+    }
+    const clampedNorm54 = ctrl54.normalizeNodeMaps(deepNorm54);
+    const measureDepth54 = (nodes) => (!nodes.length ? 0 : 1 + Math.max(0, ...nodes.map((n) => measureDepth54(n.children || []))));
+    assert.equal(measureDepth54(clampedNorm54), 12, 'normalizeNodeMaps must cap tree depth at 12');
+
+    const demoHtml54 = fs.readFileSync(path.resolve(__dirname, '../../demo/index.html'), 'utf8');
+    const docsHtml54 = fs.readFileSync(path.resolve(__dirname, '../../docs/index.html'), 'utf8');
+    assert.equal(demoHtml54, docsHtml54, 'demo/index.html and docs/index.html must stay byte-for-byte identical after Round 54');
+    assert.match(demoHtml54, /translate3d\(\$\{tx\}px,\s*\$\{ty\}px,\s*0\)\s*rotate\(1deg\)/);
+    assert.match(demoHtml54, /document\.elementFromPoint\(clientX,\s*clientY\)/);
+    assert.match(demoHtml54, /handle\.setPointerCapture\?\.\(e\.pointerId\)/);
+
+    // 58. Round 55: HTML5 leading-zero/semicolon-less entity URL parity, same-origin API fetch guard, single-pass diagnostics & stack-safe depth
+    const ctrl55 = Object.create(MenuBuilderController.prototype);
+    assert.equal(ctrl55.isSafeUrl('javascript&#000000058;alert(1)'), false);
+    assert.equal(ctrl55.isSafeUrl('javascript&#000000058alert(1)'), false);
+    assert.equal(ctrl55.isSafeUrl('javascript&#x000000003a;alert(1)'), false);
+    assert.equal(ctrl55.isSafeUrl('javascript&#x000000003a(1)'), false);
+    assert.equal(ctrl55.isSafeUrl('&#00000047&#00000047evil.example/p'), false);
+    assert.doesNotThrow(() => ctrl55.isSafeUrl('https://example.com/?x=&#99999999999;&y=&#xD800;'));
+
+    const prevWin55 = globalThis.window;
+    const prevFetch55 = globalThis.fetch;
+    let fetchCalled55 = 0;
+    try {
+        globalThis.window = { location: { origin: 'https://admin.example.com' } };
+        globalThis.fetch = async () => {
+            fetchCalled55 += 1;
+            return { ok: true, status: 200, json: async () => ({ status: 'ok' }) };
+        };
+        assert.equal(ctrl55.resolveSameOriginApiUrl('/_liveux/menu-builder/save'), '/_liveux/menu-builder/save');
+        assert.equal(ctrl55.resolveSameOriginApiUrl('https://admin.example.com/_liveux/menu-builder/save?x=1'), '/_liveux/menu-builder/save?x=1');
+        assert.equal(ctrl55.resolveSameOriginApiUrl('https://attacker.example/steal'), null);
+        assert.equal(ctrl55.resolveSameOriginApiUrl('//attacker.example/steal'), null);
+        assert.equal(ctrl55.resolveSameOriginApiUrl('/\\attacker.example/steal'), null);
+        assert.equal(ctrl55.resolveSameOriginApiUrl('https://admin.example.com\\@attacker.example/steal'), null);
+        assert.equal(ctrl55.resolveSameOriginApiUrl('javascript:alert(1)'), null);
+
+        const saveGuardCtrl = Object.create(MenuBuilderController.prototype);
+        saveGuardCtrl.element = { isConnected: true };
+        saveGuardCtrl.hasTreeRootTarget = false;
+        saveGuardCtrl.hasSaveBtnTarget = false;
+        saveGuardCtrl.hasSaveDraftBtnTarget = false;
+        saveGuardCtrl.hasToastTarget = false;
+        saveGuardCtrl.draftSyncTimer = null;
+        saveGuardCtrl.saveUrlValue = 'https://attacker.example/exfiltrate';
+        saveGuardCtrl.csrfTokenValue = 'secret_csrf_token';
+        saveGuardCtrl.codeValue = 'main';
+        saveGuardCtrl.localeValue = '';
+        saveGuardCtrl.versionValue = 'v1';
+        saveGuardCtrl.maxDepthValue = 4;
+        saveGuardCtrl.items = [];
+        saveGuardCtrl.isSaving = false;
+        saveGuardCtrl.isManagingMenu = false;
+        saveGuardCtrl.mutationSeq = 0;
+        saveGuardCtrl.menuContextEpoch = 0;
+        saveGuardCtrl.activeAbortControllers = new Set();
+        saveGuardCtrl.translationsValue = {};
+        await saveGuardCtrl.save();
+        assert.equal(fetchCalled55, 0, 'Cross-origin saveUrlValue must be blocked before fetch() transmits X-CSRF-TOKEN');
+    } finally {
+        globalThis.window = prevWin55;
+        globalThis.fetch = prevFetch55;
+    }
+
+    ctrl55.brokenIds = new Set(['b_1']);
+    const diag55 = ctrl55.computeTreeDiagnostics([
+        { id: 'a_1', type: 'custom', label: 'A1', url: '/dup', visible: true, children: [] },
+        { id: 'a_2', type: 'custom', label: 'A2', url: '/dup/', visible: false, visibleFrom: '2026-01-01', children: [] },
+        { id: 'b_1', type: 'product', entityId: '42', label: 'B1', url: '/p/42', visible: true, dynamic: true, children: [
+            { id: 'a_3', type: 'custom', label: 'A3', url: '/DUP', visible: true, children: [] },
+        ] },
+    ]);
+    assert.equal(diag55.duplicateKeys.get('url:/dup'), 3);
+    assert.deepEqual(diag55.statusCounts, { hidden: 1, scheduled: 1, broken: 1, duplicate: 3, dynamic: 1 });
+
+    const manySiblings55 = Array.from({ length: 3000 }, (_, i) => ({
+        id: `sib_${i}`,
+        type: 'custom',
+        label: `Item ${i}`,
+        url: `/item-${i}`,
+        visible: true,
+        children: i === 1500 ? [{ id: 'deep_c', type: 'custom', label: 'Child', url: '/c', visible: true, children: [] }] : [],
+    }));
+    const idx55 = ctrl55.buildTreeIndex(manySiblings55);
+    assert.equal(idx55.maxTreeDepth, 2);
+    assert.equal(ctrl55.getMaxListSubtreeDepth(manySiblings55), 2);
+
+    const demoHtml55 = fs.readFileSync(path.resolve(__dirname, '../../demo/index.html'), 'utf8');
+    const docsHtml55 = fs.readFileSync(path.resolve(__dirname, '../../docs/index.html'), 'utf8');
+    assert.equal(demoHtml55, docsHtml55, 'demo/index.html and docs/index.html must stay byte-for-byte identical after Round 55');
+    assert.match(demoHtml55, /#0\*\(\\d\+\)\|#x0\*\(\[0-9a-f\]\+\)/);
+    assert.match(demoHtml55, /document\.querySelector\('\.lmb-node-editor \.is-invalid'\)/);
+
+    // 59. Round 56: WHATWG http(s):// authority confusion defense, cross-origin <base href> fetch pinning, and non-reverting .is-invalid form/save guard
+    const ctrl56 = Object.create(MenuBuilderController.prototype);
+    for (const badAuthUrl of [
+        'https://   /evil.com',
+        'https://&#9;/evil.com',
+        'https://&#32;/evil.com',
+        'https://&#x09;evil.com/',
+        'https://evil.com /foo',
+        'https://evil.com&#9;@trusted.com/',
+        'https://:80/foo',
+        'https://user@/',
+        'https://user@:443/foo',
+    ]) {
+        assert.equal(ctrl56.isSafeUrl(badAuthUrl), false, `Expected authority-confused URL "${badAuthUrl}" to be rejected`);
+    }
+    for (const goodAuthUrl of [
+        'https://example.com',
+        'https://example.com:8443/path?a=1&b=2#top',
+        'http://[::1]:8000/admin',
+        'https://user:pass@example.com/path',
+    ]) {
+        assert.equal(ctrl56.isSafeUrl(goodAuthUrl), true, `Expected valid HTTP URL "${goodAuthUrl}" to be accepted`);
+    }
+
+    const prevWin56 = globalThis.window;
+    const prevDoc56 = globalThis.document;
+    try {
+        globalThis.window = { location: { origin: 'https://admin.example.com' } };
+        globalThis.document = { baseURI: 'https://admin.example.com/admin/menus' };
+        assert.equal(ctrl56.resolveSameOriginApiUrl('/_liveux/menu-builder/save'), '/_liveux/menu-builder/save');
+
+        // Cross-origin <base href="https://cdn.example.com/assets/"> must pin fetch URL to full same-origin href
+        globalThis.document = { baseURI: 'https://cdn.example.com/assets/' };
+        assert.equal(
+            ctrl56.resolveSameOriginApiUrl('/_liveux/menu-builder/save?locale=tr'),
+            'https://admin.example.com/_liveux/menu-builder/save?locale=tr',
+        );
+        assert.equal(ctrl56.resolveSameOriginApiUrl('https://&#9;/evil.com'), null);
+    } finally {
+        globalThis.window = prevWin56;
+        globalThis.document = prevDoc56;
+    }
+
+    let focusedInvalid = false;
+    let preventedSubmit = false;
+    let stoppedSubmit = false;
+    const toasts56 = [];
+    const formGuardCtrl = Object.create(MenuBuilderController.prototype);
+    formGuardCtrl.hasTreeRootTarget = true;
+    formGuardCtrl.draftSyncTimer = null;
+    formGuardCtrl.translationsValue = {};
+    formGuardCtrl.showToast = (m) => toasts56.push(m);
+    formGuardCtrl.treeRootTarget = {
+        querySelector: (sel) => (sel === '.lmb-node-editor .is-invalid'
+            ? {
+                dataset: { field: 'url' },
+                focus: () => { focusedInvalid = true; },
+            }
+            : null),
+    };
+    assert.equal(formGuardCtrl.focusFirstInvalidEditorInput(), true);
+    assert.equal(focusedInvalid, true);
+    assert.equal(toasts56.length, 1);
+
+    // Simulate boundFormSubmit blocking <form> submission when an inline editor field is .is-invalid
+    focusedInvalid = false;
+    formGuardCtrl.flushPendingSync();
+    if (formGuardCtrl.focusFirstInvalidEditorInput()) {
+        preventedSubmit = true;
+        stoppedSubmit = true;
+    }
+    assert.equal(preventedSubmit && stoppedSubmit && focusedInvalid, true);
+    assert.match(sourceCode, /if \(this\.focusFirstInvalidEditorInput\(\)\) \{\s*e\?\.preventDefault\?\.\(\);\s*e\?\.stopPropagation\?\.\(\);\s*\}/);
+
+    const demoHtml56 = fs.readFileSync(path.resolve(__dirname, '../../demo/index.html'), 'utf8');
+    const docsHtml56 = fs.readFileSync(path.resolve(__dirname, '../../docs/index.html'), 'utf8');
+    assert.equal(demoHtml56, docsHtml56, 'demo/index.html and docs/index.html must stay byte-for-byte identical after Round 56');
+    assert.match(demoHtml56, /const hostPort = atIdx !== -1 \? decAuth\[1\]\.slice\(atIdx \+ 1\) : decAuth\[1\];/);
+
+    // 60. Round 57: HTML5 named entity URL parity (&commat;, &period;, &plus;), SVG viewBox root-only/bounds validation, and toggle-edit/drag/Escape .is-invalid protection
+    const ctrl57 = Object.create(MenuBuilderController.prototype);
+    assert.equal(ctrl57.isSafeUrl('https://user&commat;/path'), false, 'Hostless &commat; authority must be rejected');
+    assert.equal(ctrl57.isSafeUrl('https://user&commat;:80/path'), false, 'Port-only &commat; authority must be rejected');
+    assert.equal(ctrl57.isSafeUrl('https://user&commat;example&period;com/path?a=1&amp;b=2'), true);
+
+    const prevWin57 = globalThis.window;
+    const prevDoc57 = globalThis.document;
+    try {
+        globalThis.window = { location: { origin: 'https://admin.example.com' } };
+        globalThis.document = { baseURI: 'https://admin.example.com/admin/menus' };
+        assert.equal(ctrl57.resolveSameOriginApiUrl('https://admin.example.com&commat;evil.example/x'), null);
+    } finally {
+        globalThis.window = prevWin57;
+        globalThis.document = prevDoc57;
+    }
+
+    // Verify sanitizeSvg viewBox root-only & finite positive width/height guard + toggle-edit/onPointerDown .is-invalid guard
+    assert.match(sourceCode, /\(!isRoot && attrName === 'viewbox'\)/);
+    assert.match(sourceCode, /vbNums\[2\] <= 0 \|\| vbNums\[3\] <= 0/);
+    assert.match(sourceCode, /if \(action === 'toggle-edit'\) \{\s*if \(this\.openEditorId !== null && this\.focusFirstInvalidEditorInput\(\)\) \{\s*return;\s*\}/);
+
+    const demoHtml57 = fs.readFileSync(path.resolve(__dirname, '../../demo/index.html'), 'utf8');
+    const docsHtml57 = fs.readFileSync(path.resolve(__dirname, '../../docs/index.html'), 'utf8');
+    assert.equal(demoHtml57, docsHtml57, 'demo/index.html and docs/index.html must stay byte-for-byte identical after Round 57');
+    assert.match(demoHtml57, /commat: '@', period: '\.', plus: '\+'/);
+
+    // 61. Round 58: 4-Layer HTTP(S) host/IPv6/port & forbidden authority code points parity + createMenuAbortController lifecycle
+    const ctrl58 = Object.create(MenuBuilderController.prototype);
+    for (const badHostPortUrl of [
+        'https://foo"bar.com/x',
+        'https://foo&quot;bar.com/x',
+        'https://ex<ample.com/',
+        'https://"><script>@example.com/',
+        'https://[::1/admin',
+        'https://[]/admin',
+        'https://[1234]/admin',
+        'https://foo[bar].com/',
+        'https://example.com:abc/',
+        'https://example.com:0/',
+        'https://example.com:65536/',
+        'https://example.com:/',
+        'https://a:b:c/',
+        'https://./admin',
+        'https://../admin',
+    ]) {
+        assert.equal(ctrl58.isSafeUrl(badHostPortUrl), false, `Expected invalid host/port URL "${badHostPortUrl}" to be rejected`);
+    }
+    for (const goodHostPortUrl of [
+        'https://example.com:8443/path?a=1&b=2#top',
+        'http://[::1]:8000/admin',
+        'https://[2001:db8::1]/docs',
+        'https://münchen.de/path',
+        'https://user:pass@example.com:443/path',
+    ]) {
+        assert.equal(ctrl58.isSafeUrl(goodHostPortUrl), true, `Expected valid host/port URL "${goodHostPortUrl}" to be accepted`);
+    }
+
+    assert.match(sourceCode, /this\.createMenuAbortController = ctrl;/);
+    assert.match(sourceCode, /isValidHttpHostPort\(hostPort\)/);
+
+    // sanitizeImportedTree enforces extra (30) / routeParams (20) entry & 64-char key bounds + visibilityExpression control-char stripping
+    const importBoundCtrl = new MenuBuilderController();
+    importBoundCtrl.maxDepthValue = 4;
+    importBoundCtrl.extraFieldsValue = {};
+    importBoundCtrl.translationsValue = {};
+    const floodedExtra = {};
+    const floodedParams = {};
+    for (let i = 0; i < 45; i++) {
+        floodedExtra[`extra_k_${i}`] = `v${i}`;
+        floodedParams[`param_k_${i}`] = `p${i}`;
+    }
+    floodedExtra['k'.repeat(65)] = 'oversized_key';
+    const [sanitizedImported] = importBoundCtrl.sanitizeImportedTree([
+        {
+            id: 'imp1',
+            type: 'custom',
+            label: 'Imported',
+            url: '/imp',
+            extra: floodedExtra,
+            routeParams: floodedParams,
+            visibilityExpression: "locale == 'tr'\x00\x07",
+        },
+    ]);
+    assert.equal(Object.keys(sanitizedImported.extra).length, 30);
+    assert.equal(Object.keys(sanitizedImported.routeParams).length, 20);
+    assert.equal(Object.hasOwn(sanitizedImported.extra, 'k'.repeat(65)), false);
+    assert.equal(sanitizedImported.visibilityExpression, "locale == 'tr'");
+
+    const demoHtml58 = fs.readFileSync(path.resolve(__dirname, '../../demo/index.html'), 'utf8');
+    const docsHtml58 = fs.readFileSync(path.resolve(__dirname, '../../docs/index.html'), 'utf8');
+    assert.equal(demoHtml58, docsHtml58, 'demo/index.html and docs/index.html must stay byte-for-byte identical after Round 58');
+    assert.match(demoHtml58, /hm\[1\] === '\.\.'/);
+
+    // 62. Round 59: normalizeNodeMaps extra URL/image sanitization, openFileManagerPicker re-entrancy lock, deleteMenuAbortController & absent version parity
+    const protoCtrl59 = Object.create(MenuBuilderController.prototype);
+    const cleanedProto59 = protoCtrl59.normalizeNodeMaps([
+        {
+            id: 'mega_bad',
+            type: 'custom',
+            label: 'Mega Root',
+            url: '/mega',
+            extra: {
+                bannerImage: 'javascript:alert(1)',
+                bannerUrl: 'https://evil.example:99999/x',
+                bannerTitle: 'Keep Safe Text',
+            },
+        },
+        {
+            id: 'mega_good',
+            type: 'custom',
+            label: 'Mega Good',
+            url: '/good',
+            extra: {
+                bannerImage: '/uploads/hero.webp',
+                bannerUrl: 'mailto:sales@example.com',
+            },
+        },
+    ]);
+    assert.equal(Object.hasOwn(cleanedProto59[0].extra, 'bannerImage'), false, 'Unsafe javascript: bannerImage must be stripped in normalizeNodeMaps');
+    assert.equal(Object.hasOwn(cleanedProto59[0].extra, 'bannerUrl'), false, 'Invalid-port bannerUrl must be stripped in normalizeNodeMaps');
+    assert.equal(cleanedProto59[0].extra.bannerTitle, 'Keep Safe Text');
+    assert.equal(cleanedProto59[1].extra.bannerImage, '/uploads/hero.webp');
+    assert.equal(cleanedProto59[1].extra.bannerUrl, 'mailto:sales@example.com');
+
+    // Configured extra_fields of type image/url are also sanitized in normalizeNodeMaps
+    const mountedCtrl59 = new MenuBuilderController();
+    Object.defineProperty(mountedCtrl59, 'extraFieldsValue', {
+        value: {
+            promoIcon: { type: 'image', label: 'Promo Icon' },
+            ctaLink: { type: 'url', label: 'CTA Link' },
+        },
+        configurable: true,
+    });
+    const [cleanedConfigured59] = mountedCtrl59.normalizeNodeMaps([
+        {
+            id: 'cfg_1',
+            type: 'custom',
+            label: 'Configured Extra',
+            url: '/',
+            extra: {
+                promoIcon: '#fragment-not-allowed-for-img',
+                ctaLink: '#valid-anchor-for-url',
+            },
+        },
+    ]);
+    assert.equal(Object.hasOwn(cleanedConfigured59.extra, 'promoIcon'), false);
+    assert.equal(cleanedConfigured59.extra.ctaLink, '#valid-anchor-for-url');
+
+    // openFileManagerPicker blocks concurrent re-entrant picker calls via this.isPickingMedia
+    let fmOpenCalls = 0;
+    let resolveFirstFm = null;
+    const fmRaceCtrl = Object.assign(Object.create(MenuBuilderController.prototype), {
+        isPickingMedia: false,
+        codeValue: 'main',
+        localeValue: '',
+        fileManagerProfileValue: 'default',
+        menuContextEpoch: 0,
+        element: { isConnected: true },
+        items: [{ id: 'fm_node', type: 'custom', label: 'Media Node', url: '/', extra: {}, children: [] }],
+        history: [],
+        future: [],
+        healthHistory: [],
+        healthFuture: [],
+        brokenIds: new Set(),
+        staleLabels: {},
+        mutationSeq: 0,
+        invokeLiveUXFileManager() {
+            fmOpenCalls += 1;
+            return new Promise((res) => {
+                resolveFirstFm = res;
+            });
+        },
+        refreshMediaFieldPreview() {},
+        updateMetaUI() {},
+        syncHiddenInput() {},
+        showToast() {},
+    });
+    const fmCtx = fmRaceCtrl.findNodeContext('fm_node');
+    const firstPickPromise = fmRaceCtrl.openFileManagerPicker('bannerImage', null, fmCtx, null);
+    const secondPickPromise = fmRaceCtrl.openFileManagerPicker('promoIcon', null, fmCtx, null);
+    assert.equal(fmOpenCalls, 1, 'Second concurrent openFileManagerPicker call must be ignored while first dialog is active');
+    await secondPickPromise;
+    resolveFirstFm(['/uploads/picked.png']);
+    await firstPickPromise;
+    assert.equal(fmRaceCtrl.isPickingMedia, false, 'isPickingMedia lock must release in finally');
+    assert.equal(fmRaceCtrl.items[0].extra.bannerImage, '/uploads/picked.png');
+
+    assert.match(sourceCode, /this\.deleteMenuAbortController = ctrl;/);
+    assert.match(sourceCode, /this\.versionValue = 'absent';/);
+    assert.match(sourceCode, /opened\.opener = null;/);
+
+    const demoHtml59 = fs.readFileSync(path.resolve(__dirname, '../../demo/index.html'), 'utf8');
+    const docsHtml59 = fs.readFileSync(path.resolve(__dirname, '../../docs/index.html'), 'utf8');
+    assert.equal(demoHtml59, docsHtml59, 'demo/index.html and docs/index.html must stay byte-for-byte identical after Round 59');
+    assert.match(demoHtml59, /String\(s \?\? ''\)\.replace/);
+    assert.match(demoHtml59, /id="ed-label-\$\{eid\}" class="lmb-input" maxlength="255"/);
+    assert.match(demoHtml59, /field === 'badge' && \/\[\\x00-\\x1F\\x7F\]\/\.test/);
+
+    // 63. Round 60: deleteCurrentMenu failed-switch 'unloaded' optimistic-lock sentinel, 1 MB localStorage draft cap, mid-typing icon preview guard & .is-invalid CSS/playground parity
+    const prevWin60 = globalThis.window;
+    const prevDoc60 = globalThis.document;
+    const prevFetch60 = globalThis.fetch;
+    try {
+        const mockStorageMap = new Map();
+        globalThis.document = {
+            baseURI: 'https://admin.example.com/admin/menus',
+            removeEventListener() {},
+        };
+        globalThis.window = {
+            location: { origin: 'https://admin.example.com' },
+            confirm: () => true,
+            removeEventListener() {},
+            localStorage: {
+                get length() {
+                    return mockStorageMap.size;
+                },
+                key: (i) => Array.from(mockStorageMap.keys())[i] ?? null,
+                getItem: (k) => (mockStorageMap.has(k) ? mockStorageMap.get(k) : null),
+                setItem: (k, v) => mockStorageMap.set(k, String(v)),
+                removeItem: (k) => mockStorageMap.delete(k),
+            },
+        };
+        globalThis.fetch = async (url) => {
+            if (String(url).includes('/menu/delete')) {
+                return {
+                    ok: true,
+                    status: 200,
+                    json: async () => ({
+                        status: 'ok',
+                        deletedCode: 'footer',
+                        availableMenus: [
+                            { code: 'main', name: 'Main Header', locale: 'en', maxDepth: 3, itemCount: 25, hasDraft: true },
+                            { code: 'main', name: 'Ana Menü', locale: 'tr', maxDepth: 3, itemCount: 14, hasDraft: false },
+                        ],
+                    }),
+                };
+            }
+            // Simulate transient network failure when switchMenu('main') fetches /menu/main
+            throw new Error('Network offline');
+        };
+
+        const delFallbackCtrl = Object.assign(Object.create(MenuBuilderController.prototype), {
+            element: { isConnected: true },
+            deleteMenuUrlValue: '/_liveux/menu-builder/menu/delete',
+            loadUrlTemplateValue: '/_liveux/menu-builder/menu/__CODE__',
+            revisionsUrlTemplateValue: '',
+            editorUrlTemplateValue: '',
+            csrfTokenValue: 'csrf_tok',
+            codeValue: 'footer',
+            localeValue: 'en',
+            menuTitle: 'Footer',
+            maxDepthValue: 4,
+            configuredMaxDepthValue: 4,
+            versionValue: 'abcdef0123456789',
+            hasDraftValue: false,
+            items: [{ id: 'f1', type: 'custom', label: 'About', url: '/about', children: [] }],
+            availableMenus: [],
+            localeSummaries: [
+                { locale: 'en', itemCount: 1, savedItemCount: 1, hasDraft: false },
+                { locale: 'tr', itemCount: 0, savedItemCount: 0, hasDraft: false },
+            ],
+            brokenIds: new Set(),
+            staleLabels: {},
+            history: [],
+            future: [],
+            healthHistory: [],
+            healthFuture: [],
+            selectedIds: new Set(),
+            collapsedIds: new Set(),
+            activeAbortControllers: new Set(),
+            menuAbortController: null,
+            localeAbortController: null,
+            isSaving: false,
+            isManagingMenu: false,
+            dirty: false,
+            mutationSeq: 0,
+            menuContextEpoch: 0,
+            hasMenuBarTarget: false,
+            hasTreeRootTarget: false,
+            hasHiddenInputTarget: false,
+            hasToastTarget: false,
+            hasUtilityModalTarget: false,
+            hasSelectModeBtnTarget: false,
+            hasTreeSearchInputTarget: false,
+            translationsValue: {},
+            refreshLoadedSources() {},
+        });
+        await delFallbackCtrl.deleteCurrentMenu(null);
+        assert.equal(delFallbackCtrl.codeValue, 'main');
+        assert.equal(delFallbackCtrl.items.length, 0);
+        assert.equal(
+            delFallbackCtrl.versionValue,
+            'unloaded',
+            'Failed post-delete switchMenu must set non-empty "unloaded" sentinel so Save triggers 409 Conflict instead of wiping server items',
+        );
+        assert.equal(delFallbackCtrl.hasDraftValue, true);
+        assert.equal(delFallbackCtrl.localeSummaries[0].savedItemCount, 25);
+        assert.equal(delFallbackCtrl.localeSummaries[0].hasDraft, true);
+        assert.equal(delFallbackCtrl.localeSummaries[1].savedItemCount, 14);
+
+        // Oversized (> 1 MB) localStorage draft is purged instead of freezing JSON.parse()
+        const draftCapCtrl = Object.assign(Object.create(MenuBuilderController.prototype), {
+            saveUrlValue: '/_liveux/menu-builder/save',
+            hasHiddenInputTarget: false,
+            codeValue: 'main',
+            localeValue: '',
+            maxDepthValue: 4,
+            items: [],
+            pendingDraft: null,
+        });
+        const draftKey60 = draftCapCtrl.draftStorageKey();
+        mockStorageMap.set(draftKey60, `{"items":[${' '.repeat(1050000)}]}`);
+        draftCapCtrl.checkLocalDraft();
+        assert.equal(draftCapCtrl.pendingDraft, null);
+        assert.equal(mockStorageMap.has(draftKey60), false, 'Oversized >1 MB localStorage draft must be removed immediately');
+    } finally {
+        globalThis.window = prevWin60;
+        globalThis.document = prevDoc60;
+        globalThis.fetch = prevFetch60;
+    }
+
+    // scheduleIconLivePreview skips incomplete trailing-colon ('lucide:') / double-colon ('lucide::home') / >100-char names
+    const iconPreviewGuardCtrl = Object.assign(Object.create(MenuBuilderController.prototype), {
+        uxIconsEnabledValue: true,
+        iconPreviewUrlValue: '/_liveux/menu-builder/icons/preview',
+        svgCache: new Map(),
+        iconPreviewTimer: null,
+        iconPreviewAbortController: null,
+    });
+    for (const badTypingIcon of ['lucide:', ':home', 'lucide::home', 'lucide:..', 'a'.repeat(101)]) {
+        iconPreviewGuardCtrl.scheduleIconLivePreview(badTypingIcon, { isConnected: true });
+        assert.equal(iconPreviewGuardCtrl.iconPreviewTimer, null, `Expected "${badTypingIcon}" not to schedule a server preview timer`);
+    }
+
+    const css60 = fs.readFileSync(path.resolve(__dirname, '../../assets/styles/menu_builder.css'), 'utf8');
+    assert.match(css60, /\.lmb-input\.is-invalid,\s*\.lmb-input\.is-invalid:focus/);
+    assert.match(css60, /@media \(forced-colors: active\)[\s\S]*?\.lmb-input\.is-invalid\s*\{\s*outline:\s*2px dashed Highlight;/);
+
+    const demoHtml60 = fs.readFileSync(path.resolve(__dirname, '../../demo/index.html'), 'utf8');
+    const docsHtml60 = fs.readFileSync(path.resolve(__dirname, '../../docs/index.html'), 'utf8');
+    assert.equal(demoHtml60, docsHtml60, 'demo/index.html and docs/index.html must stay byte-for-byte identical after Round 60');
+    assert.match(demoHtml60, /\.lmb-input\.is-invalid,\s*\.lmb-input\.is-invalid:focus/);
+    assert.match(demoHtml60, /copy\.label = `\$\{String\(copy\.label \?\? ''\)\.slice\(0, 248\)\} \(Copy\)`;/);
+
+    // 64. Round 61: O(1) source itemsById Map, event delegation on source list, incremental pagination append & exportJson flushPendingSync
+    let listInnerHtmlWrites = 0;
+    let listListenerRegistrations = 0;
+    const appendedHtmlChunks = [];
+    let loadMoreRemoved = false;
+    const mockLoadMoreBtn = {
+        outerHTML: '',
+        insertAdjacentHTML(pos, html) {
+            appendedHtmlChunks.push({ pos, html });
+        },
+        remove() {
+            loadMoreRemoved = true;
+        },
+    };
+    const mockSourceListEl = {
+        scrollTop: 0,
+        _html: '',
+        get innerHTML() {
+            return this._html;
+        },
+        set innerHTML(val) {
+            listInnerHtmlWrites += 1;
+            this._html = val;
+        },
+        addEventListener() {
+            listListenerRegistrations += 1;
+        },
+        contains: () => true,
+        querySelector(sel) {
+            if (sel === '[data-load-more]') {
+                return loadMoreRemoved ? null : mockLoadMoreBtn;
+            }
+            return null;
+        },
+    };
+
+    const srcPerfCtrl = Object.assign(Object.create(MenuBuilderController.prototype), {
+        element: {
+            querySelector(sel) {
+                if (sel === '[data-source-list="products"]') {
+                    return mockSourceListEl;
+                }
+                return null;
+            },
+        },
+        items: [],
+        sourceMap: new Map([['products', { key: 'products', hierarchical: false }]]),
+        subtreeUrlTemplateValue: '',
+        translationsValue: {},
+        sourceState: {
+            products: {
+                loaded: true,
+                page: 1,
+                hasMore: true,
+                total: 3,
+                query: '',
+                items: [
+                    { entityId: '101', label: 'Mug' },
+                    { entityId: '102', label: 'Pen' },
+                ],
+                itemsById: new Map(),
+                selected: new Map(),
+            },
+        },
+    });
+
+    srcPerfCtrl.renderSourceList('products');
+    assert.equal(listInnerHtmlWrites, 1, 'Initial renderSourceList writes innerHTML once');
+    assert.equal(listListenerRegistrations, 2, 'bindSourceListDelegation binds exactly 2 delegated listeners (change + click)');
+    assert.equal(srcPerfCtrl.sourceState.products.itemsById.get('102')?.label, 'Pen');
+
+    // Incremental page 2 append must NOT rewrite listEl.innerHTML or re-register listeners
+    const page2Item = { entityId: '103', label: 'Notebook' };
+    srcPerfCtrl.sourceState.products.page = 2;
+    srcPerfCtrl.sourceState.products.hasMore = false;
+    srcPerfCtrl.sourceState.products.items.push(page2Item);
+    srcPerfCtrl.sourceState.products.itemsById.set('103', page2Item);
+    srcPerfCtrl.appendSourceItems('products', [page2Item]);
+
+    assert.equal(listInnerHtmlWrites, 1, 'appendSourceItems must append rows incrementally without rewriting listEl.innerHTML');
+    assert.equal(listListenerRegistrations, 2, 'Delegated listeners must not duplicate across incremental appends');
+    assert.equal(appendedHtmlChunks.length, 1);
+    assert.match(appendedHtmlChunks[0].html, /Notebook/);
+    assert.equal(loadMoreRemoved, true, 'Load-more button is removed in place once hasMore becomes false');
+
+    // exportJson flushes pending debounced inline input edits before serializing
+    assert.match(sourceCode, /exportJson\(\)\s*\{\s*this\.flushPendingSync\(\);/);
+
+    // 65. Round 62 (Tur 56): Pending draftSyncTimer flush across editor close/toggle, modals, and locale/menu switches
+    let syncFlushes = 0;
+    const timerRaceCtrl = Object.assign(Object.create(MenuBuilderController.prototype), {
+        element: { isConnected: true },
+        hasUtilityModalTarget: true,
+        utilityModalTarget: {
+            hidden: true,
+            innerHTML: '',
+            querySelector: () => null,
+            querySelectorAll: () => [],
+        },
+        hasTreeRootTarget: true,
+        treeRootTarget: {
+            contains: () => true,
+            querySelector: () => null,
+            querySelectorAll: () => [],
+        },
+        hasMenuBarTarget: false,
+        openEditorId: 'n1',
+        movingNodeId: null,
+        items: [{ id: 'n1', type: 'custom', label: 'Edited', url: '/', visible: true, roles: [], attributes: {}, extra: {}, children: [] }],
+        draftSyncTimer: null,
+        loadUrlTemplateValue: '/_liveux/menu-builder/load/__CODE__',
+        codeValue: 'main',
+        localeValue: 'tr',
+        dirty: true,
+        isSaving: false,
+        isManagingMenu: false,
+        translationsValue: {},
+        syncHiddenInput() {
+            clearTimeout(this.draftSyncTimer);
+            this.draftSyncTimer = null;
+            syncFlushes += 1;
+        },
+        focusFirstInvalidEditorInput: () => false,
+        renderTree: () => {},
+        restoreTreeFocus: () => {},
+        renderPreviewModal: () => {},
+        confirmAction: () => false,
+    });
+
+    try {
+        // Closing inline editor flushes pending 250ms debounce immediately (SSR/headless safe without global window/document)
+        timerRaceCtrl.draftSyncTimer = setTimeout(() => {}, 1_000);
+        timerRaceCtrl.onTreeRootClick({
+            target: {
+                closest(sel) {
+                    if (sel === '[data-node-action]') {
+                        return { disabled: false, getAttribute: () => null, dataset: { nodeAction: 'close-edit', id: 'n1' } };
+                    }
+                    return null;
+                },
+            },
+            stopPropagation() {},
+        });
+        assert.equal(syncFlushes, 1, 'close-edit must flush pending draftSyncTimer immediately');
+        assert.equal(timerRaceCtrl.draftSyncTimer, null);
+
+        // Opening preview modal flushes pending 250ms debounce immediately
+        timerRaceCtrl.draftSyncTimer = setTimeout(() => {}, 1_000);
+        timerRaceCtrl.openPreviewModal();
+        assert.equal(syncFlushes, 2, 'openPreviewModal must flush pending draftSyncTimer immediately');
+        assert.equal(timerRaceCtrl.draftSyncTimer, null);
+
+        // Switching locale flushes pending 250ms debounce under the old locale before checking dirty/confirming
+        timerRaceCtrl.draftSyncTimer = setTimeout(() => {}, 1_000);
+        await timerRaceCtrl.switchLocale('en');
+        assert.equal(syncFlushes, 3, 'switchLocale must flush pending draftSyncTimer before confirmation/network fetch');
+        assert.equal(timerRaceCtrl.draftSyncTimer, null);
+
+        // Switching menu flushes pending 250ms debounce under the old menu before checking dirty/confirming
+        timerRaceCtrl.draftSyncTimer = setTimeout(() => {}, 1_000);
+        await timerRaceCtrl.switchMenu('footer');
+        assert.equal(syncFlushes, 4, 'switchMenu must flush pending draftSyncTimer before confirmation/network fetch');
+        assert.equal(timerRaceCtrl.draftSyncTimer, null);
+    } finally {
+        clearTimeout(timerRaceCtrl.draftSyncTimer);
+    }
+
+    // discardServerDraft and deleteCurrentMenu clear draftSyncTimer after confirmation
+    assert.match(sourceCode, /async discardServerDraft[\s\S]*?clearTimeout\(this\.draftSyncTimer\);\s*this\.draftSyncTimer = null;/);
+    assert.match(sourceCode, /async deleteCurrentMenu[\s\S]*?clearTimeout\(this\.draftSyncTimer\);\s*this\.draftSyncTimer = null;/);
+
+    const demoHtml62 = fs.readFileSync(path.resolve(__dirname, '../../demo/index.html'), 'utf8');
+    const docsHtml62 = fs.readFileSync(path.resolve(__dirname, '../../docs/index.html'), 'utf8');
+    assert.equal(demoHtml62, docsHtml62, 'demo/index.html and docs/index.html must stay byte-for-byte identical after Round 62');
+    assert.match(demoHtml62, /typeof structuredClone === 'function' \? structuredClone\(t\) : JSON\.parse\(JSON\.stringify\(t\)\)/);
+
+    // 66. Round 63 (Tur 57): normalizeNodeMaps 2048-char URL cap & exportJson invalid-editor guard
+    const normUrlCtrl = Object.assign(Object.create(MenuBuilderController.prototype), {
+        extraFieldsValue: { promoLink: { type: 'url' }, heroAsset: { type: 'image' } },
+    });
+    const oversizedUrl = 'https://example.com/' + 'a'.repeat(2040);
+    const normalizedOversized = normUrlCtrl.normalizeNodeMaps([
+        {
+            id: 'u1',
+            type: 'custom',
+            label: 'Oversized',
+            url: oversizedUrl,
+            extra: {
+                bannerUrl: oversizedUrl,
+                bannerImage: oversizedUrl,
+                promoLink: oversizedUrl,
+                heroAsset: '/uploads/valid.webp',
+            },
+            children: [
+                { id: 'u2', type: 'custom', label: 'NonStringUrl', url: 12345, children: [] },
+            ],
+        },
+    ]);
+    assert.equal(normalizedOversized[0].url, '', 'normalizeNodeMaps must strip >2048-char node.url');
+    assert.equal(normalizedOversized[0].extra.bannerUrl, undefined, 'normalizeNodeMaps must strip >2048-char extra.bannerUrl');
+    assert.equal(normalizedOversized[0].extra.bannerImage, undefined, 'normalizeNodeMaps must strip >2048-char extra.bannerImage');
+    assert.equal(normalizedOversized[0].extra.promoLink, undefined, 'normalizeNodeMaps must strip >2048-char configured url extra field');
+    assert.equal(normalizedOversized[0].extra.heroAsset, '/uploads/valid.webp', 'Valid <=2048-char image URL must remain intact');
+    assert.equal(normalizedOversized[0].children[0].url, '', 'Non-string node.url must normalize to empty string');
+
+    let invalidFocusedOnExport = 0;
+    const exportGuardCtrl = Object.assign(Object.create(MenuBuilderController.prototype), {
+        draftSyncTimer: null,
+        flushPendingSync() {},
+        focusFirstInvalidEditorInput() {
+            invalidFocusedOnExport += 1;
+            return true;
+        },
+    });
+    exportGuardCtrl.exportJson();
+    assert.equal(invalidFocusedOnExport, 1, 'exportJson must abort when an inline editor input is currently invalid');
 });

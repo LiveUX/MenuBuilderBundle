@@ -27,12 +27,14 @@ Displaying a menu on your website takes a single Twig function call. MenuBuilder
 
 ```twig
 {{ liveux_menu('main', {
-    preset: 'navbar',      # navbar | mega | footer | mobile_accordion | sitemap
+    preset: 'navbar',      # navbar | mega | footer | mobile_accordion | sitemap (or any alias in liveux_menu_builder.templates)
     locale: 'en',          # Optional: override current request locale (use null for global menu)
     class: 'site-nav',     # Optional: extra CSS class on the root element
-    template: 'menu/custom_nav.html.twig', # Optional: use your own Twig template
+    template: 'menu/custom_nav.html.twig', # Optional: must be registered in liveux_menu_builder.allowed_templates or templates
 }) }}
 ```
+
+> **Security Note:** For defense-in-depth against template injection, `liveux_menu()` only renders built-in presets and templates explicitly allowlisted in `liveux_menu_builder.templates` or `liveux_menu_builder.allowed_templates`. Never pass untrusted request/query parameters into `template`.
 
 ---
 

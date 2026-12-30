@@ -3,6 +3,7 @@ name: CI
 on:
     push:
         branches: [main]
+        tags: ['v*']
     pull_request:
         branches: [main]
 
@@ -54,6 +55,9 @@ jobs:
                       ${EXPECTED_PREFIX}*) ;;
                       *) echo "Expected Symfony ${SYMFONY_REQUIRE}, got ${RESOLVED}" >&2; exit 1 ;;
                   esac
+
+            - name: Security Advisory Audit
+              run: composer audit --no-interaction
 
             - name: Run PHP-CS-Fixer
               run: composer cs:check

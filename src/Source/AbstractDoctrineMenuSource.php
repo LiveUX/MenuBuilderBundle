@@ -20,6 +20,9 @@ use LiveUX\MenuBuilderBundle\Model\MenuSourceResult;
  */
 abstract class AbstractDoctrineMenuSource implements BatchResolvableMenuSourceInterface
 {
+    /** @var array<string, string|null> */
+    private array $identifierFieldTypeCache = [];
+
     public function __construct(
         protected readonly EntityManagerInterface $entityManager,
     ) {
@@ -42,7 +45,9 @@ abstract class AbstractDoctrineMenuSource implements BatchResolvableMenuSourceIn
         $offset = ($safePage - 1) * $safeLimit;
 
         $qb = $this->createBaseQueryBuilder('e');
-        $trimmedQuery = trim($query);
+        $utf8Query = preg_match('//u', $query) === 1 ? $query : mb_scrub($query, 'UTF-8');
+        $cleanQuery = preg_replace('/[\x00-\x1F\x7F]+/', ' ', $utf8Query) ?? $utf8Query;
+        $trimmedQuery = mb_substr(trim($cleanQuery), 0, 120, 'UTF-8');
         if ($trimmedQuery !== '') {
             $this->applySearchFilter($qb, 'e', $trimmedQuery);
         }
@@ -97,7 +102,7 @@ abstract class AbstractDoctrineMenuSource implements BatchResolvableMenuSourceIn
             return [];
         }
 
-        $idField = $this->getIdentifierField();
+        $idField = $this->resolveSafeIdentifierField();
         $fieldType = $this->resolveIdentifierFieldType($idField);
         $prepared = $this->prepareIdentifierBatch($fieldType, array_values(array_unique($entityIds)));
         if ($prepared['values'] === []) {
@@ -161,7 +166,7 @@ abstract class AbstractDoctrineMenuSource implements BatchResolvableMenuSourceIn
             $countQb->resetDQLPart('orderBy')
                 ->setFirstResult(null)
                 ->setMaxResults(null)
-                ->select(sprintf('COUNT(DISTINCT %s.%s)', $alias, $this->getIdentifierField()));
+                ->select(sprintf('COUNT(DISTINCT %s.%s)', $alias, $this->resolveSafeIdentifierField()));
 
             return (int) $countQb->getQuery()->getSingleScalarResult();
         } catch (\Throwable) {
@@ -174,17 +179,31 @@ abstract class AbstractDoctrineMenuSource implements BatchResolvableMenuSourceIn
         return str_replace(['\\', '%', '_'], ['\\\\', '\\%', '\\_'], mb_strtolower($query, 'UTF-8'));
     }
 
+    private function resolveSafeIdentifierField(): string
+    {
+        $idField = trim($this->getIdentifierField());
+        if (preg_match('/^[a-zA-Z_][a-zA-Z0-9_]*\z/', $idField) !== 1) {
+            throw new \LogicException(sprintf('Invalid Doctrine identifier field "%s" in %s.', $idField, static::class));
+        }
+
+        return $idField;
+    }
+
     private function resolveIdentifierFieldType(string $idField): ?string
     {
+        if (array_key_exists($idField, $this->identifierFieldTypeCache)) {
+            return $this->identifierFieldTypeCache[$idField];
+        }
+
         try {
             $metadata = $this->entityManager->getClassMetadata($this->getEntityClass());
             if ($metadata->hasField($idField)) {
-                return $metadata->getTypeOfField($idField);
+                return $this->identifierFieldTypeCache[$idField] = $metadata->getTypeOfField($idField);
             }
         } catch (\Throwable) {
         }
 
-        return null;
+        return $this->identifierFieldTypeCache[$idField] = null;
     }
 
     private function canonicalizeIdentifierKey(?string $fieldType, string $id): string
@@ -343,6 +362,9 @@ abstract class AbstractDoctrineMenuSource implements BatchResolvableMenuSourceIn
 
         $values = [];
         foreach ($entityIds as $id) {
+            if ($id === '' || \strlen($id) > 255 || preg_match('//u', $id) !== 1 || preg_match('/[\x00-\x1F\x7F]/', $id) === 1) {
+                continue;
+            }
             if (!isset($canonicalToRequested[$id])) {
                 $values[] = $id;
             }

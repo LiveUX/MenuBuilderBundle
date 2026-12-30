@@ -108,6 +108,34 @@ Implement `DynamicMenuSourceInterface` (`resolveDynamicChildren(?string $parentE
 
 ---
 
+## Multi-Tenant & Context-Sensitive Sources (`CacheContextAwareMenuSourceInterface`)
+
+By default, resolved menu trees are cached in the shared PSR-6 cache pool (`cache_pool`) by menu code, locale, and Symfony `RequestContext`. If your custom `MenuSourceInterface` returns different URLs, labels, or dynamic children per **tenant, store channel, or permission scope**, implement `CacheContextAwareMenuSourceInterface`:
+
+```php
+use LiveUX\MenuBuilderBundle\Contract\CacheContextAwareMenuSourceInterface;
+use LiveUX\MenuBuilderBundle\Contract\MenuSourceInterface;
+
+final readonly class TenantCategorySource implements MenuSourceInterface, CacheContextAwareMenuSourceInterface
+{
+    public function isSharedCacheable(): bool
+    {
+        return true; // Return false to bypass shared PSR-6 cache completely for strictly per-user sources
+    }
+
+    public function getCacheContextKey(): string
+    {
+        return 'tenant=' . $this->tenantContext->getCurrentTenantId();
+    }
+
+    // ...
+}
+```
+
+MenuBuilder automatically isolates shared PSR-6 cache keys, per-request Twig memoization, and HTTP ETags using `getCacheContextKey()`.
+
+---
+
 ## Automatic Cache Invalidation with `#[InvalidatesMenuCache]`
 
 When an admin renames a Category or changes its slug, you want the cached menu to refresh immediately. Just add `#[InvalidatesMenuCache]` to your Doctrine Entity:

@@ -37,6 +37,7 @@ use LiveUX\MenuBuilderBundle\Source\RouteMenuSource;
 use LiveUX\MenuBuilderBundle\Storage\DoctrineDbalMenuStorage;
 use LiveUX\MenuBuilderBundle\Storage\InMemoryMenuStorage;
 use LiveUX\MenuBuilderBundle\Storage\JsonFileMenuStorage;
+use LiveUX\MenuBuilderBundle\Url\RouteUrlResolver;
 use Symfony\Component\AssetMapper\AssetMapperInterface;
 use Symfony\Component\Config\Definition\Builder\ArrayNodeDefinition;
 use Symfony\Component\Config\Definition\Configurator\DefinitionConfigurator;
@@ -51,7 +52,7 @@ use function Symfony\Component\DependencyInjection\Loader\Configurator\service;
 
 final class MenuBuilderBundle extends AbstractBundle
 {
-    public const string VERSION = '0.1.5';
+    public const string VERSION = '0.1.6';
 
     protected string $extensionAlias = Configuration::ALIAS;
 
@@ -98,6 +99,10 @@ final class MenuBuilderBundle extends AbstractBundle
         $rawInvalidation = is_array($config['cache_invalidation_entities'] ?? null) ? $config['cache_invalidation_entities'] : [];
         $cacheInvalidationEntities = $this->normalizeInvalidationMap($rawInvalidation);
         $allowMenuManagement = $this->resolveBoolOrPlaceholder($config['allow_menu_management'] ?? null, true);
+        $rawTemplates = is_array($config['templates'] ?? null) ? $config['templates'] : [];
+        $templates = $this->normalizeTemplateMap($rawTemplates);
+        $rawAllowedTemplates = is_array($config['allowed_templates'] ?? null) ? $config['allowed_templates'] : [];
+        $allowedTemplates = $this->normalizeStringList($rawAllowedTemplates);
 
         $container->parameters()->set('liveux_menu_builder.skin', $skin);
         $container->parameters()->set('liveux_menu_builder.max_depth', $maxDepth);
@@ -106,6 +111,8 @@ final class MenuBuilderBundle extends AbstractBundle
         $container->parameters()->set('liveux_menu_builder.icons', $icons);
         $container->parameters()->set('liveux_menu_builder.locales', $locales);
         $container->parameters()->set('liveux_menu_builder.allow_menu_management', $allowMenuManagement);
+        $container->parameters()->set('liveux_menu_builder.templates', $templates);
+        $container->parameters()->set('liveux_menu_builder.allowed_templates', $allowedTemplates);
 
         $container->import('../config/services.php');
 
@@ -177,7 +184,20 @@ final class MenuBuilderBundle extends AbstractBundle
      */
     private function registerOptionalRoutesSource(array $routesSourceConfig, ContainerConfigurator $container): void
     {
-        if (!$this->resolveStaticBool($routesSourceConfig['enabled'] ?? null, 'routes_source.enabled', true)) {
+        $enabled = $this->resolveStaticBool($routesSourceConfig['enabled'] ?? null, 'routes_source.enabled', true);
+        $includePatterns = is_array($routesSourceConfig['include_patterns'] ?? null)
+            ? $this->normalizeStringList($routesSourceConfig['include_patterns'])
+            : [];
+        $excludePatterns = is_array($routesSourceConfig['exclude_patterns'] ?? null)
+            ? $this->normalizeStringList($routesSourceConfig['exclude_patterns'])
+            : RouteUrlResolver::DEFAULT_EXCLUDE_PATTERNS;
+
+        $container->services()
+            ->get(RouteUrlResolver::class)
+            ->arg('$includePatterns', $enabled ? $includePatterns : [])
+            ->arg('$excludePatterns', $excludePatterns);
+
+        if (!$enabled) {
             return;
         }
 
@@ -187,12 +207,6 @@ final class MenuBuilderBundle extends AbstractBundle
         $badgeColor = is_string($routesSourceConfig['badge_color'] ?? null) && trim($routesSourceConfig['badge_color']) !== ''
             ? trim($routesSourceConfig['badge_color'])
             : '#0ea5e9';
-        $includePatterns = is_array($routesSourceConfig['include_patterns'] ?? null)
-            ? $this->normalizeStringList($routesSourceConfig['include_patterns'])
-            : [];
-        $excludePatterns = is_array($routesSourceConfig['exclude_patterns'] ?? null)
-            ? $this->normalizeStringList($routesSourceConfig['exclude_patterns'])
-            : ['/^_/', '/^panel_/', '/^admin_/', '/^api_/', '/^liveux_/', '/^ux_/'];
 
         $container->services()
             ->set(RouteMenuSource::class)
@@ -237,6 +251,27 @@ final class MenuBuilderBundle extends AbstractBundle
     }
 
     /**
+     * @param array<mixed, mixed> $raw
+     *
+     * @return array<string, string>
+     */
+    private function normalizeTemplateMap(array $raw): array
+    {
+        $map = [];
+        foreach ($raw as $presetKey => $templateName) {
+            $cleanPreset = trim((string) $presetKey);
+            if ($cleanPreset === '' || !is_string($templateName) || trim($templateName) === '') {
+                continue;
+            }
+            if (preg_match('/^[a-zA-Z0-9_-]{1,64}\z/', $cleanPreset) === 1) {
+                $map[$cleanPreset] = trim($templateName);
+            }
+        }
+
+        return $map;
+    }
+
+    /**
      * @param array<string, list<string>> $configuredEntities
      */
     private function registerOptionalDoctrineCacheListener(
@@ -248,15 +283,22 @@ final class MenuBuilderBundle extends AbstractBundle
             return;
         }
 
-        $container->services()
+        $listenerDef = $container->services()
             ->set(MenuCacheDoctrineListener::class)
                 ->autowire()
                 ->arg('$configuredEntities', $configuredEntities)
+                ->arg('$logger', service('logger')->nullOnInvalid())
                 ->tag('doctrine.event_listener', ['event' => 'postPersist'])
                 ->tag('doctrine.event_listener', ['event' => 'postUpdate'])
                 ->tag('doctrine.event_listener', ['event' => 'postRemove'])
                 ->tag('doctrine.event_listener', ['event' => 'postFlush'])
+                ->tag('kernel.event_listener', ['event' => 'kernel.response', 'method' => 'flushCommittedInvalidations'])
+                ->tag('kernel.event_listener', ['event' => 'kernel.terminate', 'method' => 'flushCommittedInvalidations'])
                 ->tag('kernel.reset', ['method' => 'reset']);
+
+        if (class_exists(\Symfony\Component\Console\ConsoleEvents::class)) {
+            $listenerDef->tag('kernel.event_listener', ['event' => 'console.terminate', 'method' => 'flushCommittedInvalidations']);
+        }
     }
 
     private function registerOptionalProfilerCollector(ContainerConfigurator $container, ContainerBuilder $builder): void
@@ -364,6 +406,7 @@ final class MenuBuilderBundle extends AbstractBundle
                     '$remotePrefixes' => $prefixes,
                     '$allowLock' => $allowLock,
                 ])
+                ->tag('kernel.reset', ['method' => 'reset'])
             ->alias(IconProviderInterface::class, UxIconProvider::class);
 
         if (interface_exists(\Symfony\UX\Icons\IconFinderInterface::class)) {
@@ -585,7 +628,9 @@ final class MenuBuilderBundle extends AbstractBundle
             $services->set(MenuBuilderAssetUsageChecker::class)
                 ->autowire()
                 ->arg('$extraFields', '%liveux_menu_builder.extra_fields%')
-                ->tag('liveux_file_manager.usage_checker');
+                ->arg('$menuManager', service(MenuManager::class))
+                ->tag('liveux_file_manager.usage_checker')
+                ->tag('kernel.reset', ['method' => 'reset']);
         }
     }
 

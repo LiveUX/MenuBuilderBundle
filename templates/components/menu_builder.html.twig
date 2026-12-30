@@ -7,7 +7,7 @@
 {% elseif this.disabled %}
 <div class="lmb-root" data-lmb-skin="{{ this.effectiveSkin }}">
     {% if this.inputName is not null %}
-        <input type="hidden"{% if this.inputId is not null %} id="{{ this.inputId }}"{% endif %} name="{{ this.inputName }}" disabled value="{{ this.initialJson|default('[]') }}"{% for attrName, attrVal in this.safeInputAttributes %} {{ attrName }}="{{ attrVal }}"{% endfor %} />
+        <input type="hidden"{% if this.inputId is not null %} id="{{ this.inputId }}"{% endif %} name="{{ this.inputName }}" disabled value="{{ this.disabledInputValue }}"{% for attrName, attrVal in this.safeInputAttributes %} {{ attrName }}="{{ attrVal }}"{% endfor %} />
     {% endif %}
     <div class="lmb-empty">
         <strong>{{ 'disabled_notice'|trans({}, 'LiveUXMenuBuilderBundle') }}</strong>
@@ -249,7 +249,7 @@
 {% set initialIconSvgs = this.initialIconSvgs(menu) %}
 {% set initialLockedIcons = this.initialLockedIcons(menu) %}
 {% set localeSummaries = this.localeSummaries(menu) %}
-{% set jsonFlags = constant('JSON_UNESCAPED_UNICODE') b-or constant('JSON_HEX_TAG') b-or constant('JSON_HEX_AMP') %}
+{% set jsonFlags = constant('JSON_UNESCAPED_UNICODE') b-or constant('JSON_HEX_TAG') b-or constant('JSON_HEX_AMP') b-or constant('JSON_INVALID_UTF8_SUBSTITUTE') %}
 <div
     class="lmb-root"
     role="region"
@@ -260,7 +260,7 @@
     data-liveux--menu-builder-locale-value="{{ menu.locale ?? '' }}"
     data-liveux--menu-builder-locales-value="{{ localeSummaries|json_encode(jsonFlags) }}"
     data-liveux--menu-builder-max-depth-value="{{ this.effectiveMaxDepth(menu) }}"
-    data-liveux--menu-builder-version-value="{{ menu.versionHash }}"
+    data-liveux--menu-builder-version-value="{{ this.editorVersion(menu) }}"
     data-liveux--menu-builder-has-draft-value="{{ hasServerDraft ? 'true' : 'false' }}"
     data-liveux--menu-builder-broken-ids-value="{{ brokenIds|json_encode(jsonFlags) }}"
     data-liveux--menu-builder-stale-labels-value="{{ staleLabels|json_encode(jsonFlags b-or constant('JSON_FORCE_OBJECT')) }}"

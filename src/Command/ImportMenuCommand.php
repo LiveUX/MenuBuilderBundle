@@ -40,14 +40,20 @@ final class ImportMenuCommand extends Command
     {
         $rawFile = $input->getArgument('file');
         $file = is_string($rawFile) ? trim($rawFile) : '';
-        if ($file === '' || str_contains($file, "\0") || str_contains($file, '://')) {
-            $output->writeln('<error>Invalid file path (stream wrappers and NUL bytes are not allowed).</error>');
+        if ($file === '' || str_contains($file, "\0") || str_contains($file, '://') || ExportMenuCommand::hasWindowsReservedSegment($file)) {
+            $output->writeln('<error>Invalid file path (stream wrappers, reserved device names, and NUL bytes are not allowed).</error>');
 
             return Command::FAILURE;
         }
 
         $normalizedFile = rtrim($file, '/\\');
-        $lstat = $normalizedFile !== '' ? @lstat($normalizedFile) : false;
+        if ($normalizedFile === '' || ExportMenuCommand::hasSymlinkInPathHierarchy($normalizedFile)) {
+            $output->writeln(sprintf('<error>Refusing to import from symlink "%s".</error>', OutputFormatter::escape($file)));
+
+            return Command::FAILURE;
+        }
+
+        $lstat = @lstat($normalizedFile);
         if ($lstat !== false && (($lstat['mode'] & 0170000) === 0120000)) {
             $output->writeln(sprintf('<error>Refusing to import from symlink "%s".</error>', OutputFormatter::escape($file)));
 
@@ -118,8 +124,9 @@ final class ImportMenuCommand extends Command
         $name = isset($data['name']) && is_string($data['name']) && trim($data['name']) !== ''
             ? trim($data['name'])
             : null;
-        $requestedDepth = isset($data['maxDepth']) && is_int($data['maxDepth']) ? $data['maxDepth'] : $this->configuredMaxDepth;
-        $maxDepth = min($this->configuredMaxDepth, max(1, $requestedDepth));
+        $explicitMaxDepth = isset($data['maxDepth']) && is_int($data['maxDepth'])
+            ? min($this->configuredMaxDepth, max(1, $data['maxDepth']))
+            : null;
         if (array_key_exists('locale', $data) && $data['locale'] !== null && !is_string($data['locale'])) {
             $output->writeln('<error>JSON field "locale" must be a string or null.</error>');
 
@@ -134,9 +141,11 @@ final class ImportMenuCommand extends Command
                 code: trim($data['code']),
                 rawItems: $data['items'],
                 name: $name,
-                maxDepth: $maxDepth,
+                maxDepth: $explicitMaxDepth,
                 locale: $locale,
                 forceOverwrite: true,
+                defaultMaxDepth: $this->configuredMaxDepth,
+                maxDepthCeiling: $this->configuredMaxDepth,
             );
         } catch (InvalidMenuTreeException|\InvalidArgumentException $e) {
             $output->writeln(sprintf('<error>Validation failed: %s</error>', OutputFormatter::escape($e->getMessage())));

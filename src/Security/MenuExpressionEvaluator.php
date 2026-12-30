@@ -174,6 +174,10 @@ final class MenuExpressionEvaluator implements ResetInterface
 
     private function parseAndValidate(string $trimmed): ParsedExpression
     {
+        if (preg_match('//u', $trimmed) !== 1 || preg_match('/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/', $trimmed) === 1) {
+            throw new InvalidMenuTreeException('visibilityExpression contains malformed UTF-8 or invalid control characters.');
+        }
+
         if (mb_strlen($trimmed, 'UTF-8') > 255) {
             throw new InvalidMenuTreeException('visibilityExpression exceeds maximum length of 255 characters.');
         }

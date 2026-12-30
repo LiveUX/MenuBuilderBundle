@@ -23,6 +23,21 @@ final class LiveUXHubDataCollector extends DataCollector
     private array $panels = [];
 
     /**
+     * Per-render summary memoization across toolbar, sidebar, and panel blocks (never serialized).
+     *
+     * @var array<string, array{
+     *     label: string,
+     *     shortLabel: string,
+     *     version: ?string,
+     *     count: int,
+     *     badge: ?string,
+     *     status: string,
+     *     metrics: list<array{label: string, value: string, status?: string}>,
+     * }>
+     */
+    private array $summaryMemo = [];
+
+    /**
      * @param list<array{id: string, label: string, template: string, priority: int}> $panels
      */
     public function __construct(array $panels = [])
@@ -35,6 +50,7 @@ final class LiveUXHubDataCollector extends DataCollector
 
     public function collect(Request $request, Response $response, ?\Throwable $exception = null): void
     {
+        $this->summaryMemo = [];
         $this->data = [
             'panels' => $this->panels,
         ];
@@ -47,6 +63,7 @@ final class LiveUXHubDataCollector extends DataCollector
 
     public function reset(): void
     {
+        $this->summaryMemo = [];
         $this->data = [
             'panels' => $this->panels,
         ];
@@ -78,11 +95,16 @@ final class LiveUXHubDataCollector extends DataCollector
      */
     public function summarize(object $collector, string $fallbackLabel): array
     {
+        $memoKey = spl_object_id($collector) . "\0" . $fallbackLabel;
+        if (isset($this->summaryMemo[$memoKey])) {
+            return $this->summaryMemo[$memoKey];
+        }
+
         if (method_exists($collector, 'getLiveuxProfilerSummary')) {
             try {
                 $raw = $collector->getLiveuxProfilerSummary();
             } catch (\Throwable) {
-                return [
+                return $this->summaryMemo[$memoKey] = [
                     'label' => $fallbackLabel,
                     'shortLabel' => $fallbackLabel,
                     'version' => null,
@@ -93,11 +115,11 @@ final class LiveUXHubDataCollector extends DataCollector
                 ];
             }
             if (is_array($raw)) {
-                return $this->normalizeSummary($raw, $fallbackLabel);
+                return $this->summaryMemo[$memoKey] = $this->normalizeSummary($raw, $fallbackLabel);
             }
         }
 
-        return [
+        return $this->summaryMemo[$memoKey] = [
             'label' => $fallbackLabel,
             'shortLabel' => $fallbackLabel,
             'version' => null,
@@ -162,7 +184,7 @@ final class LiveUXHubDataCollector extends DataCollector
                 $entryValue = $rawValue;
             } elseif (is_bool($rawValue)) {
                 $entryValue = $rawValue ? 'true' : 'false';
-            } elseif (is_int($rawValue) || is_float($rawValue)) {
+            } elseif (is_int($rawValue) || (is_float($rawValue) && is_finite($rawValue))) {
                 $entryValue = (string) $rawValue;
             } else {
                 $entryValue = '';

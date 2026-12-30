@@ -75,10 +75,12 @@ final class TreeSerializer
      */
     private function denormalizeNode(array $data, int $currentDepth, int &$nodeCount): MenuItemNode
     {
+        if (array_key_exists('children', $data) && $data['children'] !== null && !is_array($data['children'])) {
+            throw new InvalidMenuTreeException('Menu item "children" field must be a JSON list.');
+        }
         $rawChildren = isset($data['children']) && is_array($data['children']) ? $data['children'] : [];
-        $id = isset($data['id']) && is_scalar($data['id'])
-            ? trim((string) $data['id'])
-            : $this->generateId();
+        $rawId = isset($data['id']) && is_scalar($data['id']) ? trim((string) $data['id']) : '';
+        $id = $rawId !== '' ? $rawId : $this->generateId();
 
         return new MenuItemNode(
             id: $id,

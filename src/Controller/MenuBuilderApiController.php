@@ -13,6 +13,7 @@ use LiveUX\MenuBuilderBundle\Exception\MenuAlreadyExistsException;
 use LiveUX\MenuBuilderBundle\Exception\MenuVersionConflictException;
 use LiveUX\MenuBuilderBundle\Model\MenuDefinition;
 use LiveUX\MenuBuilderBundle\Model\MenuItemNode;
+use LiveUX\MenuBuilderBundle\Model\MenuSourceResult;
 use LiveUX\MenuBuilderBundle\Security\MenuSecurityChecker;
 use LiveUX\MenuBuilderBundle\Service\MenuManager;
 use LiveUX\MenuBuilderBundle\Source\MenuSourceRegistry;
@@ -28,6 +29,7 @@ final readonly class MenuBuilderApiController
     private const int MAX_PAYLOAD_BYTES = 524288; // 512 KB
     private const int MAX_QUERY_LENGTH = 120;
     private const int MAX_PAGE = 1000;
+    private const int MAX_PLUGIN_RESULT_NODES = 500;
 
     private int $configuredMaxDepth;
 
@@ -50,11 +52,17 @@ final readonly class MenuBuilderApiController
             return $guardError;
         }
 
+        if (!$this->isValidSourceKey($source)) {
+            return $this->jsonNoStore(['error' => 'Invalid menu source key.'], Response::HTTP_BAD_REQUEST);
+        }
+
         if (!$this->sourceRegistry->has($source)) {
             return $this->jsonNoStore(['error' => sprintf('Unknown source "%s".', $source)], Response::HTTP_NOT_FOUND);
         }
 
-        $query = mb_substr($this->readQueryString($request, 'q'), 0, self::MAX_QUERY_LENGTH);
+        $rawQuery = $this->readQueryString($request, 'q');
+        $cleanQuery = preg_replace('/[\x00-\x1F\x7F]+/', ' ', $rawQuery) ?? $rawQuery;
+        $query = mb_substr(trim($cleanQuery), 0, self::MAX_QUERY_LENGTH, 'UTF-8');
         $page = min(self::MAX_PAGE, max(1, $this->readQueryInt($request, 'page', 1)));
         $limit = min(50, max(1, $this->readQueryInt($request, 'limit', 20)));
 
@@ -64,7 +72,17 @@ final readonly class MenuBuilderApiController
             return $this->jsonNoStore(['error' => $e->getMessage()], Response::HTTP_BAD_REQUEST);
         }
 
-        return $this->jsonNoStore($result->toArray());
+        if (count($result->items) > $limit) {
+            $result = new MenuSourceResult(
+                items: array_slice($result->items, 0, $limit),
+                page: min(self::MAX_PAGE, max(1, $result->page)),
+                limit: $limit,
+                hasMore: true,
+                total: $result->total,
+            );
+        }
+
+        return $this->jsonNoStore($result->jsonSerialize());
     }
 
     public function resolveSubtree(string $source, string $entityId, Request $request): JsonResponse
@@ -72,6 +90,10 @@ final readonly class MenuBuilderApiController
         $guardError = $this->guardReadRequest($request);
         if ($guardError !== null) {
             return $guardError;
+        }
+
+        if (!$this->isValidSourceKey($source)) {
+            return $this->jsonNoStore(['error' => 'Invalid menu source key.'], Response::HTTP_BAD_REQUEST);
         }
 
         if (!$this->sourceRegistry->has($source)) {
@@ -91,10 +113,12 @@ final readonly class MenuBuilderApiController
         $requestedDepth = $this->readQueryInt($request, 'maxDepth', $this->configuredMaxDepth);
         $safeMaxDepth = min($this->configuredMaxDepth, max(1, $requestedDepth));
         try {
-            $nodes = $instance->resolveSubtree($trimmedEntityId, $safeMaxDepth);
+            $rawNodes = $instance->resolveSubtree($trimmedEntityId, $safeMaxDepth);
         } catch (\InvalidArgumentException $e) {
             return $this->jsonNoStore(['error' => $e->getMessage()], Response::HTTP_BAD_REQUEST);
         }
+        $budget = self::MAX_PLUGIN_RESULT_NODES;
+        $nodes = $this->clampPluginNodes($rawNodes, $safeMaxDepth, $budget);
         $iconMeta = $this->buildNodeIconMeta($nodes);
 
         return $this->jsonNoStore([
@@ -109,6 +133,10 @@ final readonly class MenuBuilderApiController
         $guardError = $this->guardReadRequest($request);
         if ($guardError !== null) {
             return $guardError;
+        }
+
+        if (!$this->isValidSourceKey($source)) {
+            return $this->jsonNoStore(['error' => 'Invalid menu source key.'], Response::HTTP_BAD_REQUEST);
         }
 
         if (!$this->sourceRegistry->has($source)) {
@@ -128,10 +156,12 @@ final readonly class MenuBuilderApiController
         $requestedDepth = $this->readQueryInt($request, 'maxDepth', $this->configuredMaxDepth);
         $safeMaxDepth = min($this->configuredMaxDepth, max(1, $requestedDepth));
         try {
-            $nodes = $instance->resolveDynamicChildren($parentId, $safeMaxDepth);
+            $rawNodes = $instance->resolveDynamicChildren($parentId, $safeMaxDepth);
         } catch (\InvalidArgumentException $e) {
             return $this->jsonNoStore(['error' => $e->getMessage()], Response::HTTP_BAD_REQUEST);
         }
+        $budget = self::MAX_PLUGIN_RESULT_NODES;
+        $nodes = $this->clampPluginNodes($rawNodes, $safeMaxDepth, $budget);
         $iconMeta = $this->buildNodeIconMeta($nodes);
 
         return $this->jsonNoStore([
@@ -159,12 +189,12 @@ final readonly class MenuBuilderApiController
         }
 
         $locale = null;
-        if (($fieldError = $this->readOptionalStringField($payload, 'locale', $locale)) !== null) {
+        if (($fieldError = $this->readOptionalStringField($payload, 'locale', $locale, true, 16)) !== null) {
             return $fieldError;
         }
 
         $expectedVersion = null;
-        if (($fieldError = $this->readOptionalStringField($payload, 'expectedVersion', $expectedVersion, false)) !== null) {
+        if (($fieldError = $this->readOptionalStringField($payload, 'expectedVersion', $expectedVersion, false, 64)) !== null) {
             return $fieldError;
         }
         $forceOverwrite = ($payload['forceOverwrite'] ?? false) === true;
@@ -182,6 +212,7 @@ final readonly class MenuBuilderApiController
                 return $this->jsonNoStore(['error' => $e->getMessage()], Response::HTTP_UNPROCESSABLE_ENTITY);
             }
 
+            $effectiveMenu = $discarded ?? $this->menuManager->getOrCreateMenu($code, null, $this->configuredMaxDepth, $locale);
             $liveItems = $discarded !== null ? $discarded->items : [];
             $health = $this->menuManager->inspectNodes($liveItems);
             $iconMeta = $this->buildNodeIconMeta($liveItems);
@@ -189,7 +220,9 @@ final readonly class MenuBuilderApiController
             return $this->jsonNoStore([
                 'status' => 'ok',
                 'hasDraft' => false,
-                'version' => $discarded?->getVersionHash() ?? '',
+                'name' => $effectiveMenu->name,
+                'maxDepth' => min($this->configuredMaxDepth, max(1, $effectiveMenu->maxDepth)),
+                'version' => $discarded !== null ? $discarded->getVersionHash() : MenuManager::UNPERSISTED_VERSION,
                 'items' => $liveItems,
                 'brokenIds' => $health['brokenIds'],
                 'staleLabels' => (object) $health['staleLabels'],
@@ -215,6 +248,7 @@ final readonly class MenuBuilderApiController
             $safeMaxDepth = min($this->configuredMaxDepth, max(1, $payload['maxDepth']));
         }
 
+        $warmNodes = [];
         try {
             $saved = $this->menuManager->saveRawTree(
                 code: $code,
@@ -227,6 +261,7 @@ final readonly class MenuBuilderApiController
                 asDraft: $asDraft,
                 defaultMaxDepth: $this->configuredMaxDepth,
                 maxDepthCeiling: $this->configuredMaxDepth,
+                denormalizedNodes: $warmNodes,
             );
         } catch (MenuVersionConflictException $e) {
             return $this->jsonNoStore([
@@ -238,7 +273,6 @@ final readonly class MenuBuilderApiController
             return $this->jsonNoStore(['error' => $e->getMessage()], Response::HTTP_UNPROCESSABLE_ENTITY);
         }
 
-        $warmNodes = $asDraft ? ($this->menuManager->getDraftItems($saved) ?? $saved->items) : $saved->items;
         $this->warmSavedMenuIcons($warmNodes);
         $health = $this->menuManager->inspectNodes($warmNodes);
 
@@ -284,7 +318,7 @@ final readonly class MenuBuilderApiController
         }
 
         $fromLocale = null;
-        if (($fieldError = $this->readOptionalStringField($payload, 'fromLocale', $fromLocale)) !== null) {
+        if (($fieldError = $this->readOptionalStringField($payload, 'fromLocale', $fromLocale, true, 16)) !== null) {
             return $fieldError;
         }
 
@@ -385,12 +419,12 @@ final readonly class MenuBuilderApiController
         $requestedLocales = $this->parseRequestedLocales($this->readQueryString($request, 'locales'));
 
         try {
-            $menu = $this->menuManager->getOrCreateMenu($code, null, $this->configuredMaxDepth, $locale);
+            $resolved = $this->menuManager->resolveEditorMenu($code, null, $this->configuredMaxDepth, $locale);
         } catch (InvalidMenuTreeException|\InvalidArgumentException $e) {
             return $this->jsonNoStore(['error' => $e->getMessage()], Response::HTTP_BAD_REQUEST);
         }
 
-        return $this->jsonNoStore($this->buildEditorMenuPayload($menu, $requestedLocales));
+        return $this->jsonNoStore($this->buildEditorMenuPayload($resolved['menu'], $requestedLocales, $resolved['persisted']));
     }
 
     public function createMenu(Request $request): JsonResponse
@@ -418,7 +452,7 @@ final readonly class MenuBuilderApiController
         }
 
         $locale = null;
-        if (($fieldError = $this->readOptionalStringField($payload, 'locale', $locale)) !== null) {
+        if (($fieldError = $this->readOptionalStringField($payload, 'locale', $locale, true, 16)) !== null) {
             return $fieldError;
         }
         $requestedDepth = isset($payload['maxDepth']) && is_int($payload['maxDepth'])
@@ -426,11 +460,11 @@ final readonly class MenuBuilderApiController
             : $this->configuredMaxDepth;
         $safeMaxDepth = min($this->configuredMaxDepth, max(1, $requestedDepth));
         $fromCode = null;
-        if (($fieldError = $this->readOptionalStringField($payload, 'fromCode', $fromCode)) !== null) {
+        if (($fieldError = $this->readOptionalStringField($payload, 'fromCode', $fromCode, true, 120)) !== null) {
             return $fieldError;
         }
         $fromLocale = null;
-        if (($fieldError = $this->readOptionalStringField($payload, 'fromLocale', $fromLocale)) !== null) {
+        if (($fieldError = $this->readOptionalStringField($payload, 'fromLocale', $fromLocale, true, 16)) !== null) {
             return $fieldError;
         }
         $requestedLocales = $this->parseRequestedLocales($payload['locales'] ?? null);
@@ -486,11 +520,11 @@ final readonly class MenuBuilderApiController
         }
 
         $locale = null;
-        if (($fieldError = $this->readOptionalStringField($payload, 'locale', $locale)) !== null) {
+        if (($fieldError = $this->readOptionalStringField($payload, 'locale', $locale, true, 16)) !== null) {
             return $fieldError;
         }
         $expectedVersion = null;
-        if (($fieldError = $this->readOptionalStringField($payload, 'expectedVersion', $expectedVersion, false)) !== null) {
+        if (($fieldError = $this->readOptionalStringField($payload, 'expectedVersion', $expectedVersion, false, 64)) !== null) {
             return $fieldError;
         }
         $forceOverwrite = ($payload['forceOverwrite'] ?? false) === true;
@@ -579,9 +613,13 @@ final readonly class MenuBuilderApiController
             ]);
         }
 
-        $query = mb_substr($this->readQueryString($request, 'q'), 0, self::MAX_QUERY_LENGTH);
+        $rawQuery = $this->readQueryString($request, 'q');
+        $cleanQuery = preg_replace('/[\x00-\x1F\x7F]+/', ' ', $rawQuery) ?? $rawQuery;
+        $query = mb_substr(trim($cleanQuery), 0, self::MAX_QUERY_LENGTH, 'UTF-8');
         $rawPrefix = $this->readQueryString($request, 'prefix');
-        $prefix = $rawPrefix !== '' ? $rawPrefix : null;
+        $cleanPrefix = preg_replace('/[\x00-\x1F\x7F]+/', '', $rawPrefix) ?? $rawPrefix;
+        $trimmedPrefix = mb_substr(trim($cleanPrefix), 0, 40, 'UTF-8');
+        $prefix = $trimmedPrefix !== '' ? $trimmedPrefix : null;
         $limit = min(48, max(1, $this->readQueryInt($request, 'limit', 36)));
 
         $remote = $this->iconProvider->searchRemote($query, $prefix, $limit);
@@ -602,7 +640,9 @@ final readonly class MenuBuilderApiController
             return $guardError;
         }
 
-        $name = mb_substr($this->readQueryString($request, 'name'), 0, 120);
+        $rawName = $this->readQueryString($request, 'name');
+        $cleanName = preg_replace('/[\x00-\x1F\x7F]+/', ' ', $rawName) ?? $rawName;
+        $name = mb_substr(trim($cleanName), 0, 120, 'UTF-8');
         if ($name === '') {
             return $this->jsonNoStore(['error' => 'Icon name is required.'], Response::HTTP_BAD_REQUEST);
         }
@@ -634,7 +674,9 @@ final readonly class MenuBuilderApiController
             return $payload;
         }
 
-        $name = isset($payload['name']) && is_string($payload['name']) ? mb_substr(trim($payload['name']), 0, 120) : '';
+        $rawName = isset($payload['name']) && is_string($payload['name']) ? $payload['name'] : '';
+        $cleanName = preg_replace('/[\x00-\x1F\x7F]+/', ' ', $rawName) ?? $rawName;
+        $name = mb_substr(trim($cleanName), 0, 120, 'UTF-8');
         if ($name === '') {
             return $this->jsonNoStore(['error' => 'Icon name is required.'], Response::HTTP_BAD_REQUEST);
         }
@@ -731,7 +773,7 @@ final readonly class MenuBuilderApiController
      *
      * @return array<string, mixed>
      */
-    private function buildEditorMenuPayload(MenuDefinition $menu, array $requestedLocales = []): array
+    private function buildEditorMenuPayload(MenuDefinition $menu, array $requestedLocales = [], bool $persisted = true): array
     {
         $editorItems = $this->menuManager->getDraftItems($menu) ?? $menu->items;
         $health = $this->menuManager->inspectNodes($editorItems);
@@ -746,7 +788,7 @@ final readonly class MenuBuilderApiController
             'name' => $menu->name,
             'locale' => $menu->locale,
             'maxDepth' => min($this->configuredMaxDepth, max(1, $menu->maxDepth)),
-            'version' => $menu->getVersionHash(),
+            'version' => $persisted ? $menu->getVersionHash() : MenuManager::UNPERSISTED_VERSION,
             'hasDraft' => isset($menu->metadata['draft']) && is_array($menu->metadata['draft']),
             'items' => $editorItems,
             'brokenIds' => $health['brokenIds'],
@@ -773,6 +815,36 @@ final readonly class MenuBuilderApiController
         );
     }
 
+    /**
+     * Bounds and sanitizes third-party source plugin trees by depth, total node count, field safety,
+     * and divider leaf invariants before icon collection and JSON serialization.
+     *
+     * @param list<MenuItemNode> $nodes
+     *
+     * @return list<MenuItemNode>
+     */
+    private function clampPluginNodes(array $nodes, int $maxLevels, int &$remainingBudget): array
+    {
+        if ($maxLevels <= 0 || $remainingBudget <= 0) {
+            return [];
+        }
+
+        $clamped = [];
+        foreach ($nodes as $node) {
+            if ($remainingBudget <= 0) {
+                break;
+            }
+            --$remainingBudget;
+            $sanitized = $this->menuManager->sanitizePluginNode($node, true);
+            $children = ($maxLevels > 1 && $remainingBudget > 0 && $sanitized->type !== 'divider' && $sanitized->children !== [])
+                ? $this->clampPluginNodes($sanitized->children, $maxLevels - 1, $remainingBudget)
+                : [];
+            $clamped[] = $children === $sanitized->children ? $sanitized : $sanitized->withChildren($children);
+        }
+
+        return $clamped;
+    }
+
     private function guardReadRequest(Request $request): ?JsonResponse
     {
         if (!$this->securityChecker->canEdit()) {
@@ -780,7 +852,7 @@ final readonly class MenuBuilderApiController
         }
 
         $fetchSite = strtolower(trim((string) $request->headers->get('Sec-Fetch-Site', '')));
-        if ($fetchSite === 'cross-site' || $fetchSite === 'same-site') {
+        if ($fetchSite === 'cross-site' || $fetchSite === 'same-site' || $this->hasCrossOriginHeader($request)) {
             return $this->jsonNoStore(['error' => 'Cross-origin read requests are not allowed.'], Response::HTTP_FORBIDDEN);
         }
 
@@ -794,7 +866,7 @@ final readonly class MenuBuilderApiController
     private function hasInvalidUtf8Value(mixed $value, int $depth = 0): bool
     {
         if ($depth > 8) {
-            return false;
+            return true;
         }
         if (is_string($value)) {
             return preg_match('//u', $value) !== 1;
@@ -817,7 +889,7 @@ final readonly class MenuBuilderApiController
         }
 
         $fetchSite = strtolower(trim((string) $request->headers->get('Sec-Fetch-Site', '')));
-        if ($fetchSite === 'cross-site' || $fetchSite === 'same-site') {
+        if ($fetchSite === 'cross-site' || $fetchSite === 'same-site' || $this->hasCrossOriginHeader($request)) {
             return $this->jsonNoStore(['error' => 'Cross-site mutation requests are not allowed.'], Response::HTTP_FORBIDDEN);
         }
 
@@ -844,14 +916,21 @@ final readonly class MenuBuilderApiController
             return $this->jsonNoStore(['error' => 'Payload exceeds maximum allowed size.'], Response::HTTP_REQUEST_ENTITY_TOO_LARGE);
         }
 
-        $rawContent = $request->getContent();
-        if (strlen($rawContent) > self::MAX_PAYLOAD_BYTES) {
+        $stream = $request->getContent(true);
+        $rawContent = stream_get_contents($stream, self::MAX_PAYLOAD_BYTES + 1);
+        if ($rawContent === false) {
+            return $this->jsonNoStore(['error' => 'Unable to read request payload.'], Response::HTTP_BAD_REQUEST);
+        }
+        if (\strlen($rawContent) > self::MAX_PAYLOAD_BYTES) {
             return $this->jsonNoStore(['error' => 'Payload exceeds maximum allowed size.'], Response::HTTP_REQUEST_ENTITY_TOO_LARGE);
         }
 
         $payload = json_decode($rawContent, true, 32);
         if (!is_array($payload)) {
             return $this->jsonNoStore(['error' => 'Invalid or overly nested JSON payload.'], Response::HTTP_BAD_REQUEST);
+        }
+        if ($payload !== [] && array_is_list($payload)) {
+            return $this->jsonNoStore(['error' => 'JSON payload must be an object.'], Response::HTTP_BAD_REQUEST);
         }
 
         return $payload;
@@ -887,23 +966,97 @@ final readonly class MenuBuilderApiController
         return $this->csrfTokenManager->isTokenValid(new CsrfToken(self::CSRF_TOKEN_ID, $token));
     }
 
+    private function hasCrossOriginHeader(Request $request): bool
+    {
+        $rawOrigin = trim((string) $request->headers->get('Origin', ''));
+        if ($rawOrigin !== '') {
+            if (strtolower($rawOrigin) === 'null') {
+                return true;
+            }
+            $expectedOrigin = $this->resolveNormalizedExpectedOrigin($request);
+            $actualOrigin = self::normalizeOriginUrl($rawOrigin, true);
+
+            return $expectedOrigin === null || $actualOrigin === null || $actualOrigin !== $expectedOrigin;
+        }
+
+        $rawReferer = trim((string) $request->headers->get('Referer', ''));
+        if ($rawReferer === '') {
+            return false;
+        }
+
+        $expectedOrigin = $this->resolveNormalizedExpectedOrigin($request);
+        $refererOrigin = self::normalizeOriginUrl($rawReferer, false);
+
+        return $expectedOrigin === null || $refererOrigin === null || $refererOrigin !== $expectedOrigin;
+    }
+
+    private function resolveNormalizedExpectedOrigin(Request $request): ?string
+    {
+        try {
+            return self::normalizeOriginUrl($request->getSchemeAndHttpHost(), true);
+        } catch (\Throwable) {
+            return null;
+        }
+    }
+
+    private static function normalizeOriginUrl(string $rawUrl, bool $strictOriginOnly): ?string
+    {
+        $trimmed = rtrim(trim($rawUrl), '/');
+        if ($trimmed === '' || preg_match('/[\x00-\x20\x7F\\\\]/', $trimmed) === 1) {
+            return null;
+        }
+
+        $parts = parse_url($trimmed);
+        if (!is_array($parts) || !isset($parts['scheme'], $parts['host'])) {
+            return null;
+        }
+
+        if ($strictOriginOnly && (isset($parts['path']) || isset($parts['query']) || isset($parts['fragment']) || isset($parts['user']) || isset($parts['pass']))) {
+            return null;
+        }
+
+        $scheme = strtolower($parts['scheme']);
+        if ($scheme !== 'http' && $scheme !== 'https') {
+            return null;
+        }
+
+        $host = strtolower($parts['host']);
+        $port = $parts['port'] ?? null;
+        $isDefaultPort = ($scheme === 'http' && $port === 80) || ($scheme === 'https' && $port === 443);
+
+        return $scheme . '://' . $host . ($port !== null && !$isDefaultPort ? ':' . $port : '');
+    }
+
     /**
      * @param array<string, mixed> $payload
      */
-    private function readOptionalStringField(array $payload, string $field, ?string &$value, bool $emptyAsNull = true): ?JsonResponse
-    {
+    private function readOptionalStringField(
+        array $payload,
+        string $field,
+        ?string &$value,
+        bool $emptyAsNull = true,
+        int $maxLength = 128,
+    ): ?JsonResponse {
         if (!array_key_exists($field, $payload) || $payload[$field] === null) {
             $value = null;
 
             return null;
         }
-        if (!is_string($payload[$field])) {
-            return $this->jsonNoStore(['error' => sprintf('Field "%s" must be a string or null.', $field)], Response::HTTP_BAD_REQUEST);
+        if (!is_string($payload[$field]) || preg_match('//u', $payload[$field]) !== 1) {
+            return $this->jsonNoStore(['error' => sprintf('Field "%s" must be a valid UTF-8 string or null.', $field)], Response::HTTP_BAD_REQUEST);
         }
         $trimmed = trim($payload[$field]);
+        if (mb_strlen($trimmed, 'UTF-8') > $maxLength || preg_match('/[\x00-\x1F\x7F]/', $trimmed) === 1) {
+            return $this->jsonNoStore(['error' => sprintf('Field "%s" exceeds maximum length or contains control characters.', $field)], Response::HTTP_BAD_REQUEST);
+        }
         $value = ($emptyAsNull && $trimmed === '') ? null : $trimmed;
 
         return null;
+    }
+
+    private function isValidSourceKey(string $source): bool
+    {
+        return preg_match('/^[a-zA-Z0-9_-]{1,64}\z/', $source) === 1;
     }
 
     private function isValidEntityId(string $value): bool

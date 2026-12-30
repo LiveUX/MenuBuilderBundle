@@ -2,5 +2,6 @@
 /.phpunit.cache/
 /.php-cs-fixer.cache
 /composer.lock
+/docs/AUDIT-*.md
 .DS_Store
 Thumbs.db

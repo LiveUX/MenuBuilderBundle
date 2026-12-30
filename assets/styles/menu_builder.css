@@ -225,7 +225,8 @@
 .lmb-input:focus, .lmb-select:focus {
   outline: 2px solid transparent; outline-offset: 1px; border-color: var(--lmb-primary-text, var(--lmb-primary)); box-shadow: 0 0 0 3px var(--lmb-primary-ring);
 }
-.lmb-input.is-invalid {
+.lmb-input.is-invalid,
+.lmb-input.is-invalid:focus {
   border-color: var(--lmb-danger); box-shadow: 0 0 0 3px var(--lmb-danger-soft);
 }
 .lmb-label { display: block; font-size: 12px; font-weight: 500; color: var(--lmb-text-muted); margin-bottom: 4px; }
@@ -1325,6 +1326,10 @@
   .lmb-locale-draft-dot {
     background-color: Highlight;
     forced-color-adjust: none;
+  }
+  .lmb-input.is-invalid {
+    outline: 2px dashed Highlight;
+    outline-offset: 1px;
   }
   .lmb-btn.is-active,
   .lmb-mobile-tab.is-active,

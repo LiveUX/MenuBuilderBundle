@@ -37,7 +37,9 @@ return static function (ContainerConfigurator $container): void {
         ->tag('kernel.reset', ['method' => 'reset']);
 
     $services->set(RouteUrlResolver::class)
-        ->tag('liveux_menu_builder.url_resolver', ['priority' => 10]);
+        ->arg('$router', service('router')->nullOnInvalid())
+        ->tag('liveux_menu_builder.url_resolver', ['priority' => 10])
+        ->tag('kernel.reset', ['method' => 'reset']);
 
     $services->set(ChainUrlResolver::class)
         ->arg('$resolvers', tagged_iterator('liveux_menu_builder.url_resolver'));
@@ -69,6 +71,8 @@ return static function (ContainerConfigurator $container): void {
 
     $services->set(MenuBuilderExtension::class)
         ->arg('$iconProvider', service(IconProviderInterface::class)->nullOnInvalid())
+        ->arg('$customTemplates', '%liveux_menu_builder.templates%')
+        ->arg('$allowedTemplates', '%liveux_menu_builder.allowed_templates%')
         ->tag('twig.extension')
         ->tag('kernel.reset', ['method' => 'reset']);
 

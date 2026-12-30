@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace LiveUX\MenuBuilderBundle\EventListener;
 
+use Doctrine\DBAL\Connection;
 use Doctrine\ORM\EntityManagerInterface;
 use Doctrine\ORM\Event\OnClearEventArgs;
 use Doctrine\ORM\Event\OnFlushEventArgs;
@@ -15,6 +16,7 @@ use Doctrine\Persistence\ObjectManager;
 use Doctrine\Persistence\Proxy;
 use LiveUX\MenuBuilderBundle\Attribute\InvalidatesMenuCache;
 use LiveUX\MenuBuilderBundle\Service\MenuManager;
+use Psr\Log\LoggerInterface;
 use Symfony\Contracts\Service\ResetInterface;
 
 final class MenuCacheDoctrineListener implements ResetInterface
@@ -31,6 +33,15 @@ final class MenuCacheDoctrineListener implements ResetInterface
      * @var \WeakMap<ObjectManager, array{all: bool, codes: array<int|string, string>}>
      */
     private \WeakMap $pendingByManager;
+
+    /**
+     * Invalidations produced by an inner EntityManager::flush() while an outer DBAL transaction
+     * is still uncommitted. Shared PSR-6 version rotation is deferred until the outer transaction
+     * commits so concurrent workers cannot cache uncommitted DB state under the new version token.
+     *
+     * @var \WeakMap<Connection, array{all: bool, codes: array<int|string, string>}>
+     */
+    private \WeakMap $deferredByConnection;
 
     /**
      * Pending invalidations for direct/unscoped calls (e.g. handleEntity()).
@@ -50,14 +61,17 @@ final class MenuCacheDoctrineListener implements ResetInterface
     public function __construct(
         private readonly MenuManager $menuManager,
         array $configuredEntities = [],
+        private readonly ?LoggerInterface $logger = null,
     ) {
         $this->pendingByManager = new \WeakMap();
+        $this->deferredByConnection = new \WeakMap();
+        $this->menuManager->registerPreReadCallback($this->flushCommittedInvalidations(...));
 
         $normalized = [];
         foreach ($configuredEntities as $entityClass => $codes) {
             $cleanClass = ltrim(trim($entityClass), '\\');
             if ($cleanClass !== '') {
-                $normalized[$cleanClass] = $codes;
+                $normalized[$cleanClass] = self::normalizeCodeList($codes);
             }
         }
         $this->configuredEntities = $normalized;
@@ -108,7 +122,55 @@ final class MenuCacheDoctrineListener implements ResetInterface
         $manager = $args->getObjectManager();
         if (!$manager->isOpen()) {
             unset($this->pendingByManager[$manager]);
+            // @phpstan-ignore instanceof.alwaysTrue (ObjectManager on ORM 2.x, EntityManagerInterface on ORM 3.x)
+            if ($manager instanceof EntityManagerInterface) {
+                unset($this->deferredByConnection[$manager->getConnection()]);
+            }
         }
+    }
+
+    /**
+     * Discards deferred invalidations for a rolled-back outer DBAL transaction.
+     */
+    public function discardDeferredInvalidations(?Connection $connection = null): void
+    {
+        if ($connection !== null) {
+            unset($this->deferredByConnection[$connection]);
+
+            return;
+        }
+
+        $this->deferredByConnection = new \WeakMap();
+    }
+
+    /**
+     * Dispatches any invalidations that were deferred behind an outer DBAL transaction once that
+     * transaction has finished committing (`!$connection->isTransactionActive()`).
+     */
+    public function flushCommittedInvalidations(): void
+    {
+        if (count($this->deferredByConnection) === 0) {
+            return;
+        }
+
+        $committedConnections = [];
+        $buckets = [];
+        foreach ($this->deferredByConnection as $connection => $bucket) {
+            if (!$connection->isTransactionActive()) {
+                $committedConnections[] = $connection;
+                $buckets[] = $bucket;
+            }
+        }
+
+        if ($buckets === []) {
+            return;
+        }
+
+        foreach ($committedConnections as $committed) {
+            unset($this->deferredByConnection[$committed]);
+        }
+
+        $this->dispatchMergedBuckets($buckets);
     }
 
     /**
@@ -122,10 +184,19 @@ final class MenuCacheDoctrineListener implements ResetInterface
 
     public function flushPendingInvalidations(?ObjectManager $manager = null): void
     {
+        $this->flushCommittedInvalidations();
+
         if ($manager !== null) {
             $bucket = $this->pendingByManager[$manager] ?? null;
             unset($this->pendingByManager[$manager]);
             if ($bucket === null || ($manager instanceof EntityManagerInterface && !$manager->isOpen())) {
+                return;
+            }
+
+            if ($manager instanceof EntityManagerInterface && $manager->getConnection()->isTransactionActive()) {
+                $this->deferBucketForConnection($manager->getConnection(), $bucket);
+                $this->menuManager->reset();
+
                 return;
             }
 
@@ -138,25 +209,69 @@ final class MenuCacheDoctrineListener implements ResetInterface
             return;
         }
 
-        $invalidateAll = false;
-        $codes = [];
         $buckets = [];
         if ($this->unscopedPending !== null) {
             $buckets[] = $this->unscopedPending;
             $this->unscopedPending = null;
         }
+        $hasDeferredInOuterTx = false;
         foreach ($this->pendingByManager as $pendingManager => $bucket) {
             if ($pendingManager instanceof EntityManagerInterface && !$pendingManager->isOpen()) {
+                continue;
+            }
+            if ($pendingManager instanceof EntityManagerInterface && $pendingManager->getConnection()->isTransactionActive()) {
+                $this->deferBucketForConnection($pendingManager->getConnection(), $bucket);
+                $hasDeferredInOuterTx = true;
                 continue;
             }
             $buckets[] = $bucket;
         }
         $this->pendingByManager = new \WeakMap();
 
+        if ($hasDeferredInOuterTx) {
+            $this->menuManager->reset();
+        }
+
         if ($buckets === []) {
             return;
         }
 
+        $this->dispatchMergedBuckets($buckets);
+    }
+
+    public function reset(): void
+    {
+        $this->flushCommittedInvalidations();
+        $this->pendingByManager = new \WeakMap();
+        $this->deferredByConnection = new \WeakMap();
+        $this->unscopedPending = null;
+    }
+
+    /**
+     * @param array{all: bool, codes: array<int|string, string>} $incoming
+     */
+    private function deferBucketForConnection(Connection $connection, array $incoming): void
+    {
+        $existing = $this->deferredByConnection[$connection] ?? ['all' => false, 'codes' => []];
+        if ($existing['all'] || $incoming['all']) {
+            $this->deferredByConnection[$connection] = ['all' => true, 'codes' => []];
+
+            return;
+        }
+
+        foreach ($incoming['codes'] as $code) {
+            $existing['codes'][$code] = $code;
+        }
+        $this->deferredByConnection[$connection] = $existing;
+    }
+
+    /**
+     * @param list<array{all: bool, codes: array<int|string, string>}> $buckets
+     */
+    private function dispatchMergedBuckets(array $buckets): void
+    {
+        $invalidateAll = false;
+        $codes = [];
         foreach ($buckets as $bucket) {
             if ($bucket['all']) {
                 $invalidateAll = true;
@@ -168,12 +283,6 @@ final class MenuCacheDoctrineListener implements ResetInterface
         }
 
         $this->dispatchInvalidations($invalidateAll, array_values($codes));
-    }
-
-    public function reset(): void
-    {
-        $this->pendingByManager = new \WeakMap();
-        $this->unscopedPending = null;
     }
 
     private function flushUnscopedInvalidations(): void
@@ -195,8 +304,13 @@ final class MenuCacheDoctrineListener implements ResetInterface
         if ($invalidateAll) {
             try {
                 $this->menuManager->invalidateAllCaches();
-            } catch (\Throwable) {
-                // Never abort an unrelated business entity flush on transient cache/storage failures.
+            } catch (\Throwable $e) {
+                // Never abort an unrelated business entity flush on transient cache/storage failures,
+                // while emitting a structured warning log for operational visibility.
+                $this->logger?->warning('LiveUX MenuBuilder failed to invalidate all menu caches after Doctrine flush.', [
+                    'scope' => 'all',
+                    'exception' => $e,
+                ]);
             }
 
             return;
@@ -205,8 +319,12 @@ final class MenuCacheDoctrineListener implements ResetInterface
         foreach ($codes as $code) {
             try {
                 $this->menuManager->invalidateCache($code);
-            } catch (\Throwable) {
+            } catch (\Throwable $e) {
                 // Never abort an unrelated business entity flush on misconfigured codes or transient cache failures.
+                $this->logger?->warning('LiveUX MenuBuilder failed to invalidate menu cache after Doctrine flush.', [
+                    'menu_code' => $code,
+                    'exception' => $e,
+                ]);
                 continue;
             }
         }
@@ -257,7 +375,10 @@ final class MenuCacheDoctrineListener implements ResetInterface
      */
     private function resolveRealClass(object $entity): string
     {
-        if ($entity instanceof Proxy) {
+        $isLazyProxy = $entity instanceof Proxy
+            || (interface_exists(\Symfony\Component\VarExporter\LazyObjectInterface::class) && $entity instanceof \Symfony\Component\VarExporter\LazyObjectInterface)
+            || str_contains($entity::class, '\\__CG__\\');
+        if ($isLazyProxy) {
             $parent = get_parent_class($entity);
             if ($parent !== false) {
                 return $parent;
@@ -351,14 +472,35 @@ final class MenuCacheDoctrineListener implements ResetInterface
         foreach ($reflection->getAttributes(InvalidatesMenuCache::class) as $attr) {
             $hasTrigger = true;
             $instance = $attr->newInstance();
-            if ($instance->menuCodes === []) {
+            $attrCodes = self::normalizeCodeList($instance->menuCodes);
+            if ($attrCodes === []) {
                 return [];
             }
-            foreach ($instance->menuCodes as $code) {
+            foreach ($attrCodes as $code) {
                 $codes[] = $code;
             }
         }
 
         return $hasTrigger ? $codes : null;
+    }
+
+    /**
+     * @param array<mixed, mixed> $rawCodes
+     *
+     * @return list<string>
+     */
+    private static function normalizeCodeList(array $rawCodes): array
+    {
+        $clean = [];
+        foreach ($rawCodes as $code) {
+            if (is_string($code)) {
+                $trimmed = trim($code);
+                if ($trimmed !== '') {
+                    $clean[] = $trimmed;
+                }
+            }
+        }
+
+        return array_values(array_unique($clean));
     }
 }

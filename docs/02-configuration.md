@@ -85,6 +85,12 @@ liveux_menu_builder:
     cache_invalidation_entities:
         App\Entity\Category: ['main', 'footer']
         App\Entity\Page: ['main']
+
+    # 13. Optional allowlisted custom Twig templates & preset aliases for liveux_menu()
+    templates:
+        custom_header: 'menu/custom_header.html.twig'
+    allowed_templates:
+        - 'menu/custom_nav.html.twig'
 ```
 
 ---

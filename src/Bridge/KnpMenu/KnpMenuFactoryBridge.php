@@ -8,6 +8,7 @@ use Knp\Menu\FactoryInterface;
 use Knp\Menu\ItemInterface;
 use LiveUX\MenuBuilderBundle\Model\MenuItemNode;
 use LiveUX\MenuBuilderBundle\Service\MenuManager;
+use LiveUX\MenuBuilderBundle\Tree\TreeValidator;
 use Symfony\Component\HttpFoundation\RequestStack;
 
 final readonly class KnpMenuFactoryBridge
@@ -27,8 +28,13 @@ final readonly class KnpMenuFactoryBridge
      */
     public function createMenu(string $code, ?string $locale = null, array $rootOptions = [], bool $fallbackToRequestLocale = true): ItemInterface
     {
-        $effectiveLocale = $locale;
-        if ($effectiveLocale === null && $fallbackToRequestLocale) {
+        $effectiveLocale = null;
+        if ($locale !== null) {
+            $trimmedLocale = trim($locale);
+            if ($trimmedLocale !== '' && preg_match('/^[a-zA-Z0-9_\-]{1,16}\z/', $trimmedLocale) === 1) {
+                $effectiveLocale = $trimmedLocale;
+            }
+        } elseif ($fallbackToRequestLocale) {
             $raw = $this->requestStack?->getCurrentRequest()?->getLocale();
             if ($raw !== null && $raw !== '' && preg_match('/^[a-zA-Z0-9_\-]{1,16}\z/', $raw) === 1) {
                 $effectiveLocale = $raw;
@@ -72,9 +78,13 @@ final readonly class KnpMenuFactoryBridge
                 ];
             }
 
+            $trimmedUrl = trim($node->url);
+            $safeUri = ($trimmedUrl !== '' && mb_strlen($trimmedUrl, 'UTF-8') <= TreeValidator::MAX_URL_LENGTH && TreeValidator::isSafeUrl($trimmedUrl))
+                ? $trimmedUrl
+                : '#';
             $options = [
                 'label' => $node->type === 'divider' ? '' : $node->label,
-                'uri' => $isStructural ? null : ($node->url !== '' ? $node->url : '#'),
+                'uri' => $isStructural ? null : $safeUri,
                 'attributes' => $this->buildItemAttributes($node),
                 'linkAttributes' => $isStructural ? [] : $this->buildLinkAttributes($node),
                 'extras' => $extras,
@@ -82,7 +92,7 @@ final readonly class KnpMenuFactoryBridge
 
             $childKey = $this->resolveUniqueChildKey($parent, $node->id);
             $child = $parent->addChild($childKey, $options);
-            if ($node->children !== []) {
+            if ($node->type !== 'divider' && $node->children !== []) {
                 $this->addChildren($child, $node->children);
             }
         }

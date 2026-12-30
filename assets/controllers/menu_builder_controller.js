@@ -337,7 +337,10 @@ export default class extends Controller {
         this.revisionsAbortController = null;
         this.cloneAbortController = null;
         this.saveAbortController = null;
+        this.createMenuAbortController = null;
         this.updateMenuAbortController = null;
+        this.deleteMenuAbortController = null;
+        this.isPickingMedia = false;
         this.activeAbortControllers = new Set();
         this.inFlightDetachIds = new Set();
         this.inFlightSubtrees = new Set();
@@ -402,7 +405,13 @@ export default class extends Controller {
                 this.renderTree(false);
             }
         };
-        this.boundFormSubmit = () => this.flushPendingSync();
+        this.boundFormSubmit = (e) => {
+            this.flushPendingSync();
+            if (this.focusFirstInvalidEditorInput()) {
+                e?.preventDefault?.();
+                e?.stopPropagation?.();
+            }
+        };
         this.boundElementKeyDown = (e) => {
             if (e.key === 'Enter' && this.hasHiddenInputTarget && e.target?.tagName === 'INPUT') {
                 const type = String(e.target.type || '').toLowerCase();
@@ -446,6 +455,7 @@ export default class extends Controller {
         this.filterTimer = null;
         this.lastModalTriggerEl = null;
         this.lastModalTriggerNodeId = null;
+        this.isPickingMedia = false;
         this.cancelDrag();
         this.closeMenuSwitcher();
         this.closeContextMenu();
@@ -569,9 +579,17 @@ export default class extends Controller {
             this.saveAbortController.abort();
             this.saveAbortController = null;
         }
+        if (this.createMenuAbortController) {
+            this.createMenuAbortController.abort();
+            this.createMenuAbortController = null;
+        }
         if (this.updateMenuAbortController) {
             this.updateMenuAbortController.abort();
             this.updateMenuAbortController = null;
+        }
+        if (this.deleteMenuAbortController) {
+            this.deleteMenuAbortController.abort();
+            this.deleteMenuAbortController = null;
         }
         this.abortPendingClone();
         this.activeAbortControllers.forEach((ctrl) => ctrl.abort());
@@ -620,6 +638,7 @@ export default class extends Controller {
                 total: null,
                 query: '',
                 items: [],
+                itemsById: new Map(),
                 selected: new Map(),
             };
         });
@@ -728,9 +747,12 @@ export default class extends Controller {
 
         const baseUrl = this.sourceUrlTemplateValue.replace('__SOURCE__', encodeURIComponent(key));
         const sep = baseUrl.includes('?') ? '&' : '?';
-        const url = `${baseUrl}${sep}q=${encodeURIComponent(st.query)}&page=${page}&limit=20`;
+        const url = this.resolveSameOriginApiUrl(`${baseUrl}${sep}q=${encodeURIComponent(st.query)}&page=${page}&limit=20`);
 
         try {
+            if (!url) {
+                throw new Error('Blocked unsafe API URL');
+            }
             const response = await fetch(url, {
                 headers: { Accept: 'application/json', 'X-Requested-With': 'XMLHttpRequest' },
                 signal: ctrl.signal,
@@ -747,8 +769,32 @@ export default class extends Controller {
             st.hasMore = Boolean(data.hasMore);
             st.total = typeof data.total === 'number' ? data.total : (append ? st.total : null);
             const incoming = Array.isArray(data.items) ? data.items : [];
-            st.items = append ? [...st.items, ...incoming] : incoming;
-            this.renderSourceList(key);
+            if (!st.itemsById) {
+                st.itemsById = new Map();
+            }
+            if (append) {
+                const appendedItems = [];
+                incoming.forEach((it) => {
+                    const entityKey = String(it?.entityId ?? '');
+                    if (!st.itemsById.has(entityKey)) {
+                        st.items.push(it);
+                        appendedItems.push(it);
+                    }
+                    st.itemsById.set(entityKey, it);
+                });
+                if (listEl && listEl.querySelector('.lmb-entity-row')) {
+                    this.appendSourceItems(key, appendedItems);
+                } else {
+                    this.renderSourceList(key);
+                }
+            } else {
+                st.items = incoming;
+                st.itemsById.clear();
+                incoming.forEach((it) => {
+                    st.itemsById.set(String(it?.entityId ?? ''), it);
+                });
+                this.renderSourceList(key);
+            }
         } catch (err) {
             if (err?.name === 'AbortError' || !this.element.isConnected || this.abortControllers[key] !== ctrl) {
                 return;
@@ -762,6 +808,9 @@ export default class extends Controller {
                 st.hasMore = false;
                 st.total = null;
                 st.items = [];
+                if (st.itemsById) {
+                    st.itemsById.clear();
+                }
                 this.updateSourceMeta(key);
                 if (listEl) {
                     listEl.innerHTML = `<div class="lmb-loading-box">${this.escapeHtml(this.t('load_error', 'Yükleme başarısız'))}</div>`;
@@ -831,89 +880,82 @@ export default class extends Controller {
         }
     }
 
-    renderSourceList(key, precomputedInMenuSet = null) {
-        const st = this.sourceState[key];
-        if (!st) {
-            return;
-        }
-        const safeKey = this.escapeSelector(key);
-        const listEl = this.element.querySelector(`[data-source-list="${safeKey}"]`);
-        if (!listEl) {
-            return;
-        }
+    renderSourceRowHtml(key, it, checked, isHierarchical, inMenuSet) {
+        const entityKey = String(it?.entityId ?? '');
+        const inMenu = inMenuSet.has(`${key}::${entityKey}`);
+        return `
+            <div class="lmb-entity-row ${checked ? 'is-selected' : ''}">
+                <label>
+                    <input type="checkbox" data-entity-id="${this.escapeAttr(entityKey)}" ${checked ? 'checked' : ''} />
+                    <span class="lmb-entity-text">
+                        <span class="lmb-entity-name-row">
+                            <span class="lmb-entity-name" title="${this.escapeAttr(it.label)}">${this.escapeHtml(it.label)}</span>
+                            ${inMenu ? `<span class="lmb-in-menu-pill">${this.svgIcon('check', 10)} ${this.escapeHtml(this.t('in_menu', 'Menüde'))}</span>` : ''}
+                        </span>
+                        ${it.subtitle ? `<span class="lmb-entity-sub">${this.escapeHtml(it.subtitle)}</span>` : ''}
+                    </span>
+                </label>
+                <div class="lmb-entity-row-actions">
+                    ${isHierarchical ? `<button class="lmb-btn lmb-btn-icon lmb-btn-ghost" type="button" data-add-subtree="${this.escapeAttr(entityKey)}" title="${this.escapeAttr(this.t('add_with_children', 'Alt öğeleriyle birlikte ekle'))}" aria-label="${this.escapeAttr(this.t('add_with_children', 'Alt öğeleriyle birlikte ekle'))}">${this.svgIcon('git-branch', 13)}</button>` : ''}
+                    <button class="lmb-btn lmb-btn-icon lmb-btn-ghost" type="button" data-quick-add="${this.escapeAttr(entityKey)}" title="${this.escapeAttr(this.t('add_to_menu', 'Menüye Ekle'))}" aria-label="${this.escapeAttr(this.t('add_to_menu', 'Menüye Ekle'))}">+</button>
+                </div>
+            </div>
+        `;
+    }
 
-        const prevScrollTop = listEl.scrollTop;
-        const srcMeta = this.sourceMap.get(key);
-        const isHierarchical = Boolean(srcMeta?.hierarchical && this.subtreeUrlTemplateValue);
-        const inMenuSet = precomputedInMenuSet || this.getInMenuEntitySet();
-
+    renderSourceLoadMoreHtml(key, st, exactTotal) {
+        if (!st.hasMore) {
+            return '';
+        }
         const formatCount = (n) => Number(n).toLocaleString();
-        const exactTotal = typeof st.total === 'number'
-            ? st.total
-            : (st.loaded && !st.hasMore ? st.items.length : null);
-
-        this.updateSourceMeta(key);
-
-        if (!st.items.length) {
-            listEl.innerHTML = `<div class="lmb-loading-box">${this.escapeHtml(this.t('no_results', 'Sonuç bulunamadı'))}</div>`;
-            return;
-        }
-
         const loadMoreProgress = exactTotal !== null
             ? `<span class="lmb-load-more-count">${this.escapeHtml(`${formatCount(st.items.length)} / ${formatCount(exactTotal)}`)}</span>`
             : '';
+        return `<button class="lmb-load-more" type="button" data-load-more="${this.escapeAttr(key)}"><span>${this.escapeHtml(this.t('load_more', 'Daha fazla yükle'))}</span>${loadMoreProgress}</button>`;
+    }
 
-        listEl.innerHTML = st.items.map((it) => {
-            const entityKey = String(it.entityId ?? '');
-            const checked = st.selected.has(entityKey);
-            const inMenu = inMenuSet.has(`${key}::${entityKey}`);
-            return `
-                <div class="lmb-entity-row ${checked ? 'is-selected' : ''}">
-                    <label>
-                        <input type="checkbox" data-entity-id="${this.escapeAttr(entityKey)}" ${checked ? 'checked' : ''} />
-                        <span class="lmb-entity-text">
-                            <span class="lmb-entity-name-row">
-                                <span class="lmb-entity-name" title="${this.escapeAttr(it.label)}">${this.escapeHtml(it.label)}</span>
-                                ${inMenu ? `<span class="lmb-in-menu-pill">${this.svgIcon('check', 10)} ${this.escapeHtml(this.t('in_menu', 'Menüde'))}</span>` : ''}
-                            </span>
-                            ${it.subtitle ? `<span class="lmb-entity-sub">${this.escapeHtml(it.subtitle)}</span>` : ''}
-                        </span>
-                    </label>
-                    <div class="lmb-entity-row-actions">
-                        ${isHierarchical ? `<button class="lmb-btn lmb-btn-icon lmb-btn-ghost" type="button" data-add-subtree="${this.escapeAttr(entityKey)}" title="${this.escapeAttr(this.t('add_with_children', 'Alt öğeleriyle birlikte ekle'))}" aria-label="${this.escapeAttr(this.t('add_with_children', 'Alt öğeleriyle birlikte ekle'))}">${this.svgIcon('git-branch', 13)}</button>` : ''}
-                        <button class="lmb-btn lmb-btn-icon lmb-btn-ghost" type="button" data-quick-add="${this.escapeAttr(entityKey)}" title="${this.escapeAttr(this.t('add_to_menu', 'Menüye Ekle'))}" aria-label="${this.escapeAttr(this.t('add_to_menu', 'Menüye Ekle'))}">+</button>
-                    </div>
-                </div>
-            `;
-        }).join('') + (st.hasMore ? `<button class="lmb-load-more" type="button" data-load-more="${this.escapeAttr(key)}"><span>${this.escapeHtml(this.t('load_more', 'Daha fazla yükle'))}</span>${loadMoreProgress}</button>` : '');
+    bindSourceListDelegation(key, listEl) {
+        if (!listEl || listEl._lmbDelegated === this) {
+            return;
+        }
+        listEl._lmbDelegated = this;
 
-        listEl.scrollTop = prevScrollTop;
-
-        listEl.querySelectorAll('input[type="checkbox"]').forEach((cb) => {
-            cb.addEventListener('change', () => {
-                const targetId = cb.dataset.entityId;
-                const item = st.items.find((x) => String(x.entityId ?? '') === targetId);
-                if (!item) {
-                    return;
-                }
-                if (cb.checked) {
-                    st.selected.set(targetId, item);
-                } else {
-                    st.selected.delete(targetId);
-                }
-                const row = cb.closest('.lmb-entity-row');
-                if (row) {
-                    row.classList.toggle('is-selected', cb.checked);
-                }
-                this.updateSourceMeta(key);
-            });
+        listEl.addEventListener('change', (e) => {
+            const cb = e.target?.closest?.('input[type="checkbox"][data-entity-id]');
+            if (!cb || !listEl.contains(cb)) {
+                return;
+            }
+            const st = this.sourceState[key];
+            if (!st) {
+                return;
+            }
+            const targetId = cb.dataset.entityId;
+            const item = st.itemsById?.get(targetId) || st.items.find((x) => String(x.entityId ?? '') === targetId);
+            if (!item) {
+                return;
+            }
+            if (cb.checked) {
+                st.selected.set(targetId, item);
+            } else {
+                st.selected.delete(targetId);
+            }
+            const row = cb.closest('.lmb-entity-row');
+            if (row) {
+                row.classList.toggle('is-selected', cb.checked);
+            }
+            this.updateSourceMeta(key);
         });
 
-        listEl.querySelectorAll('[data-quick-add]').forEach((btn) => {
-            btn.addEventListener('click', (e) => {
+        listEl.addEventListener('click', (e) => {
+            const quickBtn = e.target?.closest?.('[data-quick-add]');
+            if (quickBtn && listEl.contains(quickBtn)) {
                 e.stopPropagation();
-                const targetId = btn.dataset.quickAdd;
-                const item = st.items.find((x) => String(x.entityId ?? '') === targetId);
+                const st = this.sourceState[key];
+                if (!st) {
+                    return;
+                }
+                const targetId = quickBtn.dataset.quickAdd;
+                const item = st.itemsById?.get(targetId) || st.items.find((x) => String(x.entityId ?? '') === targetId);
                 if (!item) {
                     return;
                 }
@@ -927,24 +969,114 @@ export default class extends Controller {
                 this.renderTree();
                 this.highlightMovedNode(node.id);
                 this.showToast(`"${node.label}" ${this.t('added', 'eklendi')}`);
-            });
-        });
+                return;
+            }
 
-        listEl.querySelectorAll('[data-add-subtree]').forEach((btn) => {
-            btn.addEventListener('click', (e) => {
+            const subtreeBtn = e.target?.closest?.('[data-add-subtree]');
+            if (subtreeBtn && listEl.contains(subtreeBtn)) {
                 e.stopPropagation();
-                this.addSubtreeFromSource(key, btn.dataset.addSubtree, btn);
-            });
-        });
+                this.addSubtreeFromSource(key, subtreeBtn.dataset.addSubtree, subtreeBtn);
+                return;
+            }
 
-        const moreBtn = listEl.querySelector('[data-load-more]');
-        if (moreBtn) {
-            moreBtn.addEventListener('click', () => {
+            const moreBtn = e.target?.closest?.('[data-load-more]');
+            if (moreBtn && listEl.contains(moreBtn)) {
+                const st = this.sourceState[key];
+                if (!st || moreBtn.disabled) {
+                    return;
+                }
                 moreBtn.disabled = true;
                 moreBtn.textContent = this.t('loading', 'Yükleniyor...');
                 this.fetchSourcePage(key, st.page + 1, true);
+            }
+        });
+    }
+
+    appendSourceItems(key, incomingItems) {
+        const st = this.sourceState[key];
+        if (!st) {
+            return;
+        }
+        const safeKey = this.escapeSelector(key);
+        const listEl = this.element.querySelector(`[data-source-list="${safeKey}"]`);
+        if (!listEl) {
+            return;
+        }
+        this.bindSourceListDelegation(key, listEl);
+        this.updateSourceMeta(key);
+
+        const srcMeta = this.sourceMap.get(key);
+        const isHierarchical = Boolean(srcMeta?.hierarchical && this.subtreeUrlTemplateValue);
+        const inMenuSet = this.getInMenuEntitySet();
+        const exactTotal = typeof st.total === 'number'
+            ? st.total
+            : (st.loaded && !st.hasMore ? st.items.length : null);
+
+        const rowsHtml = incomingItems.map((it) => {
+            const entityKey = String(it?.entityId ?? '');
+            return this.renderSourceRowHtml(key, it, st.selected.has(entityKey), isHierarchical, inMenuSet);
+        }).join('');
+
+        const existingMoreBtn = listEl.querySelector('[data-load-more]');
+        if (existingMoreBtn) {
+            if (rowsHtml) {
+                existingMoreBtn.insertAdjacentHTML('beforebegin', rowsHtml);
+            }
+            if (st.hasMore) {
+                existingMoreBtn.outerHTML = this.renderSourceLoadMoreHtml(key, st, exactTotal);
+            } else {
+                existingMoreBtn.remove();
+            }
+        } else {
+            const nextHtml = rowsHtml + this.renderSourceLoadMoreHtml(key, st, exactTotal);
+            if (nextHtml) {
+                listEl.insertAdjacentHTML('beforeend', nextHtml);
+            }
+        }
+    }
+
+    renderSourceList(key, precomputedInMenuSet = null) {
+        const st = this.sourceState[key];
+        if (!st) {
+            return;
+        }
+        const safeKey = this.escapeSelector(key);
+        const listEl = this.element.querySelector(`[data-source-list="${safeKey}"]`);
+        if (!listEl) {
+            return;
+        }
+
+        if (!st.itemsById || st.itemsById.size !== st.items.length) {
+            st.itemsById = new Map();
+            st.items.forEach((it) => {
+                st.itemsById.set(String(it?.entityId ?? ''), it);
             });
         }
+
+        this.bindSourceListDelegation(key, listEl);
+
+        const prevScrollTop = listEl.scrollTop;
+        const srcMeta = this.sourceMap.get(key);
+        const isHierarchical = Boolean(srcMeta?.hierarchical && this.subtreeUrlTemplateValue);
+        const inMenuSet = precomputedInMenuSet || this.getInMenuEntitySet();
+
+        const exactTotal = typeof st.total === 'number'
+            ? st.total
+            : (st.loaded && !st.hasMore ? st.items.length : null);
+
+        this.updateSourceMeta(key);
+
+        if (!st.items.length) {
+            listEl.innerHTML = `<div class="lmb-loading-box">${this.escapeHtml(this.t('no_results', 'Sonuç bulunamadı'))}</div>`;
+            return;
+        }
+
+        listEl.innerHTML = st.items.map((it) => {
+            const entityKey = String(it?.entityId ?? '');
+            return this.renderSourceRowHtml(key, it, st.selected.has(entityKey), isHierarchical, inMenuSet);
+        }).join('') + this.renderSourceLoadMoreHtml(key, st, exactTotal);
+
+        listEl.scrollTop = prevScrollTop;
     }
 
     refreshLoadedSources(force = false) {
@@ -1002,9 +1134,13 @@ export default class extends Controller {
             .replace('__SOURCE__', encodeURIComponent(key))
             .replace('__ID__', encodeURIComponent(entityId));
         const sep = url.includes('?') ? '&' : '?';
+        const fetchUrl = this.resolveSameOriginApiUrl(`${url}${sep}maxDepth=${remainingForTarget}`);
 
         try {
-            const response = await fetch(`${url}${sep}maxDepth=${remainingForTarget}`, {
+            if (!fetchUrl) {
+                throw new Error('Blocked unsafe API URL');
+            }
+            const response = await fetch(fetchUrl, {
                 headers: { Accept: 'application/json', 'X-Requested-With': 'XMLHttpRequest' },
                 signal: controller.signal,
             });
@@ -1095,8 +1231,12 @@ export default class extends Controller {
         const parentParam = initialCtx.node.entityId !== null && initialCtx.node.entityId !== undefined && initialCtx.node.entityId !== ''
             ? `&parentId=${encodeURIComponent(initialCtx.node.entityId)}`
             : '';
+        const fetchUrl = this.resolveSameOriginApiUrl(`${baseUrl}${sep}maxDepth=${remainingDepth}${parentParam}`);
         try {
-            const response = await fetch(`${baseUrl}${sep}maxDepth=${remainingDepth}${parentParam}`, {
+            if (!fetchUrl) {
+                throw new Error('Blocked unsafe API URL');
+            }
+            const response = await fetch(fetchUrl, {
                 headers: { Accept: 'application/json', 'X-Requested-With': 'XMLHttpRequest' },
                 signal: controller.signal,
             });
@@ -1220,6 +1360,7 @@ export default class extends Controller {
             this.showToast(this.t('max_depth_reached', 'Maksimum derinlik sınırı'));
             return;
         }
+        this.flushPendingSync();
         this.pushHistory();
         this.insertNodes([node]);
         this.movingNodeId = null;
@@ -1266,8 +1407,7 @@ export default class extends Controller {
         if (!nodes.length) {
             return false;
         }
-        const maxAddedDepth = Math.max(...nodes.map((n) => this.getSubtreeDepth(n)));
-        return maxAddedDepth <= this.getRemainingDepthForInsertTarget();
+        return this.getMaxListSubtreeDepth(nodes) <= this.getRemainingDepthForInsertTarget();
     }
 
     clearActiveFilterForInsertion() {
@@ -1497,22 +1637,29 @@ export default class extends Controller {
         await this.save(false, true);
     }
 
+    focusFirstInvalidEditorInput() {
+        const invalidInput = this.hasTreeRootTarget ? this.treeRootTarget.querySelector('.lmb-node-editor .is-invalid') : null;
+        if (!invalidInput) {
+            return false;
+        }
+        invalidInput.focus?.();
+        const invalidField = invalidInput.dataset?.field || invalidInput.dataset?.extraField || '';
+        const isUrlField = invalidField === 'url'
+            || invalidField === 'bannerUrl'
+            || invalidField === 'bannerImage'
+            || invalidInput.dataset?.extraType === 'url'
+            || invalidInput.dataset?.extraType === 'image';
+        this.showToast(isUrlField
+            ? this.t('unsafe_url', 'Geçersiz URL protokolü')
+            : this.t('save_error', 'Kaydetme hatası'));
+        return true;
+    }
+
     async save(forceOverwrite = false, asDraft = false) {
         const force = forceOverwrite === true;
         const draftMode = asDraft === true;
         this.flushPendingSync();
-        const invalidInput = this.hasTreeRootTarget ? this.treeRootTarget.querySelector('.lmb-node-editor .is-invalid') : null;
-        if (invalidInput) {
-            invalidInput.focus();
-            const invalidField = invalidInput.dataset?.field || invalidInput.dataset?.extraField || '';
-            const isUrlField = invalidField === 'url'
-                || invalidField === 'bannerUrl'
-                || invalidField === 'bannerImage'
-                || invalidInput.dataset?.extraType === 'url'
-                || invalidInput.dataset?.extraType === 'image';
-            this.showToast(isUrlField
-                ? this.t('unsafe_url', 'Geçersiz URL protokolü')
-                : this.t('save_error', 'Kaydetme hatası'));
+        if (this.focusFirstInvalidEditorInput()) {
             return;
         }
         if (!this.saveUrlValue) {
@@ -1549,8 +1696,12 @@ export default class extends Controller {
 
         const ctrl = this.trackAbortController();
         this.saveAbortController = ctrl;
+        const safeSaveUrl = this.resolveSameOriginApiUrl(this.saveUrlValue);
         try {
-            const response = await fetch(this.saveUrlValue, {
+            if (!safeSaveUrl) {
+                throw new Error(this.t('unsafe_url', 'Geçersiz URL protokolü'));
+            }
+            const response = await fetch(safeSaveUrl, {
                 method: 'POST',
                 headers: {
                     'Content-Type': 'application/json',
@@ -1688,6 +1839,8 @@ export default class extends Controller {
         if (!force && !this.confirmAction(this.t('discard_server_draft_confirm', 'Yayınlanmamış sunucu taslağı iptal edilip canlı menü geri yüklensin mi?'))) {
             return;
         }
+        clearTimeout(this.draftSyncTimer);
+        this.draftSyncTimer = null;
         if (this.localeAbortController) {
             this.localeAbortController.abort();
             this.localeAbortController = null;
@@ -1715,8 +1868,12 @@ export default class extends Controller {
 
         const ctrl = this.trackAbortController();
         this.saveAbortController = ctrl;
+        const safeDiscardUrl = this.resolveSameOriginApiUrl(this.saveUrlValue);
         try {
-            const response = await fetch(this.saveUrlValue, {
+            if (!safeDiscardUrl) {
+                throw new Error(this.t('unsafe_url', 'Geçersiz URL protokolü'));
+            }
+            const response = await fetch(safeDiscardUrl, {
                 method: 'POST',
                 headers: {
                     'Content-Type': 'application/json',
@@ -1768,6 +1925,12 @@ export default class extends Controller {
             }
             if (payload.version !== undefined) {
                 this.versionValue = String(payload.version || '');
+            }
+            if (typeof payload.name === 'string' && payload.name.trim() !== '') {
+                this.menuTitle = payload.name.trim();
+            }
+            if (typeof payload.maxDepth === 'number' && payload.maxDepth >= 1 && payload.maxDepth <= 10) {
+                this.maxDepthValue = payload.maxDepth;
             }
             this.ingestServerIconMeta(payload);
             this.hasDraftValue = false;
@@ -1906,8 +2069,9 @@ export default class extends Controller {
             return;
         }
 
-        this.duplicateKeys = this.computeDuplicateKeys(this.items);
-        this.renderFilterPills();
+        const diag = this.computeTreeDiagnostics(this.items);
+        this.duplicateKeys = diag.duplicateKeys;
+        this.renderFilterPills(diag.statusCounts);
 
         const trimmedQuery = this.searchQuery.trim();
         this.lastFilterState = (trimmedQuery !== '' || this.activeFilter !== 'all')
@@ -2225,9 +2389,10 @@ export default class extends Controller {
     }
 
     async openFileManagerPicker(fieldKey, editor, ctx, triggerBtn = null) {
-        if (!fieldKey || FORBIDDEN_MAP_KEYS.has(String(fieldKey).toLowerCase()) || !ctx) {
+        if (this.isPickingMedia || !fieldKey || FORBIDDEN_MAP_KEYS.has(String(fieldKey).toLowerCase()) || !ctx) {
             return;
         }
+        this.isPickingMedia = true;
         if (triggerBtn) {
             triggerBtn.disabled = true;
         }
@@ -2286,6 +2451,7 @@ export default class extends Controller {
         } catch {
             // Cancelled by user.
         } finally {
+            this.isPickingMedia = false;
             if (triggerBtn && triggerBtn.isConnected) {
                 triggerBtn.disabled = false;
             }
@@ -2492,7 +2658,7 @@ export default class extends Controller {
                 });
             }
             const inputType = type === 'color' ? 'color' : 'text';
-            const inputModeAttr = type === 'url' ? ' inputmode="url" maxlength="2048"' : '';
+            const inputModeAttr = type === 'url' ? ' inputmode="url" maxlength="2048"' : (type === 'color' ? '' : ' maxlength="4096"');
             const inputValue = type === 'color' ? this.toHexColorInputValue(val || '#4f46e5') : extraText(val);
             const fid = this.editorFieldId(`extra_${fieldName}`);
             return `
@@ -2599,7 +2765,7 @@ export default class extends Controller {
                             ${!hasCustomDescriptionConfig ? `
                                 <div>
                                     <label class="lmb-label" for="${fid('description')}">${this.escapeHtml(this.t('field_description', 'Alt Açıklama (Mega Menü)'))}</label>
-                                    <input id="${fid('description')}" class="lmb-input" data-extra-field="description" value="${this.escapeAttr(extraText(extra.description))}" />
+                                    <input id="${fid('description')}" class="lmb-input" maxlength="4096" data-extra-field="description" value="${this.escapeAttr(extraText(extra.description))}" />
                                 </div>
                             ` : ''}
                             ${!isHeading ? `
@@ -2659,11 +2825,11 @@ export default class extends Controller {
                                 })}
                                 <div>
                                     <label class="lmb-label" for="${fid('bannerTitle')}">${this.escapeHtml(this.t('field_banner_title', 'Banner Başlığı'))}</label>
-                                    <input id="${fid('bannerTitle')}" class="lmb-input" data-extra-field="bannerTitle" value="${this.escapeAttr(extraText(extra.bannerTitle))}" />
+                                    <input id="${fid('bannerTitle')}" class="lmb-input" maxlength="4096" data-extra-field="bannerTitle" value="${this.escapeAttr(extraText(extra.bannerTitle))}" />
                                 </div>
                                 <div>
                                     <label class="lmb-label" for="${fid('bannerText')}">${this.escapeHtml(this.t('field_banner_text', 'Banner Kısa Metin'))}</label>
-                                    <input id="${fid('bannerText')}" class="lmb-input" data-extra-field="bannerText" value="${this.escapeAttr(extraText(extra.bannerText))}" />
+                                    <input id="${fid('bannerText')}" class="lmb-input" maxlength="4096" data-extra-field="bannerText" value="${this.escapeAttr(extraText(extra.bannerText))}" />
                                 </div>
                                 <div>
                                     <label class="lmb-label" for="${fid('bannerUrl')}">${this.escapeHtml(this.t('field_banner_url', 'Banner Link URL'))}</label>
@@ -2671,7 +2837,7 @@ export default class extends Controller {
                                 </div>
                                 <div>
                                     <label class="lmb-label" for="${fid('bannerCta')}">${this.escapeHtml(this.t('field_banner_cta', 'Banner Buton Metni'))}</label>
-                                    <input id="${fid('bannerCta')}" class="lmb-input" data-extra-field="bannerCta" placeholder="${this.escapeAttr(this.t('placeholder_banner_cta', 'Explore'))}" value="${this.escapeAttr(extraText(extra.bannerCta))}" />
+                                    <input id="${fid('bannerCta')}" class="lmb-input" maxlength="4096" data-extra-field="bannerCta" placeholder="${this.escapeAttr(this.t('placeholder_banner_cta', 'Explore'))}" value="${this.escapeAttr(extraText(extra.bannerCta))}" />
                                 </div>
                             </div>
                         </details>
@@ -2735,6 +2901,10 @@ export default class extends Controller {
         }
 
         if (action === 'toggle-edit') {
+            if (this.openEditorId !== null && this.focusFirstInvalidEditorInput()) {
+                return;
+            }
+            this.flushPendingSync();
             this.closeIconPickerState();
             this.editorFieldHistoryKey = null;
             this.customRolesModeForId = null;
@@ -2747,6 +2917,10 @@ export default class extends Controller {
                 this.restoreTreeFocus(id, `button[data-node-action="toggle-edit"][data-id="${this.escapeSelector(id)}"]`);
             }
         } else if (action === 'close-edit') {
+            if (this.focusFirstInvalidEditorInput()) {
+                return;
+            }
+            this.flushPendingSync();
             const closedId = id || this.openEditorId;
             this.closeIconPickerState();
             this.editorFieldHistoryKey = null;
@@ -2930,14 +3104,20 @@ export default class extends Controller {
                         let normalizedSiblingSchedule = undefined;
                         let siblingScheduleField = null;
                         if (field === 'visibleFrom' || field === 'visibleUntil') {
+                            const rawCurrentVal = String(input.value || '').trim();
+                            if (rawCurrentVal !== '' && !this.parseScheduleDate(rawCurrentVal, field === 'visibleUntil')) {
+                                this.showToast(this.t('invalid_schedule', 'Yayın başlangıcı bitiş tarihinden sonra olamaz'));
+                                input.value = this.toDateTimeLocalValue(ctx.node[field], field === 'visibleUntil');
+                                return;
+                            }
                             const tzSuffixRe = /(?:Z|[+-]\d{2}:\d{2})$/i;
                             siblingScheduleField = field === 'visibleFrom' ? 'visibleUntil' : 'visibleFrom';
                             const rawSibling = ctx.node[siblingScheduleField];
                             normalizedSiblingSchedule = typeof rawSibling === 'string' && tzSuffixRe.test(rawSibling.trim())
                                 ? (this.toDateTimeLocalValue(rawSibling, siblingScheduleField === 'visibleUntil') || null)
                                 : rawSibling;
-                            const nextFrom = field === 'visibleFrom' ? (input.value || null) : normalizedSiblingSchedule;
-                            const nextUntil = field === 'visibleUntil' ? (input.value || null) : normalizedSiblingSchedule;
+                            const nextFrom = field === 'visibleFrom' ? (rawCurrentVal || null) : normalizedSiblingSchedule;
+                            const nextUntil = field === 'visibleUntil' ? (rawCurrentVal || null) : normalizedSiblingSchedule;
                             const dFrom = this.parseScheduleDate(nextFrom);
                             const dUntil = this.parseScheduleDate(nextUntil, true);
                             if (dFrom && dUntil && dFrom > dUntil) {
@@ -3047,20 +3227,19 @@ export default class extends Controller {
 
                     if (evt === 'input') {
                         input.addEventListener('blur', () => {
-                            if (input.classList.contains('is-invalid')) {
-                                input.value = String(ctx.node[input.dataset.field] ?? '');
-                                input.classList.remove('is-invalid');
-                                input.removeAttribute('aria-invalid');
-                            }
                             this.editorFieldHistoryKey = null;
                             this.flushPendingSync();
+                            if (input.classList.contains('is-invalid')) {
+                                return;
+                            }
                             if (input.dataset.field === 'label') {
                                 this.renderInsertTargetOptions();
                                 this.renderStaleBanner();
                             }
                             if (input.dataset.field === 'url') {
-                                this.duplicateKeys = this.computeDuplicateKeys(this.items);
-                                this.renderFilterPills();
+                                const diag = this.computeTreeDiagnostics(this.items);
+                                this.duplicateKeys = diag.duplicateKeys;
+                                this.renderFilterPills(diag.statusCounts);
                             }
                         });
                     }
@@ -3209,6 +3388,14 @@ export default class extends Controller {
                             input.removeAttribute('aria-invalid');
                         }
                         recordFieldHistory(`extra:${key}`, evt === 'change');
+                        if (extraType !== 'checkbox') {
+                            const sanitizedExtraInput = isUrlOrImage
+                                ? String(input.value || '').slice(0, 2048)
+                                : String(input.value || '').replace(/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]+/g, '').slice(0, 4096);
+                            if (input.value !== sanitizedExtraInput) {
+                                input.value = sanitizedExtraInput;
+                            }
+                        }
                         ctx.node.extra = ctx.node.extra && typeof ctx.node.extra === 'object' && !Array.isArray(ctx.node.extra) ? ctx.node.extra : {};
                         if (extraType === 'checkbox') {
                             if (input.checked) {
@@ -3233,13 +3420,6 @@ export default class extends Controller {
                     });
                     if (evt === 'input') {
                         input.addEventListener('blur', () => {
-                            if (input.classList.contains('is-invalid')) {
-                                const key = input.dataset.extraField;
-                                const savedVal = key && ctx.node.extra ? ctx.node.extra[key] : '';
-                                input.value = savedVal === null || savedVal === undefined || savedVal === false ? '' : String(savedVal);
-                                input.classList.remove('is-invalid');
-                                input.removeAttribute('aria-invalid');
-                            }
                             this.editorFieldHistoryKey = null;
                             this.flushPendingSync();
                         });
@@ -3290,10 +3470,14 @@ export default class extends Controller {
                         }
                         recordFieldHistory(`attr:${key}`);
                         ctx.node.attributes = ctx.node.attributes && typeof ctx.node.attributes === 'object' && !Array.isArray(ctx.node.attributes) ? ctx.node.attributes : {};
-                        if (input.value.trim() === '') {
+                        const cleanedAttrVal = String(input.value || '').replace(/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]+/g, '').slice(0, 512);
+                        if (cleanedAttrVal.trim() === '') {
                             delete ctx.node.attributes[key];
                         } else {
-                            ctx.node.attributes[key] = input.value;
+                            ctx.node.attributes[key] = cleanedAttrVal;
+                            if (input.value !== cleanedAttrVal) {
+                                input.value = cleanedAttrVal;
+                            }
                         }
                         this.updateMetaUI();
                         this.scheduleHiddenInputSync();
@@ -3346,6 +3530,9 @@ export default class extends Controller {
         }
 
         if (this.openEditorId !== null) {
+            if (this.focusFirstInvalidEditorInput()) {
+                return;
+            }
             const prevEditorId = this.openEditorId;
             this.flushPendingSync();
             this.closeIconPickerState();
@@ -3355,8 +3542,9 @@ export default class extends Controller {
             this.treeRootTarget.querySelector('.lmb-node-editor')?.remove();
             this.renderInsertTargetOptions();
             this.renderStaleBanner();
-            this.duplicateKeys = this.computeDuplicateKeys(this.items);
-            this.renderFilterPills();
+            const diagOnDrag = this.computeTreeDiagnostics(this.items);
+            this.duplicateKeys = diagOnDrag.duplicateKeys;
+            this.renderFilterPills(diagOnDrag.statusCounts);
         }
 
         const cardEl = this.treeRootTarget.querySelector(`[data-card-id="${this.escapeSelector(id)}"]`);
@@ -3743,6 +3931,31 @@ export default class extends Controller {
                 }
                 return;
             }
+            const activeInvalidInput = document.activeElement;
+            if (
+                activeInvalidInput?.classList?.contains?.('is-invalid')
+                && this.hasTreeRootTarget
+                && this.treeRootTarget.contains(activeInvalidInput)
+            ) {
+                const editorEl = activeInvalidInput.closest?.('.lmb-node-editor');
+                const editorNodeId = editorEl?.dataset?.editorFor;
+                const ctx = editorNodeId ? this.findNodeContext(editorNodeId) : null;
+                if (ctx) {
+                    e.preventDefault();
+                    e.stopImmediatePropagation();
+                    const field = activeInvalidInput.dataset?.field;
+                    const extraKey = activeInvalidInput.dataset?.extraField;
+                    if (field) {
+                        activeInvalidInput.value = String(ctx.node[field] ?? '');
+                    } else if (extraKey) {
+                        const rawExtra = ctx.node.extra && typeof ctx.node.extra === 'object' ? ctx.node.extra[extraKey] : '';
+                        activeInvalidInput.value = rawExtra === null || rawExtra === undefined || rawExtra === false ? '' : String(rawExtra);
+                    }
+                    activeInvalidInput.classList.remove('is-invalid');
+                    activeInvalidInput.removeAttribute('aria-invalid');
+                    return;
+                }
+            }
         }
         if (this.moveModalNodeId || (this.hasUtilityModalTarget && !this.utilityModalTarget.hidden)) {
             if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
@@ -4038,10 +4251,34 @@ export default class extends Controller {
     }
 
     getSubtreeDepth(node) {
-        if (!node.children || !node.children.length) {
+        if (!node || !Array.isArray(node.children) || !node.children.length) {
             return 1;
         }
-        return 1 + Math.max(...node.children.map((c) => this.getSubtreeDepth(c)));
+        let maxChild = 0;
+        for (let i = 0; i < node.children.length; i++) {
+            const d = this.getSubtreeDepth(node.children[i]);
+            if (d > maxChild) {
+                maxChild = d;
+            }
+        }
+        return 1 + maxChild;
+    }
+
+    getMaxListSubtreeDepth(list) {
+        if (!Array.isArray(list) || !list.length) {
+            return 0;
+        }
+        if (list === this.items && typeof this.treeIndex?.maxTreeDepth === 'number') {
+            return this.treeIndex.maxTreeDepth;
+        }
+        let max = 0;
+        for (let i = 0; i < list.length; i++) {
+            const d = this.getSubtreeDepth(list[i]);
+            if (d > max) {
+                max = d;
+            }
+        }
+        return max;
     }
 
     findNodeContext(id, list = this.items, parent = null, depth = 1) {
@@ -4121,6 +4358,7 @@ export default class extends Controller {
         if (!ctx) {
             return;
         }
+        this.flushPendingSync();
         this.closeIconPickerState();
         this.customRolesModeForId = null;
         this.openEditorId = null;
@@ -4188,6 +4426,16 @@ export default class extends Controller {
         });
     }
 
+    captureActiveTriggerEl() {
+        if (typeof document === 'undefined' || typeof HTMLElement === 'undefined') {
+            return null;
+        }
+        const active = document.activeElement;
+        return active instanceof HTMLElement && active !== document.body && active !== document.documentElement && active.isConnected
+            ? active
+            : null;
+    }
+
     openMoveModal(id) {
         if (!this.hasMoveModalTarget) {
             return;
@@ -4196,11 +4444,12 @@ export default class extends Controller {
         if (!ctx) {
             return;
         }
-        const active = document.activeElement;
+        this.flushPendingSync();
+        const active = this.captureActiveTriggerEl();
         this.closeMenuSwitcher();
         this.closeContextMenu();
         this.closeUtilityModal();
-        this.lastModalTriggerEl = active instanceof HTMLElement && active !== document.body && active !== document.documentElement && active.isConnected ? active : null;
+        this.lastModalTriggerEl = active;
         this.lastModalTriggerNodeId = id;
         const hadMoveMode = this.movingNodeId !== null;
         this.movingNodeId = null;
@@ -4857,21 +5106,42 @@ export default class extends Controller {
         return null;
     }
 
-    computeDuplicateKeys(list) {
-        const counts = new Map();
+    computeTreeDiagnostics(list) {
+        const duplicateKeys = new Map();
+        const statusCounts = { hidden: 0, scheduled: 0, broken: 0, duplicate: 0, dynamic: 0 };
         const walk = (nodes) => {
+            if (!Array.isArray(nodes)) {
+                return;
+            }
             nodes.forEach((n) => {
+                if (!n || typeof n !== 'object') {
+                    return;
+                }
+                if (!n.visible) statusCounts.hidden++;
+                if (n.visibleFrom || n.visibleUntil) statusCounts.scheduled++;
+                if (this.brokenIds?.has?.(n.id)) statusCounts.broken++;
+                if (n.dynamic) statusCounts.dynamic++;
                 const key = this.getDuplicateKey(n);
                 if (key) {
-                    counts.set(key, (counts.get(key) || 0) + 1);
+                    const next = (duplicateKeys.get(key) || 0) + 1;
+                    duplicateKeys.set(key, next);
+                    if (next === 2) {
+                        statusCounts.duplicate += 2;
+                    } else if (next > 2) {
+                        statusCounts.duplicate += 1;
+                    }
                 }
                 if (Array.isArray(n.children) && n.children.length) {
                     walk(n.children);
                 }
             });
         };
-        walk(list);
-        return counts;
+        walk(list || []);
+        return { duplicateKeys, statusCounts };
+    }
+
+    computeDuplicateKeys(list) {
+        return this.computeTreeDiagnostics(list).duplicateKeys;
     }
 
     useServerIconPicker() {
@@ -4962,7 +5232,7 @@ export default class extends Controller {
             return;
         }
         const name = String(rawIcon || '').trim();
-        if (!name || this.svgCache.has(name) || !/^[a-z0-9][a-z0-9:_-]{0,120}$/i.test(name)) {
+        if (!name || name.length > 100 || name.includes('..') || this.svgCache.has(name) || !/^[a-z0-9][a-z0-9_-]*(?::[a-z0-9][a-z0-9_-]*)*$/i.test(name)) {
             return;
         }
         this.iconPreviewTimer = setTimeout(async () => {
@@ -4998,7 +5268,11 @@ export default class extends Controller {
         }
         try {
             const sep = this.iconPreviewUrlValue.includes('?') ? '&' : '?';
-            const response = await fetch(`${this.iconPreviewUrlValue}${sep}name=${encodeURIComponent(name)}`, {
+            const safePreviewUrl = this.resolveSameOriginApiUrl(`${this.iconPreviewUrlValue}${sep}name=${encodeURIComponent(name)}`);
+            if (!safePreviewUrl) {
+                return '';
+            }
+            const response = await fetch(safePreviewUrl, {
                 headers: { Accept: 'application/json', 'X-Requested-With': 'XMLHttpRequest' },
                 signal,
             });
@@ -5024,8 +5298,12 @@ export default class extends Controller {
         }
         this.inFlightIconLocks.add(name);
         const ctrl = this.trackAbortController();
+        const safeLockUrl = this.resolveSameOriginApiUrl(this.iconLockUrlValue);
         try {
-            const response = await fetch(this.iconLockUrlValue, {
+            if (!safeLockUrl) {
+                throw new Error(this.t('unsafe_url', 'Geçersiz URL protokolü'));
+            }
+            const response = await fetch(safeLockUrl, {
                 method: 'POST',
                 headers: {
                     'Content-Type': 'application/json',
@@ -5126,8 +5404,13 @@ export default class extends Controller {
             params.set('prefix', st.prefix);
         }
 
+        const safeIconsUrl = this.resolveSameOriginApiUrl(`${this.iconsUrlValue}${sep}${params.toString()}`);
+
         try {
-            const response = await fetch(`${this.iconsUrlValue}${sep}${params.toString()}`, {
+            if (!safeIconsUrl) {
+                throw new Error('Blocked unsafe API URL');
+            }
+            const response = await fetch(safeIconsUrl, {
                 headers: { Accept: 'application/json', 'X-Requested-With': 'XMLHttpRequest' },
                 signal: ctrl.signal,
             });
@@ -5387,6 +5670,10 @@ export default class extends Controller {
             if (!raw) {
                 return;
             }
+            if (raw.length > MAX_IMPORT_FILE_BYTES * 2) {
+                this.clearLocalDraft();
+                return;
+            }
             const parsed = JSON.parse(raw);
             if (!parsed || !Array.isArray(parsed.items)) {
                 this.clearLocalDraft();
@@ -5498,11 +5785,12 @@ export default class extends Controller {
         if (!this.hasUtilityModalTarget) {
             return;
         }
-        const active = document.activeElement;
+        this.flushPendingSync();
+        const active = this.captureActiveTriggerEl();
         this.closeMenuSwitcher();
         this.closeContextMenu();
         this.closeMoveModal();
-        this.lastModalTriggerEl = active instanceof HTMLElement && active !== document.body && active !== document.documentElement && active.isConnected ? active : null;
+        this.lastModalTriggerEl = active;
         this.previewPreset = 'navbar';
         this.previewRole = 'all';
         this.previewDate = '';
@@ -5798,11 +6086,12 @@ export default class extends Controller {
         if (!this.hasUtilityModalTarget || !this.revisionsUrlValue) {
             return;
         }
-        const active = document.activeElement;
+        this.flushPendingSync();
+        const active = this.captureActiveTriggerEl();
         this.closeMenuSwitcher();
         this.closeContextMenu();
         this.closeMoveModal();
-        this.lastModalTriggerEl = active instanceof HTMLElement && active !== document.body && active !== document.documentElement && active.isConnected ? active : null;
+        this.lastModalTriggerEl = active;
         if (this.revisionsAbortController) {
             this.revisionsAbortController.abort();
         }
@@ -5826,13 +6115,35 @@ export default class extends Controller {
         this.bindUtilityModalChrome('revisions');
 
         try {
-            const urlObj = new URL(this.revisionsUrlValue, window.location.origin);
-            if (reqLocale) {
-                urlObj.searchParams.set('locale', reqLocale);
-            } else {
-                urlObj.searchParams.delete('locale');
+            const safeBaseRevUrl = this.resolveSameOriginApiUrl(this.revisionsUrlValue);
+            if (!safeBaseRevUrl) {
+                throw new Error('Blocked unsafe API URL');
             }
-            const response = await fetch(urlObj.toString(), {
+            let revFetchUrl = safeBaseRevUrl;
+            if (typeof window !== 'undefined' && typeof window.location?.origin === 'string' && window.location.origin !== '' && window.location.origin !== 'null') {
+                const urlObj = new URL(safeBaseRevUrl, window.location.origin);
+                if (reqLocale) {
+                    urlObj.searchParams.set('locale', reqLocale);
+                } else {
+                    urlObj.searchParams.delete('locale');
+                }
+                revFetchUrl = this.resolveSameOriginApiUrl(urlObj.href) || (urlObj.pathname + urlObj.search + urlObj.hash);
+            } else {
+                const hashIdx = safeBaseRevUrl.indexOf('#');
+                const pathAndQuery = hashIdx === -1 ? safeBaseRevUrl : safeBaseRevUrl.slice(0, hashIdx);
+                const hashSuffix = hashIdx === -1 ? '' : safeBaseRevUrl.slice(hashIdx);
+                const qIdx = pathAndQuery.indexOf('?');
+                const pathname = qIdx === -1 ? pathAndQuery : pathAndQuery.slice(0, qIdx);
+                const sp = new URLSearchParams(qIdx === -1 ? '' : pathAndQuery.slice(qIdx + 1));
+                if (reqLocale) {
+                    sp.set('locale', reqLocale);
+                } else {
+                    sp.delete('locale');
+                }
+                const qs = sp.toString();
+                revFetchUrl = `${pathname}${qs ? `?${qs}` : ''}${hashSuffix}`;
+            }
+            const response = await fetch(revFetchUrl, {
                 headers: { Accept: 'application/json', 'X-Requested-With': 'XMLHttpRequest' },
                 signal: ctrl.signal,
             });
@@ -6009,8 +6320,14 @@ export default class extends Controller {
             const keys = Object.keys(obj).sort();
             return keys.length ? JSON.stringify(keys.map((k) => [k, obj[k]])) : '';
         };
-        const flatten = (list, parentId = null, map = new Map()) => {
+        const flatten = (list, parentId = null, map = new Map(), depth = 1) => {
+            if (!Array.isArray(list) || depth > 12) {
+                return map;
+            }
             list.forEach((n, idx) => {
+                if (!n || typeof n !== 'object' || Array.isArray(n)) {
+                    return;
+                }
                 const nodeId = String(n.id ?? '');
                 map.set(nodeId, {
                     parentId,
@@ -6038,7 +6355,7 @@ export default class extends Controller {
                     index: idx,
                 });
                 if (Array.isArray(n.children) && n.children.length) {
-                    flatten(n.children, nodeId, map);
+                    flatten(n.children, nodeId, map, depth + 1);
                 }
             });
             return map;
@@ -6200,7 +6517,14 @@ export default class extends Controller {
                 } else if (action === 'open-link') {
                     const freshUrl = String(freshCtx.node.url ?? '').trim();
                     if (freshUrl && this.isSafeUrl(freshUrl, { allowRelative: true, allowMailtoTel: false, allowFragmentOnly: false })) {
-                        window.open(freshUrl, '_blank', 'noopener,noreferrer');
+                        const opened = window.open(freshUrl, '_blank', 'noopener,noreferrer');
+                        if (opened) {
+                            try {
+                                opened.opener = null;
+                            } catch {
+                                // Cross-origin window proxy may forbid assignment when noopener already isolated it.
+                            }
+                        }
                     }
                     this.restoreTreeFocus(nodeId);
                 } else if (action === 'delete') {
@@ -6234,15 +6558,23 @@ export default class extends Controller {
     }
 
     bindContextDismissListeners() {
-        window.addEventListener('scroll', this.boundContextDismiss, true);
-        window.addEventListener('resize', this.boundContextDismiss);
-        document.addEventListener('contextmenu', this.boundContextDismiss);
+        if (typeof window !== 'undefined') {
+            window.addEventListener('scroll', this.boundContextDismiss, true);
+            window.addEventListener('resize', this.boundContextDismiss);
+        }
+        if (typeof document !== 'undefined') {
+            document.addEventListener('contextmenu', this.boundContextDismiss);
+        }
     }
 
     unbindContextDismissListeners() {
-        window.removeEventListener('scroll', this.boundContextDismiss, true);
-        window.removeEventListener('resize', this.boundContextDismiss);
-        document.removeEventListener('contextmenu', this.boundContextDismiss);
+        if (typeof window !== 'undefined') {
+            window.removeEventListener('scroll', this.boundContextDismiss, true);
+            window.removeEventListener('resize', this.boundContextDismiss);
+        }
+        if (typeof document !== 'undefined') {
+            document.removeEventListener('contextmenu', this.boundContextDismiss);
+        }
     }
 
     addChildNode(parentId) {
@@ -6250,6 +6582,7 @@ export default class extends Controller {
         if (!ctx || ctx.node.type === 'divider' || ctx.depth >= this.maxDepthValue) {
             return;
         }
+        this.flushPendingSync();
         this.pushHistory();
         this.clearActiveFilterForInsertion();
         const child = this.createNode({ type: 'custom', label: this.t('type_custom', 'Yeni Bağlantı'), url: '/' });
@@ -6269,6 +6602,7 @@ export default class extends Controller {
         if (!ctx) {
             return;
         }
+        this.flushPendingSync();
         this.pushHistory();
         this.clearActiveFilterForInsertion();
         const sibling = this.createNode({ type: 'custom', label: this.t('type_custom', 'Yeni Bağlantı'), url: '/' });
@@ -6371,23 +6705,11 @@ export default class extends Controller {
         return { visibleIds, matchIds };
     }
 
-    renderFilterPills() {
+    renderFilterPills(precomputedCounts = null) {
         if (!this.hasFilterPillsTarget) {
             return;
         }
-        const counts = { hidden: 0, scheduled: 0, broken: 0, duplicate: 0, dynamic: 0 };
-        const walk = (nodes) => {
-            nodes.forEach((n) => {
-                if (!n.visible) counts.hidden++;
-                if (n.visibleFrom || n.visibleUntil) counts.scheduled++;
-                if (this.brokenIds.has(n.id)) counts.broken++;
-                const dupKey = this.getDuplicateKey(n);
-                if (dupKey && (this.duplicateKeys.get(dupKey) || 0) > 1) counts.duplicate++;
-                if (n.dynamic) counts.dynamic++;
-                if (Array.isArray(n.children) && n.children.length) walk(n.children);
-            });
-        };
-        walk(this.items);
+        const counts = precomputedCounts || this.computeTreeDiagnostics(this.items).statusCounts;
 
         const defs = [
             { key: 'hidden', label: this.t('filter_hidden', 'Gizli'), count: counts.hidden },
@@ -6528,6 +6850,7 @@ export default class extends Controller {
         if (!this.loadUrlTemplateValue || this.isSaving || this.isManagingMenu) {
             return;
         }
+        this.flushPendingSync();
         if (this.dirty && !this.confirmAction(this.t('locale_switch_confirm', 'Kaydedilmemiş değişiklikler var. Dil değiştirilsin mi?'))) {
             return;
         }
@@ -6559,8 +6882,12 @@ export default class extends Controller {
             params.set('locales', localeKeys.join(','));
         }
         const sep = baseUrl.includes('?') ? '&' : '?';
+        const safeSwitchLocaleUrl = this.resolveSameOriginApiUrl(`${baseUrl}${sep}${params.toString()}`);
         try {
-            const response = await fetch(`${baseUrl}${sep}${params.toString()}`, {
+            if (!safeSwitchLocaleUrl) {
+                throw new Error('Blocked unsafe API URL');
+            }
+            const response = await fetch(safeSwitchLocaleUrl, {
                 headers: { Accept: 'application/json', 'X-Requested-With': 'XMLHttpRequest' },
                 signal: ctrl.signal,
             });
@@ -6645,11 +6972,12 @@ export default class extends Controller {
         if (!this.hasUtilityModalTarget || !this.cloneUrlValue) {
             return;
         }
-        const active = document.activeElement;
+        this.flushPendingSync();
+        const active = this.captureActiveTriggerEl();
         this.closeMenuSwitcher();
         this.closeContextMenu();
         this.closeMoveModal();
-        this.lastModalTriggerEl = active instanceof HTMLElement && active !== document.body && active !== document.documentElement && active.isConnected ? active : null;
+        this.lastModalTriggerEl = active;
         const currentLoc = this.getEffectiveLocaleKey();
         const menus = (this.availableMenus || []).filter((m) => !(m.code === this.codeValue && (m.locale || '') === currentLoc));
         this.utilityModalTarget.hidden = false;
@@ -7275,6 +7603,12 @@ export default class extends Controller {
         if (!this.loadUrlTemplateValue || this.isSaving || (!allowDuringManage && this.isManagingMenu)) {
             return false;
         }
+        if (!skipConfirm) {
+            this.flushPendingSync();
+        } else {
+            clearTimeout(this.draftSyncTimer);
+            this.draftSyncTimer = null;
+        }
         if (!skipConfirm && this.dirty && !this.confirmAction(this.t('menu_switch_confirm', 'Kaydedilmemiş değişiklikler var. Başka menüye geçilsin mi?'))) {
             this.renderMenuBar();
             if (restoreSwitcherFocus && this.hasMenuBarTarget) {
@@ -7314,9 +7648,12 @@ export default class extends Controller {
         }
         const qs = params.toString();
         const sep = baseUrl.includes('?') ? '&' : '?';
-        const requestUrl = qs ? `${baseUrl}${sep}${qs}` : baseUrl;
+        const requestUrl = this.resolveSameOriginApiUrl(qs ? `${baseUrl}${sep}${qs}` : baseUrl);
 
         try {
+            if (!requestUrl) {
+                throw new Error('Blocked unsafe API URL');
+            }
             const response = await fetch(requestUrl, {
                 headers: { Accept: 'application/json', 'X-Requested-With': 'XMLHttpRequest' },
                 signal: ctrl.signal,
@@ -7366,11 +7703,12 @@ export default class extends Controller {
         if (!this.hasUtilityModalTarget || !this.createMenuUrlValue || this.isSaving || this.isManagingMenu) {
             return;
         }
-        const active = document.activeElement;
+        this.flushPendingSync();
+        const active = this.captureActiveTriggerEl();
         this.closeMenuSwitcher();
         this.closeContextMenu();
         this.closeMoveModal();
-        this.lastModalTriggerEl = active instanceof HTMLElement && active !== document.body && active !== document.documentElement && active.isConnected ? active : null;
+        this.lastModalTriggerEl = active;
         const maxCeiling = Math.min(10, Math.max(1, Number(this.configuredMaxDepthValue) || this.maxDepthValue || 4));
         const defaultDepth = Math.min(maxCeiling, Math.max(1, Number(this.maxDepthValue) || maxCeiling));
         const depthOptions = Array.from({ length: maxCeiling }, (_, i) => i + 1);
@@ -7520,11 +7858,17 @@ export default class extends Controller {
         if (submitBtn) {
             submitBtn.disabled = true;
         }
+        const epochAtStart = this.menuContextEpoch || 0;
         const ctrl = this.trackAbortController();
+        this.createMenuAbortController = ctrl;
         const localeKeys = (this.localeSummaries || []).map((s) => s.locale).filter(Boolean);
+        const safeCreateUrl = this.resolveSameOriginApiUrl(this.createMenuUrlValue);
 
         try {
-            const response = await fetch(this.createMenuUrlValue, {
+            if (!safeCreateUrl) {
+                throw new Error(this.t('unsafe_url', 'Geçersiz URL protokolü'));
+            }
+            const response = await fetch(safeCreateUrl, {
                 method: 'POST',
                 headers: {
                     'Content-Type': 'application/json',
@@ -7544,7 +7888,11 @@ export default class extends Controller {
                 signal: ctrl.signal,
             });
             const data = await response.json().catch(() => ({}));
-            if (!this.element.isConnected) {
+            if (
+                !this.element.isConnected
+                || this.createMenuAbortController !== ctrl
+                || (this.menuContextEpoch || 0) !== epochAtStart
+            ) {
                 return;
             }
             if (response.status === 409 && data.code === 'menu_exists') {
@@ -7564,14 +7912,17 @@ export default class extends Controller {
             }
             this.showToast(`"${this.menuTitle}" ${this.t('menu_created_toast', 'menüsü oluşturuldu')}`);
         } catch (err) {
-            if (err?.name !== 'AbortError' && this.element.isConnected) {
+            if (err?.name !== 'AbortError' && this.element.isConnected && this.createMenuAbortController === ctrl && (this.menuContextEpoch || 0) === epochAtStart) {
                 showFormError(err.message || this.t('save_error', 'Kaydedilirken bir hata oluştu'));
             }
         } finally {
             this.releaseAbortController(ctrl);
-            this.isManagingMenu = false;
-            if (submitBtn && submitBtn.isConnected) {
-                submitBtn.disabled = false;
+            if (this.createMenuAbortController === ctrl) {
+                this.createMenuAbortController = null;
+                this.isManagingMenu = false;
+                if (submitBtn && submitBtn.isConnected) {
+                    submitBtn.disabled = false;
+                }
             }
         }
     }
@@ -7580,16 +7931,18 @@ export default class extends Controller {
         if (!this.hasUtilityModalTarget || !this.updateMenuUrlValue || this.isSaving || this.isManagingMenu) {
             return;
         }
-        const active = document.activeElement;
+        this.flushPendingSync();
+        const active = this.captureActiveTriggerEl();
         this.closeMenuSwitcher();
         this.closeContextMenu();
         this.closeMoveModal();
-        this.lastModalTriggerEl = active instanceof HTMLElement && active !== document.body && active !== document.documentElement && active.isConnected ? active : null;
-        const currentTreeDepth = this.items.length ? Math.max(...this.items.map((n) => this.getSubtreeDepth(n))) : 0;
+        this.lastModalTriggerEl = active;
+        const currentTreeDepth = this.getMaxListSubtreeDepth(this.items);
         const maxCeiling = Math.min(10, Math.max(1, Number(this.configuredMaxDepthValue) || 4, Number(this.maxDepthValue) || 4));
         const currentDepth = Math.min(maxCeiling, Math.max(1, Number(this.maxDepthValue) || maxCeiling));
         const depthOptions = Array.from({ length: maxCeiling }, (_, i) => i + 1);
-        const twigSnippet = `{{ liveux_menu('${this.codeValue}') }}`;
+        const safeSnippetCode = String(this.codeValue || '').replace(/\\/g, '\\\\').replace(/'/g, "\\'");
+        const twigSnippet = `{{ liveux_menu('${safeSnippetCode}') }}`;
         const uid = this.instanceUid || 'i0';
 
         this.utilityModalTarget.hidden = false;
@@ -7687,7 +8040,7 @@ export default class extends Controller {
             formState.nameInput?.focus();
             return;
         }
-        const currentTreeDepth = this.items.length ? Math.max(...this.items.map((n) => this.getSubtreeDepth(n))) : 0;
+        const currentTreeDepth = this.getMaxListSubtreeDepth(this.items);
         if (currentTreeDepth > formState.maxDepth) {
             showFormError(this.t('max_depth_conflict', 'Mevcut menü ağacı seçilen derinlik sınırını aşıyor'));
             return;
@@ -7715,9 +8068,13 @@ export default class extends Controller {
         const localeAtStart = this.localeValue;
         const ctrl = this.trackAbortController();
         this.updateMenuAbortController = ctrl;
+        const safeUpdateUrl = this.resolveSameOriginApiUrl(this.updateMenuUrlValue);
 
         try {
-            const response = await fetch(this.updateMenuUrlValue, {
+            if (!safeUpdateUrl) {
+                throw new Error(this.t('unsafe_url', 'Geçersiz URL protokolü'));
+            }
+            const response = await fetch(safeUpdateUrl, {
                 method: 'POST',
                 headers: {
                     'Content-Type': 'application/json',
@@ -7868,6 +8225,8 @@ export default class extends Controller {
         if (!this.confirmAction(this.t('menu_delete_confirm', 'Bu menüyü kalıcı olarak silmek istediğinize emin misiniz?'))) {
             return;
         }
+        clearTimeout(this.draftSyncTimer);
+        this.draftSyncTimer = null;
         if (this.localeAbortController) {
             this.localeAbortController.abort();
             this.localeAbortController = null;
@@ -7882,10 +8241,16 @@ export default class extends Controller {
             deleteBtn.disabled = true;
         }
         const deletedCode = this.codeValue;
+        const epochAtStart = this.menuContextEpoch || 0;
         const ctrl = this.trackAbortController();
+        this.deleteMenuAbortController = ctrl;
+        const safeDeleteUrl = this.resolveSameOriginApiUrl(this.deleteMenuUrlValue);
 
         try {
-            const response = await fetch(this.deleteMenuUrlValue, {
+            if (!safeDeleteUrl) {
+                throw new Error(this.t('unsafe_url', 'Geçersiz URL protokolü'));
+            }
+            const response = await fetch(safeDeleteUrl, {
                 method: 'POST',
                 headers: {
                     'Content-Type': 'application/json',
@@ -7897,7 +8262,12 @@ export default class extends Controller {
                 signal: ctrl.signal,
             });
             const data = await response.json().catch(() => ({}));
-            if (!this.element.isConnected || this.codeValue !== deletedCode) {
+            if (
+                !this.element.isConnected
+                || this.deleteMenuAbortController !== ctrl
+                || this.codeValue !== deletedCode
+                || (this.menuContextEpoch || 0) !== epochAtStart
+            ) {
                 return;
             }
             if (!response.ok) {
@@ -7934,14 +8304,15 @@ export default class extends Controller {
                     this.maxDepthValue = fallbackMeta.maxDepth;
                 }
                 this.items = [];
-                this.versionValue = '';
-                this.hasDraftValue = false;
+                this.versionValue = 'unloaded';
+                this.hasDraftValue = Boolean(fallbackMeta?.hasDraft);
                 this.brokenIds.clear();
                 this.staleLabels = {};
                 this.localeSummaries.forEach((s) => {
-                    s.savedItemCount = 0;
-                    s.itemCount = 0;
-                    s.hasDraft = false;
+                    const match = (this.availableMenus || []).find((m) => m.code === fallbackCode && (m.locale || '') === s.locale);
+                    s.savedItemCount = match ? (Number(match.itemCount) || 0) : 0;
+                    s.itemCount = s.savedItemCount;
+                    s.hasDraft = match ? Boolean(match.hasDraft) : false;
                 });
                 this.clearHistoryStacks();
                 this.cleanSnapshotJson = JSON.stringify(this.items);
@@ -7966,7 +8337,7 @@ export default class extends Controller {
             this.codeValue = 'main';
             this.items = [];
             this.maxDepthValue = Math.min(10, Math.max(1, Number(this.configuredMaxDepthValue) || 4));
-            this.versionValue = '';
+            this.versionValue = 'absent';
             this.hasDraftValue = false;
             this.brokenIds.clear();
             this.staleLabels = {};
@@ -8004,9 +8375,12 @@ export default class extends Controller {
             }
         } finally {
             this.releaseAbortController(ctrl);
-            this.isManagingMenu = false;
-            if (deleteBtn && deleteBtn.isConnected) {
-                deleteBtn.disabled = false;
+            if (this.deleteMenuAbortController === ctrl) {
+                this.deleteMenuAbortController = null;
+                this.isManagingMenu = false;
+                if (deleteBtn && deleteBtn.isConnected) {
+                    deleteBtn.disabled = false;
+                }
             }
         }
     }
@@ -8024,8 +8398,12 @@ export default class extends Controller {
         if (triggerBtn) {
             triggerBtn.disabled = true;
         }
+        const safeCloneUrl = this.resolveSameOriginApiUrl(this.cloneUrlValue);
         try {
-            const response = await fetch(this.cloneUrlValue, {
+            if (!safeCloneUrl) {
+                throw new Error(this.t('unsafe_url', 'Geçersiz URL protokolü'));
+            }
+            const response = await fetch(safeCloneUrl, {
                 method: 'POST',
                 headers: {
                     'Content-Type': 'application/json',
@@ -8076,6 +8454,10 @@ export default class extends Controller {
     }
 
     exportJson() {
+        this.flushPendingSync();
+        if (this.focusFirstInvalidEditorInput()) {
+            return;
+        }
         const payload = JSON.stringify({
             code: this.codeValue,
             name: this.menuTitle || this.humanizeCode(this.codeValue),
@@ -8087,8 +8469,10 @@ export default class extends Controller {
         const url = URL.createObjectURL(blob);
         const a = document.createElement('a');
         a.href = url;
-        const locPart = this.localeValue ? `-${this.localeValue}` : '';
-        a.download = `menu-${this.codeValue || 'export'}${locPart}.json`;
+        const safeCode = String(this.codeValue || 'export').replace(/[^a-zA-Z0-9_-]+/g, '_') || 'export';
+        const safeLocale = String(this.localeValue || '').replace(/[^a-zA-Z0-9_-]+/g, '_');
+        const locPart = safeLocale ? `-${safeLocale}` : '';
+        a.download = `menu-${safeCode}${locPart}.json`;
         document.body.appendChild(a);
         a.click();
         a.remove();
@@ -8354,8 +8738,8 @@ export default class extends Controller {
             return { maxDepth: maxChildDepth, count: totalCount };
         };
 
-        walk(list || [], null, 1);
-        return { byId, parentById, depthById, subtreeDepthById, countById };
+        const rootStats = walk(list || [], null, 1);
+        return { byId, parentById, depthById, subtreeDepthById, countById, maxTreeDepth: rootStats.maxDepth };
     }
 
     resetTransientUiState({ clearSearch = false, clearCollapsed = false } = {}) {
@@ -8393,6 +8777,10 @@ export default class extends Controller {
         if (!Array.isArray(list)) {
             return [];
         }
+        const rawConfiguredExtra = (Object.hasOwn(this, 'extraFieldsValue') || this.element) ? this.extraFieldsValue : null;
+        const configuredExtra = rawConfiguredExtra && typeof rawConfiguredExtra === 'object' && !Array.isArray(rawConfiguredExtra)
+            ? rawConfiguredExtra
+            : {};
         const toPlainObject = (val) => {
             if (!val || typeof val !== 'object' || Array.isArray(val)) {
                 return {};
@@ -8405,22 +8793,61 @@ export default class extends Controller {
             }
             return clean;
         };
-        const walk = (nodes) => {
+        const sanitizeExtraUrls = (extraMap) => {
+            for (const [k, v] of Object.entries(extraMap)) {
+                const cfgType = Object.hasOwn(configuredExtra, k) ? configuredExtra[k]?.type : null;
+                const isUrlField = k === 'bannerUrl' || k === 'bannerImage' || cfgType === 'url' || cfgType === 'image';
+                if (!isUrlField || v === null || v === undefined || v === '') {
+                    continue;
+                }
+                if (typeof v !== 'string') {
+                    delete extraMap[k];
+                    continue;
+                }
+                const trimmed = v.trim();
+                const isImageField = k === 'bannerImage' || cfgType === 'image';
+                if (trimmed !== '' && (trimmed.length > 2048 || !this.isSafeUrl(v, {
+                    allowRelative: true,
+                    allowMailtoTel: !isImageField,
+                    allowFragmentOnly: !isImageField,
+                }))) {
+                    delete extraMap[k];
+                }
+            }
+            return extraMap;
+        };
+        const seenIds = new Set();
+        const walk = (nodes, depth = 1) => {
+            if (depth > 12) {
+                return [];
+            }
             const cleaned = [];
             nodes.forEach((node) => {
                 if (!node || typeof node !== 'object' || Array.isArray(node)) {
                     return;
                 }
-                node.id = node.id !== null && node.id !== undefined && String(node.id).trim() !== ''
-                    ? String(node.id)
-                    : this.generateId();
+                const rawId = node.id !== null && node.id !== undefined ? String(node.id).trim() : '';
+                let nextId = rawId !== '' && /^[a-zA-Z0-9_.:-]{1,100}$/.test(rawId) ? rawId : this.generateId();
+                if (seenIds.has(nextId)) {
+                    nextId = this.generateId();
+                }
+                seenIds.add(nextId);
+                node.id = nextId;
+                if (typeof node.url !== 'string') {
+                    node.url = '';
+                } else {
+                    const trimmedUrl = node.url.trim();
+                    if (trimmedUrl === '' || trimmedUrl.length > 2048 || !this.isSafeUrl(node.url)) {
+                        node.url = '';
+                    }
+                }
                 node.routeParams = toPlainObject(node.routeParams);
                 node.attributes = toPlainObject(node.attributes);
-                node.extra = toPlainObject(node.extra);
+                node.extra = sanitizeExtraUrls(toPlainObject(node.extra));
                 if (!Array.isArray(node.roles)) {
                     node.roles = [];
                 }
-                node.children = Array.isArray(node.children) && node.children.length ? walk(node.children) : [];
+                node.children = Array.isArray(node.children) && node.children.length ? walk(node.children, depth + 1) : [];
                 cleaned.push(node);
             });
             return cleaned;
@@ -8472,18 +8899,148 @@ export default class extends Controller {
             bsol: '\\',
             num: '#',
             quest: '?',
+            commat: '@',
+            period: '.',
+            plus: '+',
+            percnt: '%',
+            lsqb: '[',
+            lbrack: '[',
+            rsqb: ']',
+            rbrack: ']',
+            amp: '&',
+            quot: '"',
+            apos: "'",
+            lt: '<',
+            gt: '>',
+            grave: '`',
+            lcub: '{',
+            lbrace: '{',
+            rcub: '}',
+            rbrace: '}',
+            verbar: '|',
+            vert: '|',
+            hat: '^',
         };
-        return raw.replace(/&#x([0-9a-f]{1,6});?|&#(\d{1,7});?|&(colon|tab|newline|sol|bsol|num|quest);/gi, (match, hex, dec, named) => {
+        return raw.replace(/&#x0*([0-9a-f]+);?|&#0*(\d+);?|&(colon|tab|newline|sol|bsol|num|quest|commat|period|plus|percnt|lsqb|lbrack|rsqb|rbrack|amp|quot|apos|lt|gt|grave|lcub|lbrace|rcub|rbrace|verbar|vert|hat);/gi, (match, hex, dec, named) => {
             if (hex !== undefined) {
+                if (hex.length > 6) {
+                    return '\uFFFD';
+                }
                 const cp = parseInt(hex, 16);
-                return Number.isFinite(cp) && cp >= 0 && cp <= 0x10FFFF ? String.fromCodePoint(cp) : match;
+                return Number.isFinite(cp) && cp > 0 && cp <= 0x10FFFF && (cp < 0xD800 || cp > 0xDFFF)
+                    ? String.fromCodePoint(cp)
+                    : '\uFFFD';
             }
             if (dec !== undefined) {
+                if (dec.length > 7) {
+                    return '\uFFFD';
+                }
                 const cp = parseInt(dec, 10);
-                return Number.isFinite(cp) && cp >= 0 && cp <= 0x10FFFF ? String.fromCodePoint(cp) : match;
+                return Number.isFinite(cp) && cp > 0 && cp <= 0x10FFFF && (cp < 0xD800 || cp > 0xDFFF)
+                    ? String.fromCodePoint(cp)
+                    : '\uFFFD';
             }
             return namedMap[String(named).toLowerCase()] ?? match;
         });
+    }
+
+    resolveSameOriginApiUrl(rawUrl) {
+        if (typeof rawUrl !== 'string' || /[\x00-\x1F\x7F]/.test(rawUrl)) {
+            return null;
+        }
+        const trimmed = rawUrl.trim();
+        if (trimmed === '' || trimmed.startsWith('//') || trimmed.startsWith('\\') || trimmed.startsWith('/\\')) {
+            return null;
+        }
+        const decoded = this.decodeHtmlEntitiesForUrl(trimmed);
+        const compactDecoded = decoded.replace(/[\x00-\x20\x7F]+/g, '');
+        if (compactDecoded.startsWith('//') || compactDecoded.startsWith('\\') || compactDecoded.startsWith('/\\')) {
+            return null;
+        }
+        const origin = typeof window !== 'undefined' && typeof window.location?.origin === 'string' && window.location.origin !== '' && window.location.origin !== 'null'
+            ? window.location.origin
+            : null;
+        let hasCrossOriginBase = false;
+        if (origin && typeof document !== 'undefined' && typeof document.baseURI === 'string' && document.baseURI !== '') {
+            try {
+                hasCrossOriginBase = new URL(document.baseURI, origin).origin !== origin;
+            } catch {
+                hasCrossOriginBase = true;
+            }
+        }
+        if (trimmed.startsWith('/')) {
+            if (!origin) {
+                return trimmed;
+            }
+            try {
+                const parsed = new URL(trimmed, origin);
+                if (parsed.origin !== origin) {
+                    return null;
+                }
+                return hasCrossOriginBase ? parsed.href : (parsed.pathname + parsed.search + parsed.hash);
+            } catch {
+                return null;
+            }
+        }
+        if (!origin) {
+            return null;
+        }
+        try {
+            const parsed = new URL(trimmed, origin);
+            if ((parsed.protocol !== 'http:' && parsed.protocol !== 'https:') || parsed.origin !== origin) {
+                return null;
+            }
+            if (/^https?:/i.test(compactDecoded) && !this.isValidHttpUrlParts(trimmed, decoded, compactDecoded, parsed.protocol.slice(0, -1).toLowerCase())) {
+                return null;
+            }
+            return hasCrossOriginBase ? parsed.href : (parsed.pathname + parsed.search + parsed.hash);
+        } catch {
+            return null;
+        }
+    }
+
+    isValidHttpUrlParts(cleaned, decoded, normalized, scheme) {
+        if (
+            !/^https?:\/\/([^/?#\\\x00-\x20\x7F<>"'`{}|^]+)(?:[/?#]|$)/i.test(cleaned)
+            || !/^https?:\/\/[^/?#\\]+(?:[/?#]|$)/i.test(normalized)
+            || !normalized.toLowerCase().startsWith(`${scheme}://`)
+        ) {
+            return false;
+        }
+        const decodedMatch = decoded.match(/^https?:\/\/([^/?#\\\x00-\x20\x7F<>"'`{}|^]+)(?:[/?#]|$)/i);
+        if (!decodedMatch) {
+            return false;
+        }
+        const authority = decodedMatch[1];
+        const atPos = authority.lastIndexOf('@');
+        const hostPort = atPos !== -1 ? authority.slice(atPos + 1) : authority;
+        return this.isValidHttpHostPort(hostPort);
+    }
+
+    isValidHttpHostPort(hostPort) {
+        if (!hostPort || hostPort.startsWith(':')) {
+            return false;
+        }
+        if (hostPort.startsWith('[')) {
+            const ipv6Match = hostPort.match(/^\[([0-9a-fA-F:]{2,45})\](?::(\d{1,5}))?$/);
+            if (!ipv6Match || !ipv6Match[1].includes(':')) {
+                return false;
+            }
+            if (ipv6Match[2] !== undefined) {
+                const port = Number(ipv6Match[2]);
+                return port >= 1 && port <= 65535;
+            }
+            return true;
+        }
+        const hostMatch = hostPort.match(/^([^:[\]]+)(?::(\d{1,5}))?$/);
+        if (!hostMatch || hostMatch[1] === '.' || hostMatch[1] === '..') {
+            return false;
+        }
+        if (hostMatch[2] !== undefined) {
+            const port = Number(hostMatch[2]);
+            return port >= 1 && port <= 65535;
+        }
+        return true;
     }
 
     isSafeUrl(raw, { allowRelative = true, allowMailtoTel = true, allowFragmentOnly = true } = {}) {
@@ -8522,7 +9079,7 @@ export default class extends Controller {
         }
         const scheme = schemeMatch[1].toLowerCase();
         if (scheme === 'http' || scheme === 'https') {
-            return /^https?:\/\/[^\\]/i.test(cleaned) && normalized.toLowerCase().startsWith(`${scheme}://`);
+            return this.isValidHttpUrlParts(cleaned, decoded, normalized, scheme);
         }
         if (allowMailtoTel && (scheme === 'mailto' || scheme === 'tel')) {
             return /^(?:mailto|tel):/i.test(cleaned);
@@ -8618,6 +9175,7 @@ export default class extends Controller {
                         || attrName === 'aria-hidden'
                         || attrName.startsWith('on')
                         || (isRoot && (attrName === 'width' || attrName === 'height'))
+                        || (!isRoot && attrName === 'viewbox')
                         || seenAttrs.has(attrName)
                     ) {
                         return;
@@ -8644,6 +9202,19 @@ export default class extends Controller {
                         return;
                     }
                     const canonicalName = SAFE_SVG_ATTRS[attrName];
+                    if (attrName === 'viewbox') {
+                        const vbParts = attrVal.split(/[\s,]+/).filter(Boolean);
+                        if (vbParts.length !== 4) {
+                            return;
+                        }
+                        const vbNums = vbParts.map(Number);
+                        if (vbNums.some((n) => !Number.isFinite(n) || Math.abs(n) > 1000000) || vbNums[2] <= 0 || vbNums[3] <= 0) {
+                            return;
+                        }
+                        seenAttrs.add(attrName);
+                        targetEl.setAttribute(canonicalName, vbNums.join(' '));
+                        return;
+                    }
                     if (attrName === 'id') {
                         if (!/^[a-zA-Z0-9_-]{1,64}$/.test(attrVal)) {
                             return;
@@ -8751,22 +9322,27 @@ export default class extends Controller {
             if (!obj || typeof obj !== 'object' || Array.isArray(obj)) {
                 return out;
             }
-            let attrCount = 0;
+            let entryCount = 0;
+            const maxEntries = isAttributes ? 20 : (isExtra ? 30 : 20);
             Object.entries(obj).forEach(([k, v]) => {
-                if (typeof k !== 'string' || k === '' || FORBIDDEN_MAP_KEYS.has(k.toLowerCase()) || /[\x00-\x1F\x7F]/.test(k)) {
+                if (
+                    entryCount >= maxEntries
+                    || typeof k !== 'string'
+                    || k === ''
+                    || k.length > 64
+                    || FORBIDDEN_MAP_KEYS.has(k.toLowerCase())
+                    || /[\x00-\x1F\x7F]/.test(k)
+                ) {
                     return;
                 }
                 if (isAttributes) {
-                    if (attrCount >= 20) {
-                        return;
-                    }
                     const lower = k.toLowerCase();
                     if (!SAFE_EXACT_HTML_ATTRS.has(lower) && !/^(?:data|aria)-[a-z0-9-]{1,58}$/i.test(lower)) {
                         return;
                     }
                     if (typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean') {
                         out[lower] = String(v).replace(/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]+/g, '').slice(0, 512);
-                        attrCount++;
+                        entryCount++;
                     }
                     return;
                 }
@@ -8777,16 +9353,21 @@ export default class extends Controller {
                 const isSelectField = isExtra && configuredType === 'select' && configuredDef?.options && typeof configuredDef.options === 'object';
 
                 if (typeof v === 'boolean' || typeof v === 'number') {
+                    if (typeof v === 'number' && !Number.isFinite(v)) {
+                        return;
+                    }
                     if (isUrlField || isColorField) {
                         return;
                     }
                     if (isSelectField) {
                         if (typeof v === 'number' && Number.isInteger(v) && Object.hasOwn(configuredDef.options, String(v))) {
                             out[k] = String(v);
+                            entryCount++;
                         }
                         return;
                     }
                     out[k] = v;
+                    entryCount++;
                 } else if (typeof v === 'string') {
                     if (isUrlField) {
                         if (/[\x00-\x1F\x7F]/.test(v)) {
@@ -8805,18 +9386,21 @@ export default class extends Controller {
                             }
                         }
                         out[k] = trimmedUrl.slice(0, 2048);
+                        entryCount++;
                         return;
                     }
                     if (isColorField) {
                         const trimmedColor = v.trim();
                         if (trimmedColor === '' || /^#([0-9a-fA-F]{3}|[0-9a-fA-F]{4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$/.test(trimmedColor)) {
                             out[k] = trimmedColor;
+                            entryCount++;
                         }
                         return;
                     }
                     if (isSelectField) {
                         if (v === '' || Object.hasOwn(configuredDef.options, v)) {
                             out[k] = v;
+                            entryCount++;
                         }
                         return;
                     }
@@ -8825,6 +9409,7 @@ export default class extends Controller {
                         : v.replace(/[\x00-\x1F\x7F]+/g, '');
                     const maxLen = isExtra ? 4096 : 255;
                     out[k] = cleaned.slice(0, maxLen);
+                    entryCount++;
                 }
             });
             return out;
@@ -8903,7 +9488,9 @@ export default class extends Controller {
 
                 const rawRoute = typeof raw.route === 'string' ? raw.route.trim().slice(0, 128) : '';
                 const safeRoute = rawRoute !== '' && /^[a-zA-Z0-9_.\-:]{1,128}$/.test(rawRoute) ? rawRoute : null;
-                const rawEntityId = raw.entityId !== null && raw.entityId !== undefined ? String(raw.entityId).replace(/[\x00-\x1F\x7F]+/g, '').slice(0, 128) : '';
+                const rawEntityId = (typeof raw.entityId === 'string' || (typeof raw.entityId === 'number' && Number.isFinite(raw.entityId)))
+                    ? String(raw.entityId).replace(/[\x00-\x1F\x7F]+/g, '').slice(0, 128)
+                    : '';
                 const rawBadge = typeof raw.badge === 'string' || typeof raw.badge === 'number'
                     ? String(raw.badge).replace(/[\x00-\x1F\x7F]+/g, '').trim().slice(0, 64)
                     : '';
@@ -8934,7 +9521,9 @@ export default class extends Controller {
                     syncLabel: Boolean(raw.syncLabel),
                     syncBadge: Boolean(raw.syncBadge),
                     dynamic: Boolean(raw.dynamic),
-                    visibilityExpression: typeof raw.visibilityExpression === 'string' && raw.visibilityExpression.trim() !== '' ? raw.visibilityExpression.trim().slice(0, 255) : null,
+                    visibilityExpression: typeof raw.visibilityExpression === 'string'
+                        ? (raw.visibilityExpression.replace(/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]+/g, '').trim().slice(0, 255) || null)
+                        : null,
                     roles,
                     attributes: sanitizePlainObject(raw.attributes, true, false),
                     extra: sanitizePlainObject(raw.extra, false, true),

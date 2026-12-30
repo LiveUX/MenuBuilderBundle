@@ -4,6 +4,26 @@ All notable changes to `liveux/menu-builder-bundle` are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.6] - 2026-12-30
+
+### Added
+- **Twig Template Allowlist (`templates` & `allowed_templates`):** Added compile-time validated `liveux_menu_builder.templates` preset aliases and `liveux_menu_builder.allowed_templates` allowlist so `liveux_menu('main', { template: ... })` rejects unapproved Twig template paths.
+- **Context-Aware Menu Source Cache Isolation (`CacheContextAwareMenuSourceInterface`):** Multi-tenant, channel-scoped, or permission-scoped menu sources can now partition or opt out of shared PSR-6 caching, per-request memoization, and HTTP ETags automatically.
+- **Composer Security Audit Gate (`composer audit`):** Enforced zero-advisory patched dependency floors (`Symfony >=6.4.53 | >=7.4.27 | >=8.1.15 | >=8.2.2`, `Twig >=3.32.1`, `UX Icons >=2.36.5 | >=3.9.1`) and added `composer audit --no-interaction` to `composer qa` and GitHub Actions CI.
+
+### Changed
+- **Zero-`items_json` & Zero-`metadata_json` `_summary` Storage Fast Paths:** `DoctrineDbalMenuStorage` and `JsonFileMenuStorage` now persist a compact ASCII `_summary` header (`itemCount`, `hasDraft`, `neverPublished`), allowing `listSummaries()`, `hasPublishedMenu()`, `findPublishedForRender()`, `findFirstSiblingDefaults()`, `hasCode()`, `countAll()`, and `deleteByCode()` to avoid transferring or decoding full item trees and historical revision snapshots (with transparent fallback for legacy rows).
+- **Database & Route Search Performance:** Added composite `(locale, name)` index (`idx_<prefix>menus_locale_name`) and batched `DELETE ... WHERE id IN (...)` in `DoctrineDbalMenuStorage`, single-pass draft save node forwarding (`saveRawTree` `$denormalizedNodes`), negative Iconify empty-result caching (`300s` TTL) distinct from transport errors in `UxIconProvider`, and pre-indexed lowercase search haystacks in `RouteMenuSource`.
+- **Frontend `O(1)` Source List & Incremental Pagination:** Upgraded the Stimulus controller source browser to use `O(1)` `Map` lookups (`itemsById`), 2 delegated list event listeners (`bindSourceListDelegation`), and incremental DOM row appends (`appendSourceItems`) without rewriting existing rows on `Load More`.
+
+### Security
+- **Storefront DoS & Protocol-Relative JSON-LD Hardening:** Guarded `MenuBuilderExtension::matchesQueryString()` (`<= 2048` bytes, `< 64` `&`, `<= 8` `[`) before `parse_str()` to prevent `max_input_vars` / `max_input_nesting_level` HTTP 500 crashes; normalized `renderBreadcrumbJsonLd()` query-only base paths to collapse leading slashes (`//evil.example` -> `/evil.example`) and enforce `<= 2048` URL length.
+- **Runtime Schedule, Plugin Output & Attribute Hardening:** Hardened `MenuSecurityChecker::parseScheduleBoundary()` against relative date strings (`+1 day`) and calendar overflows (`2026-02-31`) at runtime; failed closed (`400 Bad Request`) on `> 8` nested query parameters in `MenuBuilderApiController`; added `MenuManager::sanitizePluginNode()` + `<= 2048` URL caps across `MenuManager`, `MenuBuilderApiController` (`/subtree`, `/dynamic`), and `KnpMenuFactoryBridge`; bounded and UTF-8/Stimulus-hardened `MenuBuilderComponent::getSafeInputAttributes()`, `getDisabledInputValue()` (`512 KB`), `MenuBuilderExtension::filterSafeIconAttributes()`, and `MenuBuilderAssetUsageChecker` (`%00` / malformed UTF-8 guards).
+
+### Fixed
+- **Doctrine Outer-Transaction Cache Coherency & Logging:** `MenuCacheDoctrineListener` now defers shared PSR-6 version-token rotation while an outer DBAL transaction is still uncommitted (`$connection->isTransactionActive()`), flushes upon commit (`flushCommittedInvalidations()`), cleans up rolled-back/closed `EntityManager` state, and logs PSR-6 invalidation errors via `Psr\Log\LoggerInterface::warning()`.
+- **Windows Atomic File Persistence & Async UI Race Guards:** Wrapped `JsonFileMenuStorage::save()`, `UxIconProvider::writeIconAtomically()`, and `ExportMenuCommand` temp-file replacement in `try/finally` with progressive 6-step Windows rename backoff; flushed/cleared `draftSyncTimer` across editor close, modals, and menu/locale switches; guarded `exportJson()` on `.is-invalid` inputs; and added SSR/headless `window`/`document`/`HTMLElement` guards while keeping `demo/index.html` and `docs/index.html` byte-for-byte identical.
+
 ## [0.1.5] - 2026-12-24
 
 ### Fixed

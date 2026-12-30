@@ -42,7 +42,9 @@ final readonly class MenuSecurityChecker
             return 'anon';
         }
 
-        return $token::class . "\0" . spl_object_id($token) . "\0" . $token->getUserIdentifier() . "\0" . implode("\0", $token->getRoleNames());
+        $userState = $token->getUser() !== null ? 'u' : 'g';
+
+        return $token::class . "\0" . spl_object_id($token) . "\0" . $userState . "\0" . $token->getUserIdentifier() . "\0" . implode("\0", $token->getRoleNames());
     }
 
     /**
@@ -56,10 +58,11 @@ final readonly class MenuSecurityChecker
             return 'anon';
         }
 
+        $userState = $token->getUser() !== null ? 'u' : 'g';
         $roles = $token->getRoleNames();
         sort($roles);
 
-        return $token::class . "\0" . $token->getUserIdentifier() . "\0" . implode("\0", $roles);
+        return $token::class . "\0" . $userState . "\0" . $token->getUserIdentifier() . "\0" . implode("\0", $roles);
     }
 
     public function isExpressionLanguageAvailable(): bool
@@ -187,7 +190,22 @@ final readonly class MenuSecurityChecker
     private function parseScheduleBoundary(string $raw, bool $endOfDayIfDateOnly): ?\DateTimeImmutable
     {
         $trimmed = trim($raw);
-        if ($endOfDayIfDateOnly && preg_match('/^\d{4}-\d{2}-\d{2}\z/', $trimmed) === 1) {
+        if (
+            $trimmed === ''
+            || preg_match('/^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2})(?::(\d{2})(?:\.\d{1,6})?)?(?:Z|[+-](\d{2}):(\d{2}))?)?\z/', $trimmed, $m) !== 1
+            || !checkdate((int) $m[2], (int) $m[3], (int) $m[1])
+        ) {
+            return null;
+        }
+
+        if (
+            (($m[4] ?? '') !== '' && ((int) $m[4] > 23 || (int) ($m[5] ?? 0) > 59 || (($m[6] ?? '') !== '' && (int) $m[6] > 59)))
+            || (($m[7] ?? '') !== '' && ((int) $m[7] > 23 || (int) ($m[8] ?? 0) > 59))
+        ) {
+            return null;
+        }
+
+        if ($endOfDayIfDateOnly && ($m[4] ?? '') === '') {
             $trimmed .= ' 23:59:59.999999';
         }
 
